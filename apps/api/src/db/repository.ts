@@ -37,7 +37,7 @@ export async function createBoardIfAbsent(
     .returning();
   if (inserted) return { board: inserted, created: true };
   const existing = await getBoardBySlug(db, slug);
-  if (!existing) throw new Error(`board "${slug}" vanished after insert conflict`);
+  if (!existing) throw new Error('board vanished after insert conflict');
   return { board: existing, created: false };
 }
 

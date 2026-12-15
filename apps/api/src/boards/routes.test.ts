@@ -160,17 +160,20 @@ describe('POST /api/boards', () => {
     expect((await post({ name: 'retro' })).status).toBe(201);
   });
 
-  it('fails closed: when the limiter throws, nothing is created', async () => {
-    const broken: RateLimiter = {
-      hit: () => Promise.reject(new Error('redis down')),
-      close: async () => undefined,
-    };
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { post, directory } = setup({ creationLimiter: broken });
+  it.each(['requestLimiter', 'creationLimiter'] as const)(
+    'fails closed: when the %s throws, the request fails and nothing is created',
+    async (limiter) => {
+      const broken: RateLimiter = {
+        hit: () => Promise.reject(new Error('redis down')),
+        close: async () => undefined,
+      };
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { post, directory } = setup({ [limiter]: broken });
 
-    await expectError(await post({ name: 'new board' }), 500, 'internal');
-    expect(directory.boards.size).toBe(0);
-  });
+      await expectError(await post({ name: 'new board' }), 500, 'internal');
+      expect(directory.boards.size).toBe(0);
+    },
+  );
 
   it('logs the board id on creation and never the name', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
