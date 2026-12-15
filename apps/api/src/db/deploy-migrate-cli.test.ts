@@ -10,15 +10,15 @@ const databaseUrl = testDatabaseUrl();
 /** Runs the build step with only the given env (plus PATH), never the caller's DB URLs. */
 async function runDeployMigrate(env: Record<string, string>) {
   try {
-    const { stdout } = await promisify(execFile)(
+    const { stdout, stderr } = await promisify(execFile)(
       'pnpm',
       ['exec', 'tsx', 'src/db/deploy-migrate-cli.ts'],
       { cwd: apiDir, env: { PATH: process.env.PATH ?? '', ...env } },
     );
-    return { code: 0, stdout };
+    return { code: 0, stdout, stderr };
   } catch (error) {
-    const { code, stdout } = error as { code: number; stdout: string };
-    return { code, stdout };
+    const { code, stdout, stderr } = error as { code: number; stdout: string; stderr: string };
+    return { code, stdout, stderr };
   }
 }
 
@@ -43,6 +43,30 @@ describe('db:migrate:deploy (build step)', () => {
     });
     expect(result.code).not.toBe(0);
     expect(result.stdout).not.toContain('applied');
+    expect(result.stderr).toContain('db migrations: failed at localhost');
+  });
+
+  it.each([
+    "'postgresql://nook:SECRETPW@localhost:1/db'",
+    'postgresql://nook:SECRETPW@localhost:notaport/db',
+  ])('never prints the credentials of a bad URL: %s', async (url) => {
+    const result = await runDeployMigrate({
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      DATABASE_URL_UNPOOLED: url,
+    });
+    expect(result.code).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).not.toContain('SECRETPW');
+  });
+
+  it('never prints the credentials when the connection fails', async () => {
+    const result = await runDeployMigrate({
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      DATABASE_URL_UNPOOLED: 'postgresql://nook:SECRETPW@localhost:1/db',
+    });
+    expect(result.code).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).not.toContain('SECRETPW');
   });
 
   it.skipIf(!databaseUrl)('migrates DATABASE_URL_UNPOOLED on a preview build', async () => {

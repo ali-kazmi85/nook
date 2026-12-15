@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deployMigrationDecision, deployMigrationPlan } from './deploy-migration';
+import { deployMigrationDecision, deployMigrationPlan, migrationFailure } from './deploy-migration';
 
 const UNPOOLED = 'postgresql://u:secret@ep-x.us-east-1.aws.neon.tech/db?sslmode=require';
 const POOLED = 'postgresql://u:secret@ep-x-pooler.us-east-1.aws.neon.tech/db?sslmode=require';
@@ -14,7 +14,12 @@ describe('deployMigrationPlan', () => {
         DATABASE_URL: POOLED,
         DATABASE_URL_UNPOOLED: UNPOOLED,
       };
-      expect(deployMigrationPlan(env)).toEqual({ action: 'migrate', url: UNPOOLED, target });
+      expect(deployMigrationPlan(env)).toEqual({
+        action: 'migrate',
+        url: UNPOOLED,
+        host: 'ep-x.us-east-1.aws.neon.tech',
+        target,
+      });
     },
   );
 
@@ -50,9 +55,62 @@ describe('deployMigrationPlan', () => {
   );
 });
 
+describe('deployMigrationPlan with a malformed DATABASE_URL_UNPOOLED', () => {
+  it.each([
+    "'postgresql://u:secret@ep-x.neon.tech/db'",
+    'postgresql://u:secret@/db',
+    'https://u:secret@ep-x.neon.tech/db',
+    'u:secret@ep-x.neon.tech/db',
+    'not a url secret',
+  ])('fails without echoing the value: %s', (url) => {
+    const plan = deployMigrationPlan({
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      DATABASE_URL_UNPOOLED: url,
+    });
+    expect(plan).toEqual({
+      action: 'fail',
+      reason: 'DATABASE_URL_UNPOOLED is not a valid postgres:// URL',
+    });
+    expect(deployMigrationDecision(plan)).not.toContain('secret');
+  });
+
+  it('accepts both postgres: and postgresql: URLs', () => {
+    const env = { VERCEL: '1', VERCEL_ENV: 'preview' };
+    for (const url of ['postgres://u:p@h/db', 'postgresql://u:p@h/db']) {
+      expect(deployMigrationPlan({ ...env, DATABASE_URL_UNPOOLED: url }).action).toBe('migrate');
+    }
+  });
+});
+
+describe('migrationFailure', () => {
+  const url = 'postgresql://neondb_owner:p%40ss%2Fw0rd@ep-x.us-east-1.aws.neon.tech/db';
+
+  it('masks the URL and its user info wherever an error quotes them', () => {
+    const error = Object.assign(
+      new Error(`connect to ${url} failed for neondb_owner with p@ss/w0rd (p%40ss%2Fw0rd)`),
+      { code: 'ECONNREFUSED', input: url },
+    );
+    const line = migrationFailure(error, url);
+    expect(line).toBe(
+      'db migrations: failed at ep-x.us-east-1.aws.neon.tech [ECONNREFUSED]: connect to *** failed for *** with *** (***)',
+    );
+  });
+
+  it('prints only the message, not properties or causes', () => {
+    const error = new Error('boom', { cause: new Error(url) });
+    expect(migrationFailure(error, url)).toBe(
+      'db migrations: failed at ep-x.us-east-1.aws.neon.tech: boom',
+    );
+    expect(migrationFailure('plain', url)).toContain(': plain');
+  });
+});
+
 describe('deployMigrationDecision', () => {
   it('logs the target and host without credentials', () => {
-    const line = deployMigrationDecision({ action: 'migrate', url: UNPOOLED, target: 'preview' });
+    const line = deployMigrationDecision(
+      deployMigrationPlan({ VERCEL: '1', VERCEL_ENV: 'preview', DATABASE_URL_UNPOOLED: UNPOOLED }),
+    );
     expect(line).toBe('db migrations: migrating preview database at ep-x.us-east-1.aws.neon.tech');
     expect(line).not.toContain('secret');
   });
