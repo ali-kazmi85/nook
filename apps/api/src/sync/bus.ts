@@ -58,7 +58,11 @@ export function decodeBusMessage(frame: Buffer): BusMessage {
  * Redis pub/sub bus. One connection publishes; a second one is in subscriber
  * mode. Each channel is SUBSCRIBEd once per instance, however many sockets use it.
  */
-export function createRedisBus(url: string): Bus {
+export function createRedisBus(
+  url: string,
+  onError: (error: unknown) => void = (error) =>
+    console.log(JSON.stringify({ event: 'bus_frame_invalid', error: String(error) })),
+): Bus {
   const publisher = new Redis(url, { maxRetriesPerRequest: 2 });
   const subscriber = new Redis(url, { maxRetriesPerRequest: 2 });
   const handlers = new Map<string, Set<BusHandler>>();
@@ -66,7 +70,14 @@ export function createRedisBus(url: string): Bus {
   subscriber.on('messageBuffer', (channelBuffer: Buffer, frame: Buffer) => {
     const set = handlers.get(channelBuffer.toString('utf8'));
     if (!set) return;
-    const message = decodeBusMessage(frame);
+    let message: BusMessage;
+    try {
+      message = decodeBusMessage(frame);
+    } catch (error) {
+      // Anyone with Redis access can publish here; one bad frame must not crash the instance.
+      onError(error);
+      return;
+    }
     for (const handler of set) handler(message);
   });
 

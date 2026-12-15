@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Redis } from 'ioredis';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localRedisUrl } from '../test/redis';
 import {
@@ -79,6 +80,30 @@ describe.skipIf(!redisUrl)('redis bus (local REDIS_URL)', () => {
     createRedisBus(redisUrl ?? ''),
     createRedisBus(redisUrl ?? ''),
   ]);
+});
+
+describe.skipIf(!redisUrl)('redis bus with a malformed frame (local REDIS_URL)', () => {
+  it('reports and skips the frame instead of throwing, then keeps delivering', async () => {
+    const errors: unknown[] = [];
+    const bus = createRedisBus(redisUrl ?? '', (error) => errors.push(error));
+    const raw = new Redis(redisUrl ?? '');
+    try {
+      const channel = `test:${randomUUID()}`;
+      const received: BusMessage[] = [];
+      await bus.subscribe(channel, (message) => received.push(message));
+      const good = await nextMessage(bus, channel);
+
+      await raw.publish(channel, Buffer.from([200, 1]));
+      await bus.publish(channel, { origin: 'a', data: new Uint8Array([7]) });
+      await good.next;
+
+      expect(errors).toHaveLength(1);
+      expect(received.map((m) => m.origin)).toEqual(['a']);
+    } finally {
+      raw.disconnect();
+      await bus.close();
+    }
+  });
 });
 
 describe('bus wire format', () => {

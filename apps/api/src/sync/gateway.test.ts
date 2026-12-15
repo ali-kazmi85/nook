@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { localRedisUrl } from '../test/redis';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
@@ -7,6 +7,7 @@ import {
   createSyncGateway,
   parseSyncRoom,
   ROTATE_CLOSE_CODE,
+  SLOW_CONSUMER_CLOSE_CODE,
   type GatewayOptions,
 } from './gateway';
 
@@ -20,7 +21,7 @@ describe('parseSyncRoom', () => {
     expect(parseSyncRoom('/api/sync/room/')).toBe('room');
   });
 
-  it('rejects anything that is not a single valid slug', () => {
+  it('rejects anything that is not already a normalized board slug', () => {
     for (const url of [
       undefined,
       '/api/sync/',
@@ -29,7 +30,9 @@ describe('parseSyncRoom', () => {
       '/api/sync/a--b',
       '/api/sync/a/b',
       '/api/sync/%E0%A4%A',
-      `/api/sync/${'a'.repeat(129)}`,
+      `/api/sync/${'a'.repeat(61)}`,
+      '/api/sync/Design',
+      '/api/sync/%EF%BD%84esign',
       '/api/health',
     ]) {
       expect(parseSyncRoom(url), url).toBeNull();
@@ -134,6 +137,35 @@ describe('sync gateway', () => {
     expect((await client.closed).code).toBe(1009);
     await settle();
     expect(peer.received).toEqual([]);
+  });
+
+  it('drops a receiver that stops draining its buffer, without affecting the room', async () => {
+    const events: Record<string, unknown>[] = [];
+    const url = await instance(createMemoryBus(), {
+      maxBufferedBytes: 1024 * 1024,
+      log: (event) => events.push(event),
+    });
+    const sender = await connect(`${url}/api/sync/room`);
+    const fast = await connect(`${url}/api/sync/room`);
+    const slow = await connect(`${url}/api/sync/room`);
+    const slowSocket = (slow.ws as unknown as { _socket: { pause(): void; resume(): void } })
+      ._socket;
+    slowSocket.pause();
+
+    const frame = Buffer.alloc(256 * 1024);
+    const frames = 64;
+    // Paced, so the fast receiver drains between frames while the slow one piles up.
+    for (let i = 1; i <= frames; i += 1) {
+      sender.ws.send(frame);
+      await fast.waitFor(i);
+    }
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.event === 'ws_slow_consumer')).toBe(true),
+    );
+    slowSocket.resume();
+    expect((await slow.closed).code).toBe(SLOW_CONSUMER_CLOSE_CODE);
+    expect(sender.ws.readyState).toBe(WebSocket.OPEN);
+    expect(fast.ws.readyState).toBe(WebSocket.OPEN);
   });
 
   it('rejects an invalid room with 400 and other paths without upgrading', async () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { normalizeBoardName } from '@nook/shared';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { Bus, BusMessage, Unsubscribe } from './bus';
 
@@ -10,10 +11,12 @@ export const DEFAULT_ROTATE_AFTER_MS = 280_000;
 /** ADR-007: WebSocket message size limit. */
 export const MAX_MESSAGE_BYTES = 1024 * 1024;
 export const INSTANCE_HEADER = 'x-nook-instance';
+/** Close code for a receiver too slow to drain its send buffer ("try again later"). */
+export const SLOW_CONSUMER_CLOSE_CODE = 1013;
+/** Unsent bytes a socket may queue before it is dropped as a slow consumer. */
+export const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 
 const SYNC_PATH = /^\/api\/sync\/([^/?#]+)\/?$/;
-const ROOM = /^[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*$/u;
-const MAX_ROOM_LENGTH = 128;
 
 export type GatewayLog = (event: Record<string, unknown>) => void;
 
@@ -22,6 +25,7 @@ export interface GatewayOptions {
   instanceId?: string;
   rotateAfterMs?: number;
   maxMessageBytes?: number;
+  maxBufferedBytes?: number;
   log?: GatewayLog;
 }
 
@@ -38,7 +42,11 @@ interface Room {
   subscription: Promise<Unsubscribe>;
 }
 
-/** Parses `/api/sync/:room` into a room name, or null if it isn't a valid sync URL. */
+/**
+ * Parses `/api/sync/:room` into a room name, or null if it isn't a valid sync
+ * URL. The room must already be a normalized board slug (ADR-006), so
+ * `/api/sync/Design` can't open a different room from `/api/sync/design`.
+ */
 export function parseSyncRoom(url: string | undefined): string | null {
   const match = SYNC_PATH.exec(url ?? '');
   if (!match?.[1]) return null;
@@ -48,7 +56,8 @@ export function parseSyncRoom(url: string | undefined): string | null {
   } catch {
     return null;
   }
-  return room.length <= MAX_ROOM_LENGTH && ROOM.test(room) ? room : null;
+  const normalized = normalizeBoardName(room);
+  return normalized.ok && normalized.slug === room ? room : null;
 }
 
 function rejectUpgrade(socket: Duplex, status: number, reason: string) {
@@ -64,6 +73,7 @@ export function createSyncGateway({
   instanceId = randomUUID().slice(0, 8),
   rotateAfterMs = DEFAULT_ROTATE_AFTER_MS,
   maxMessageBytes = MAX_MESSAGE_BYTES,
+  maxBufferedBytes = MAX_BUFFERED_BYTES,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxMessageBytes });
@@ -74,7 +84,14 @@ export function createSyncGateway({
 
   function broadcast(room: Room, data: Uint8Array, except?: WebSocket) {
     for (const peer of room.sockets) {
-      if (peer !== except && peer.readyState === peer.OPEN) peer.send(data, { binary: true });
+      if (peer === except || peer.readyState !== peer.OPEN) continue;
+      if (peer.bufferedAmount + data.byteLength > maxBufferedBytes) {
+        // Don't let one slow receiver grow memory without bound; it re-syncs on reconnect.
+        log({ event: 'ws_slow_consumer', instance: instanceId, buffered: peer.bufferedAmount });
+        peer.close(SLOW_CONSUMER_CLOSE_CODE, 'slow consumer');
+        continue;
+      }
+      peer.send(data, { binary: true });
     }
   }
 
