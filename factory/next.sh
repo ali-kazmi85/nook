@@ -2,9 +2,11 @@
 # Picks the next factory task deterministically.
 # Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"..."}
 #   resume  - an issue is already labeled factory:in-progress (a previous run didn't finish)
-#   ready   - lowest-numbered open factory issue whose "Depends on:" issues are all closed
+#   ready   - lowest-numbered open factory issue, not blocked or awaiting triage,
+#             whose "Depends on:" issues are all closed
 #   empty   - no open factory issues remain: the backlog is done
-#   blocked - open issues remain, but every one is blocked or waiting on dependencies
+#   blocked - open issues remain, but every one is blocked, awaiting triage (factory:triage)
+#             or waiting on dependencies
 set -euo pipefail
 
 open_json=$(gh issue list --label factory --state open --limit 300 --json number,title,labels,body)
@@ -19,7 +21,7 @@ jq -c --argjson closed "$closed" '
     elif ($open | length) == 0 then {status:"empty"}
     else
       ($open
-        | map(select((labels | index("factory:blocked")) | not))
+        | map(select(labels | (index("factory:blocked") or index("factory:triage")) | not))
         | map(select(deps | all(. as $d | $closed | index($d))))
         | first) as $next
       | if $next then {status:"ready", number:$next.number, title:$next.title}
