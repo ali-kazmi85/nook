@@ -3,7 +3,7 @@
 Realtime collaborative whiteboard. No accounts: a board name is the address. Typing the same name lands everyone on the same canvas.
 Tagline: **One name. One space. Everyone together.**
 
-This repo is built by an autonomous **software factory**: Claude Code runs `/next-task`, which takes one GitHub issue from the backlog to a merged PR. `/loop /next-task` keeps it going. Read `docs/factory.md` for how the factory works.
+This repo is built by an autonomous **software factory**: Claude Code runs `/next-task`, which takes one GitHub issue from the backlog to a merged PR. The coordinator delegates implementation to a fresh `builder` subagent per task, and verification to the `qa` and `reviewer` subagents. `/loop /next-task` keeps it going. Read `docs/factory.md` for how the factory works.
 
 ## Source of truth
 
