@@ -1,14 +1,38 @@
 import { Hono } from 'hono';
+import { secureHeaders } from 'hono/secure-headers';
 import type { HealthResponse } from '@nook/shared';
+import { boardsRoutes, type BoardsDeps } from './boards/routes';
+import { apiError } from './http/errors';
+import { errorSummary } from './log';
 
 export interface AppOptions {
   version: string;
+  /** The boards API's dependencies, or null when there's no database (boards then answer 503). */
+  boards?: () => BoardsDeps | null;
 }
 
-export function createApp({ version }: AppOptions) {
+export function createApp({ version, boards = () => null }: AppOptions) {
   const app = new Hono().basePath('/api');
 
+  // The API only serves JSON: nothing may load, frame or run from its responses,
+  // and board names in URLs never leak through Referer.
+  app.use(
+    secureHeaders({
+      contentSecurityPolicy: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] },
+      referrerPolicy: 'no-referrer',
+      xFrameOptions: 'DENY',
+    }),
+  );
+
   app.get('/health', (c) => c.json({ ok: true, version } satisfies HealthResponse));
+  app.route('/boards', boardsRoutes(boards));
+
+  app.notFound((c) => apiError(c, 404, 'not_found', 'Not found.'));
+  // Never the path or query in logs: both can carry a board name.
+  app.onError((error, c) => {
+    console.log(JSON.stringify({ event: 'api_error', ...errorSummary(error) }));
+    return apiError(c, 500, 'internal', 'Something went wrong.');
+  });
 
   return app;
 }
