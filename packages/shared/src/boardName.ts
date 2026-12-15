@@ -1,4 +1,8 @@
-/** Board names are 1–60 characters after NFKC normalization and trimming (ADR-006). */
+/**
+ * Board names are 1–60 code points after canonicalizing (NFKC, lowercase,
+ * default-ignorables stripped, dot above on `i` dropped, NFKC again) and
+ * trimming (ADR-006).
+ */
 export const BOARD_NAME_MAX_LENGTH = 60;
 
 /** Display names are 1–32 characters after sanitizing and trimming (ADR-007). */
