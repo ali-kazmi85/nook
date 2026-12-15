@@ -8,6 +8,7 @@ export default defineProject({
   test: {
     name: 'web',
     environment: 'node',
+    css: { include: [/\.css\?raw$/] },
     include: ['src/**/*.test.{ts,tsx}'],
   },
 });

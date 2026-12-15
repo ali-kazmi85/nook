@@ -18,6 +18,7 @@ Implement these as CSS custom properties in `apps/web/src/styles/tokens.css` and
 | `--muted-ink` | `#6B6158` | Secondary text, helper text, icons at rest |
 | `--ink` | `#2A2420` | Primary text, shape strokes, dark button (Export) |
 | `--clay` | `#B0502C` | Single accent: primary button, active tool, selection handles, "You" |
+| `--on-accent` | `#FFFFFF` | Text and icons on clay, ink and participant-colored fills |
 
 Clay is the **only** accent. Don't introduce other accent colors.
 
@@ -36,11 +37,13 @@ Deep, earthy tones, so white name tags stay readable. Assign them per session. *
 Order: `#B44E29` (self is always clay-ish "You"), `#4D7958` sage-green, `#3C6B9A` blue, `#885985` plum, `#8A6320` ochre. After that, cycle the list or derive more of similar lightness.
 
 ### Connection status pills
-| State | Background | Dot / text |
-|---|---|---|
-| Live | `#E2ECE1` | `#607C63` |
-| Reconnecting | `#F6E6CD` | `#C68B2C` |
-| Offline | `#F6DBD4` | `#B93A2E` |
+| State | Background | Dot | Text |
+|---|---|---|---|
+| Live | `#E2ECE1` | `#5E7B5F` | `#3F5A44` |
+| Reconnecting | `#F6E6CD` | `#C58C25` | `#734811` |
+| Offline | `#F6DBD4` | `#AD4225` | `#862F1A` |
+
+Label text is a darker shade of the dot so it meets WCAG AA (≥ 4.5:1 on the pill background). Values sampled from `03-style-guide.png`.
 
 ## Typography
 | Role | Font | Weight | Size |

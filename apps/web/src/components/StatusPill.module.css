@@ -1,0 +1,45 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.live {
+  background: var(--status-live-bg);
+  color: var(--status-live-text);
+}
+
+.live .dot {
+  background: var(--status-live-dot);
+}
+
+.reconnecting {
+  background: var(--status-reconnecting-bg);
+  color: var(--status-reconnecting-text);
+}
+
+.reconnecting .dot {
+  background: var(--status-reconnecting-dot);
+}
+
+.offline {
+  background: var(--status-offline-bg);
+  color: var(--status-offline-text);
+}
+
+.offline .dot {
+  background: var(--status-offline-dot);
+}
