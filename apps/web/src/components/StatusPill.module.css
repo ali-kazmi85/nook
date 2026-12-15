@@ -15,20 +15,31 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: currentColor;
 }
 
 .live {
   background: var(--status-live-bg);
-  color: var(--status-live-fg);
+  color: var(--status-live-text);
+}
+
+.live .dot {
+  background: var(--status-live-dot);
 }
 
 .reconnecting {
   background: var(--status-reconnecting-bg);
-  color: var(--status-reconnecting-fg);
+  color: var(--status-reconnecting-text);
+}
+
+.reconnecting .dot {
+  background: var(--status-reconnecting-dot);
 }
 
 .offline {
   background: var(--status-offline-bg);
-  color: var(--status-offline-fg);
+  color: var(--status-offline-text);
+}
+
+.offline .dot {
+  background: var(--status-offline-dot);
 }

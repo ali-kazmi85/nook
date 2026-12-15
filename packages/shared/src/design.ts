@@ -11,6 +11,8 @@ export const coreColors = {
   mutedInk: '#6B6158',
   ink: '#2A2420',
   clay: '#B0502C',
+  /** Text and icons on clay, ink or participant-colored fills (name tags, handles). */
+  onAccent: '#FFFFFF',
 } as const;
 
 export type CoreColor = keyof typeof coreColors;
@@ -29,10 +31,11 @@ export const DEFAULT_NOTE_COLOR: NoteColor = 'butter';
 /** Per-session participant colors. Index 0 is always the local participant ("You"). */
 export const participantColors = ['#B44E29', '#4D7958', '#3C6B9A', '#885985', '#8A6320'] as const;
 
+/** Pill background, status dot, and label text (darker so it meets WCAG AA 4.5:1). */
 export const statusColors = {
-  live: { background: '#E2ECE1', foreground: '#607C63' },
-  reconnecting: { background: '#F6E6CD', foreground: '#C68B2C' },
-  offline: { background: '#F6DBD4', foreground: '#B93A2E' },
+  live: { background: '#E2ECE1', dot: '#5E7B5F', text: '#3F5A44' },
+  reconnecting: { background: '#F6E6CD', dot: '#C58C25', text: '#734811' },
+  offline: { background: '#F6DBD4', dot: '#AD4225', text: '#862F1A' },
 } as const;
 
 export type ConnectionStatus = keyof typeof statusColors;

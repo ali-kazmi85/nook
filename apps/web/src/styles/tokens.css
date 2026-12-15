@@ -28,11 +28,14 @@
 
   /* Connection status */
   --status-live-bg: #e2ece1;
-  --status-live-fg: #607c63;
+  --status-live-dot: #5e7b5f;
+  --status-live-text: #3f5a44;
   --status-reconnecting-bg: #f6e6cd;
-  --status-reconnecting-fg: #c68b2c;
+  --status-reconnecting-dot: #c58c25;
+  --status-reconnecting-text: #734811;
   --status-offline-bg: #f6dbd4;
-  --status-offline-fg: #b93a2e;
+  --status-offline-dot: #ad4225;
+  --status-offline-text: #862f1a;
 
   /* Typography */
   --font-display: 'Fraunces Variable', Georgia, serif;

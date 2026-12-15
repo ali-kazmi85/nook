@@ -1,4 +1,12 @@
-import { coreColors, noteColors, participantColors, shadows, statusColors } from '@nook/shared';
+import {
+  coreColors,
+  noteColors,
+  participantColors,
+  radii,
+  shadows,
+  spacing,
+  statusColors,
+} from '@nook/shared';
 import { describe, expect, it } from 'vitest';
 import { findHexLiterals } from './hexLiterals';
 import tokensCss from './tokens.css?raw';
@@ -30,8 +38,12 @@ describe('findHexLiterals', () => {
     expect(findHexLiterals(`linear-gradient(${H}fff, ${H}000)`)).toEqual([`${H}fff`, `${H}000`]);
   });
 
-  it('ignores issue references, entities and longer identifiers', () => {
-    expect(findHexLiterals(`// TODO(${H}123): later`)).toEqual([]);
+  it('flags colors wrapped in parentheses', () => {
+    expect(findHexLiterals(`drop-shadow(${H}000)`)).toEqual([`${H}000`]);
+    expect(findHexLiterals(`(${H}222222)`)).toEqual([`${H}222222`]);
+  });
+
+  it('ignores HTML entities and longer identifiers', () => {
     expect(findHexLiterals(`&${H}123; ${H}feedback ${H}section`)).toEqual([]);
   });
 });
@@ -61,12 +73,14 @@ describe('design tokens', () => {
       '--note-peach': noteColors.peach,
       '--note-sage': noteColors.sage,
       '--note-sky': noteColors.sky,
-      '--status-live-bg': statusColors.live.background,
-      '--status-live-fg': statusColors.live.foreground,
-      '--status-reconnecting-bg': statusColors.reconnecting.background,
-      '--status-reconnecting-fg': statusColors.reconnecting.foreground,
-      '--status-offline-bg': statusColors.offline.background,
-      '--status-offline-fg': statusColors.offline.foreground,
+      '--on-accent': coreColors.onAccent,
+      '--radius-control': `${radii.control}px`,
+      '--radius-card': `${radii.card}px`,
+      '--radius-card-lg': `${radii.cardLarge}px`,
+      '--radius-toolbar': `${radii.toolbar}px`,
+      '--radius-note': `${radii.note}px`,
+      '--radius-shape': `${radii.shape}px`,
+      '--radius-pill': `${radii.pill}px`,
       '--shadow-note': shadows.note,
       '--shadow-card': shadows.card,
       '--shadow-toast': shadows.toast,
@@ -74,6 +88,14 @@ describe('design tokens', () => {
     participantColors.forEach((color, i) => {
       expected[`--participant-${i + 1}`] = color;
     });
+    spacing.forEach((size, i) => {
+      expected[`--space-${i + 1}`] = `${size}px`;
+    });
+    for (const [state, { background, dot, text }] of Object.entries(statusColors)) {
+      expected[`--status-${state}-bg`] = background;
+      expected[`--status-${state}-dot`] = dot;
+      expected[`--status-${state}-text`] = text;
+    }
     for (const [name, value] of Object.entries(expected)) {
       expect(vars.get(name), name).toBe(value.toUpperCase());
     }

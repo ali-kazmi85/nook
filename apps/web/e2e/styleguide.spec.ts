@@ -38,8 +38,15 @@ test.describe('/_styleguide', () => {
     await expect(
       page.getByRole('textbox', { name: 'Board name with helper' }),
     ).toHaveAccessibleDescription('Opens nook.app/b/design-sync');
-    for (const status of ['Live', 'Reconnecting', 'Offline']) {
-      await expect(page.getByRole('status').filter({ hasText: status })).toBeVisible();
+    const pillText = {
+      Live: 'rgb(63, 90, 68)',
+      Reconnecting: 'rgb(115, 72, 17)',
+      Offline: 'rgb(134, 47, 26)',
+    };
+    for (const [status, color] of Object.entries(pillText)) {
+      const pill = page.getByRole('status').filter({ hasText: status });
+      await expect(pill).toBeVisible();
+      await expect(pill).toHaveCSS('color', color);
     }
     await expect(
       page.getByRole('group', { name: /^4 here: Sara, Omar, Lena, Ali$/ }),
