@@ -1,3 +1,4 @@
+import { errorSummary } from '../log';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -21,6 +22,12 @@ export const INSTANCE_HEADER = 'x-nook-instance';
 export const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 /** ADR-004: compact a board once it has more than 500 updates since its snapshot. */
 export const COMPACT_AFTER_UPDATES = 500;
+/** ADR-004 (amended by #19): ...or once the uncompacted updates reach 4 MB. */
+export const COMPACT_AFTER_BYTES = 4 * 1024 * 1024;
+/** Minimum time between reloads of a board's live doc on one instance. */
+export const RELOAD_INTERVAL_MS = 1_000;
+/** Concurrent sockets per client IP per instance: a few tabs, not a botnet's worth. */
+export const MAX_SOCKETS_PER_IP = 8;
 
 /**
  * Inbound budget per connection (ADR-007, amended by #19): token buckets of
@@ -53,6 +60,8 @@ export interface GatewayOptions {
   store: BoardStore;
   /** Connections per client IP (ADR-007: 60/min). Defaults to an in-process limiter. */
   connectionLimiter?: RateLimiter;
+  /** Open sockets per client IP on this instance. */
+  maxSocketsPerIp?: number;
   /** Take the client IP from `x-forwarded-for`. Only behind a proxy that sets it (Vercel). */
   trustProxy?: boolean;
   instanceId?: string;
@@ -61,6 +70,8 @@ export interface GatewayOptions {
   maxBufferedBytes?: number;
   messageBudget?: MessageBudget;
   compactAfter?: number;
+  compactAfterBytes?: number;
+  reloadIntervalMs?: number;
   waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
@@ -125,6 +136,7 @@ export function createSyncGateway({
   bus,
   store,
   connectionLimiter = createMemoryRateLimiter(WS_CONNECTIONS_PER_IP),
+  maxSocketsPerIp = MAX_SOCKETS_PER_IP,
   trustProxy = false,
   instanceId = randomUUID().slice(0, 8),
   rotateAfterMs = DEFAULT_ROTATE_AFTER_MS,
@@ -132,11 +144,14 @@ export function createSyncGateway({
   maxBufferedBytes = MAX_BUFFERED_BYTES,
   messageBudget = DEFAULT_MESSAGE_BUDGET,
   compactAfter = COMPACT_AFTER_UPDATES,
+  compactAfterBytes = COMPACT_AFTER_BYTES,
+  reloadIntervalMs = RELOAD_INTERVAL_MS,
   waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxMessageBytes });
   const rooms = new Map<string, Room>();
+  const socketsPerIp = new Map<string, number>();
 
   wss.on('headers', (headers) => headers.push(`${INSTANCE_HEADER}: ${instanceId}`));
 
@@ -151,6 +166,8 @@ export function createSyncGateway({
         log,
         maxBufferedBytes,
         compactAfter,
+        compactAfterBytes,
+        reloadIntervalMs,
         waitUntil,
       });
       rooms.set(board.id, room);
@@ -207,18 +224,38 @@ export function createSyncGateway({
     log({ event: 'ws_connect', ...base, peers: room.sockets.size });
   }
 
+  /** Holds one of the IP's concurrent-socket slots on this instance until `socket` closes. */
+  function claimSlot(ip: string, socket: Duplex): boolean {
+    const held = socketsPerIp.get(ip) ?? 0;
+    if (held >= maxSocketsPerIp) return false;
+    socketsPerIp.set(ip, held + 1);
+    socket.once('close', () => {
+      const left = (socketsPerIp.get(ip) ?? 1) - 1;
+      if (left > 0) socketsPerIp.set(ip, left);
+      else socketsPerIp.delete(ip);
+    });
+    return true;
+  }
+
   async function admit(req: IncomingMessage, socket: Duplex): Promise<BoardRef | null> {
     const slug = parseSyncSlug(req.url);
     if (!slug) {
       rejectUpgrade(socket, 400, 'Bad Request');
       return null;
     }
-    let allowed = true;
+    const ip = clientIp(req, trustProxy);
+    if (!claimSlot(ip, socket)) {
+      log({ event: 'ws_concurrent_limited', instance: instanceId });
+      rejectUpgrade(socket, 429, 'Too Many Requests');
+      return null;
+    }
+    let allowed: boolean;
     try {
-      allowed = await connectionLimiter.hit(`ws:${clientIp(req, trustProxy)}`);
+      allowed = await connectionLimiter.hit(ip);
     } catch (error) {
-      // Fail open: a Redis hiccup shouldn't take every board offline.
-      log({ event: 'rate_limit_error', instance: instanceId, error: String(error) });
+      log({ event: 'rate_limit_error', instance: instanceId, ...errorSummary(error) });
+      rejectUpgrade(socket, 503, 'Service Unavailable');
+      return null;
     }
     if (!allowed) {
       log({ event: 'ws_connection_rate_limited', instance: instanceId });
@@ -230,16 +267,20 @@ export function createSyncGateway({
       if (!board) rejectUpgrade(socket, 404, 'Not Found');
       return board ?? null;
     } catch (error) {
-      log({ event: 'board_lookup_fail', instance: instanceId, error: String(error) });
+      log({ event: 'board_lookup_fail', instance: instanceId, ...errorSummary(error) });
       rejectUpgrade(socket, 503, 'Service Unavailable');
       return null;
     }
   }
 
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    // Node drops its own error listener before emitting 'upgrade', and ws adds one only
+    // in handleUpgrade. Without this, a client reset while we await crashes the process.
+    const onSocketError = (error: Error) =>
+      log({ event: 'upgrade_socket_error', instance: instanceId, ...errorSummary(error) });
+    socket.on('error', onSocketError);
     const board = await admit(req, socket);
-    if (!board) return;
-    if (socket.destroyed) return;
+    if (!board || socket.destroyed) return;
     const room = acquire(board);
     const abort = () => {
       room.pending -= 1;
@@ -252,7 +293,7 @@ export function createSyncGateway({
         event: 'bus_subscribe_fail',
         board: board.id,
         instance: instanceId,
-        error: String(error),
+        ...errorSummary(error),
       });
       if (rooms.get(board.id) === room) {
         rooms.delete(board.id);
@@ -269,6 +310,7 @@ export function createSyncGateway({
     // ADR-003: subscribed first, then load, so no update falls between the two.
     room.ready().catch(() => undefined);
     socket.once('close', abort);
+    socket.off('error', onSocketError);
     wss.handleUpgrade(req, socket, head, (ws) => {
       socket.off('close', abort);
       room.pending -= 1;
@@ -280,7 +322,10 @@ export function createSyncGateway({
     instanceId,
     handleUpgrade(req, socket, head) {
       if (!isSyncPath(req.url)) return false;
-      void upgrade(req, socket, head);
+      upgrade(req, socket, head).catch((error: unknown) => {
+        log({ event: 'upgrade_fail', instance: instanceId, ...errorSummary(error) });
+        socket.destroy();
+      });
       return true;
     },
     async close() {

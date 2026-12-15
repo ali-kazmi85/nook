@@ -6,6 +6,7 @@ import {
   createRateLimiterFromEnv,
   createRedisRateLimiter,
   createTokenBucket,
+  withFallback,
   type RateLimiter,
 } from './rate-limit';
 import { localRedisUrl } from './test/redis';
@@ -93,6 +94,43 @@ describe('createRateLimiterFromEnv', () => {
       await limiter.close();
     }
   });
+});
+
+describe('withFallback', () => {
+  it('limits in-process when the primary limiter errors, and reports the error', async () => {
+    const errors: unknown[] = [];
+    const broken: RateLimiter = {
+      hit: () => Promise.reject(new Error('OOM command not allowed')),
+      close: async () => undefined,
+    };
+    const limiter = withFallback(broken, createMemoryRateLimiter(rate), (e) => errors.push(e));
+
+    expect(await hits(limiter, 'ip', 4)).toEqual([true, true, true, false]);
+    expect(errors).toHaveLength(4);
+  });
+
+  it('uses the primary while it works', async () => {
+    const primary = createMemoryRateLimiter({ limit: 1, windowMs: 60_000 });
+    const limiter = withFallback(primary, createMemoryRateLimiter(rate), () => undefined);
+
+    expect(await hits(limiter, 'ip', 2)).toEqual([true, false]);
+  });
+});
+
+describe('createRateLimiterFromEnv with an unreachable Redis', () => {
+  it('falls back to the in-process limit', async () => {
+    const errors: unknown[] = [];
+    const limiter = createRateLimiterFromEnv(
+      { limit: 2, windowMs: 60_000 },
+      `test-${randomUUID()}`,
+      { REDIS_URL: 'redis://127.0.0.1:1' },
+      (e) => errors.push(e),
+    );
+
+    expect(await hits(limiter, 'ip', 3)).toEqual([true, true, false]);
+    expect(errors.length).toBeGreaterThan(0);
+    await limiter.close();
+  }, 20_000);
 });
 
 describe('token bucket', () => {

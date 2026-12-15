@@ -22,7 +22,6 @@ export {
   type BoardDocErrorReason,
 } from './objects';
 export {
-  validateDocUpdate,
   applyValidatedUpdate,
   type ApplyValidatedUpdateOptions,
   type DocUpdateError,

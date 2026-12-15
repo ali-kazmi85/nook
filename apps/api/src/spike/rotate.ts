@@ -65,7 +65,8 @@ function waitForProbe(ws: WebSocket, timeoutMs: number) {
   return new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => resolve(false), timeoutMs);
     const onMessage = (raw: Buffer) => {
-      if (!readProbes(new Uint8Array(raw)).includes(AFTER_ROTATE)) return;
+      const probes = readProbes(new Uint8Array(raw)) as { probe?: unknown }[];
+      if (!probes.some((p) => p.probe === AFTER_ROTATE)) return;
       clearTimeout(timer);
       ws.off('message', onMessage);
       resolve(true);
@@ -121,7 +122,7 @@ export async function runRotate(options: RotateOptions): Promise<RotateResult> {
       ? setInterval(() => {
           if (first.ws.readyState !== first.ws.OPEN) return;
           hold.probesSent += 1;
-          first.ws.send(probeFrame(clientId, hold.probesSent, `probe:${elapsed()}`));
+          first.ws.send(probeFrame(clientId, hold.probesSent, { probe: elapsed() }));
           first.ws.send(HEARTBEAT);
         }, options.probeEveryMs)
       : undefined;
@@ -150,7 +151,7 @@ export async function runRotate(options: RotateOptions): Promise<RotateResult> {
   result.reconnectMs = Math.round(performance.now() - closedAt);
   const peer = await openSocket(options, room);
   const arrived = waitForProbe(peer.ws, 5_000);
-  second.ws.send(probeFrame(randomClientId(), 1, AFTER_ROTATE));
+  second.ws.send(probeFrame(randomClientId(), 1, { probe: AFTER_ROTATE }));
   result.deliveredAfterReconnect = await arrived;
   second.ws.close();
   peer.ws.close();

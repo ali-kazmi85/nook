@@ -1,5 +1,7 @@
-import { SyncCloseCode, SyncMessage } from '@nook/shared';
+import { getObjectsMap, SyncCloseCode, SyncMessage } from '@nook/shared';
 import * as encoding from 'lib0/encoding';
+import net from 'node:net';
+import { DrizzleQueryError } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
@@ -20,6 +22,31 @@ import { awarenessFrame, decodeFrame, HEARTBEAT_FRAME, updateFrame } from './pro
 import { MAX_RESYNCS } from './room';
 
 const quiet = () => undefined;
+
+/** An awareness frame announcing `state` for `clientId`. */
+function presenceFrame(clientId: number, clock: number, json: string): Uint8Array {
+  const update = encoding.createEncoder();
+  encoding.writeVarUint(update, 1);
+  encoding.writeVarUint(update, clientId);
+  encoding.writeVarUint(update, clock);
+  encoding.writeVarString(update, json);
+  return awarenessFrame(encoding.toUint8Array(update));
+}
+
+/** Sends a raw upgrade request on a plain TCP socket (no WebSocket client). */
+function rawUpgrade(url: string, path: string): Promise<net.Socket> {
+  const { port } = new URL(url);
+  return new Promise((resolve) => {
+    const socket = net.connect(Number(port), '127.0.0.1', () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+      );
+      resolve(socket);
+    });
+    socket.on('error', () => undefined);
+  });
+}
 
 describe('parseSyncSlug', () => {
   it('accepts normalized board slugs, with or without a query string', () => {
@@ -219,7 +246,7 @@ describe('sync gateway', () => {
       encoding.writeVarUint(update, 1);
       encoding.writeVarUint(update, 42);
       encoding.writeVarUint(update, clock);
-      encoding.writeVarString(update, '{"cursor":[1,2]}');
+      encoding.writeVarString(update, '{"cursor":{"x":1,"y":2}}');
       return awarenessFrame(encoding.toUint8Array(update));
     };
 
@@ -488,5 +515,212 @@ describe('sync gateway', () => {
     expect(byName('doc_update')).toMatchObject({ sync_latency_ms: expect.any(Number) });
     expect(byName('ws_disconnect')).toMatchObject({ code: 1005 });
     expect(JSON.stringify(events)).not.toContain('"room"');
+  });
+  it('survives a client that resets the connection while the upgrade is being admitted', async () => {
+    const events: Record<string, unknown>[] = [];
+    const store = new MemoryStore();
+    store.addBoard('room');
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const findBoard = store.findBoard.bind(store);
+    store.findBoard = async (slug) => {
+      await gate;
+      return findBoard(slug);
+    };
+    const server = await instance(store, { log: (e) => events.push(e) });
+
+    const socket = await rawUpgrade(server.url, '/api/sync/room');
+    await settle(20);
+    socket.resetAndDestroy();
+    await settle(50);
+    release();
+    await settle(50);
+
+    const c = await joined(`${server.url}/api/sync/room`);
+    expect(c.ws?.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('caps concurrent sockets per IP on an instance, freeing a slot when one closes', async () => {
+    const { server } = setup({ maxSocketsPerIp: 2 });
+    const url = `${(await server).url}/api/sync/room`;
+    const a = await connect(url);
+    await connect(url);
+
+    await expect(connect(url)).rejects.toThrow('429');
+    a.ws.close();
+    await a.closed;
+    await settle();
+    await expect(connect(url)).resolves.toBeDefined();
+  });
+
+  it('refuses the upgrade with 503 when the connection limiter itself fails', async () => {
+    const { server } = setup({
+      connectionLimiter: {
+        hit: () => Promise.reject(new Error('boom')),
+        close: async () => undefined,
+      },
+    });
+
+    await expect(connect(`${(await server).url}/api/sync/room`)).rejects.toThrow('503');
+  });
+
+  it('never logs a failed query, so slugs and update bytes stay out of the logs', async () => {
+    const events: Record<string, unknown>[] = [];
+    const store = new MemoryStore();
+    store.addBoard('room');
+    const server = await instance(store, { log: (e) => events.push(e) });
+    const url = `${server.url}/api/sync/room`;
+    const a = await joined(url);
+    const queryError = (params: unknown[]) =>
+      new DrizzleQueryError('insert into board_updates ...', params, new Error('db down'));
+    store.failAppends = queryError(['super-secret-note-text']);
+    addNote(a.doc, 'super-secret-note-text');
+    await a.until(() => a.closes.length > 0);
+    store.findBoard = () => Promise.reject(queryError(['private-board-name']));
+    await expect(connect(`${server.url}/api/sync/private-board-name`)).rejects.toThrow('503');
+
+    const logged = JSON.stringify(events);
+    expect(events.map((e) => e.event)).toEqual(
+      expect.arrayContaining(['persist_fail', 'board_lookup_fail']),
+    );
+    expect(logged).not.toContain('super-secret-note-text');
+    expect(logged).not.toContain('private-board-name');
+    expect(logged).not.toContain('Failed query');
+  });
+
+  it('keeps handling updates after one fails unexpectedly, and still releases the room', async () => {
+    const bus = createMemoryBus();
+    let subscriptions = 0;
+    const tracking: Bus = {
+      ...bus,
+      async subscribe(channel, handler) {
+        subscriptions += 1;
+        const unsubscribe = await bus.subscribe(channel, handler);
+        return async () => {
+          subscriptions -= 1;
+          await unsubscribe();
+        };
+      },
+    };
+    let throwOnce = true;
+    const events: Record<string, unknown>[] = [];
+    const { store, board, server } = setup({
+      bus: tracking,
+      log: (e) => {
+        events.push(e);
+        if (e.event === 'doc_update' && throwOnce) {
+          throwOnce = false;
+          throw new Error('log sink broke');
+        }
+      },
+    });
+    const url = `${(await server).url}/api/sync/room`;
+    const a = await joined(url);
+    const b = await joined(url);
+
+    addNote(b.doc, 'first');
+    await vi.waitFor(() => expect(events.some((e) => e.event === 'update_fail')).toBe(true));
+    addNote(a.doc, 'second');
+    await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toEqual(['first', 'second']));
+
+    a.destroy();
+    b.destroy();
+    await vi.waitFor(() => expect(subscriptions).toBe(0));
+  });
+
+  it('re-syncs a delete of content the server lacks without reloading the board', async () => {
+    const { store, server } = setup();
+    const raw = await connect(`${(await server).url}/api/sync/room`);
+    const offline = new Y.Doc();
+    const id = addNote(offline, 'unseen');
+    const before = Y.encodeStateVector(offline);
+    getObjectsMap(offline).delete(id);
+    const deleteOnly = Y.encodeStateAsUpdate(offline, before);
+    await settle();
+    const [loads, count] = [store.loads, raw.received.length];
+
+    raw.ws.send(updateFrame(deleteOnly));
+
+    const [reply] = (await raw.waitFor(count + 1)).slice(count);
+    expect(reply && decodeFrame(reply)?.type).toBe('sync-step1');
+    expect(store.loads).toBe(loads);
+  });
+
+  it('spaces board reloads after rejected updates at least the reload interval apart', async () => {
+    const store = new MemoryStore();
+    store.addBoard('room');
+    const loadedAt: number[] = [];
+    const load = store.load.bind(store);
+    store.load = (id) => {
+      loadedAt.push(performance.now());
+      return load(id);
+    };
+    const server = await instance(store, { reloadIntervalMs: 200 });
+    const url = `${server.url}/api/sync/room`;
+    await joined(url); // keeps the room open throughout
+    const sockets = await Promise.all([1, 2, 3].map(() => connect(url)));
+    await settle();
+    const evil = new Y.Doc();
+    evil.getArray('junk').push([1]);
+    const frame = updateFrame(Y.encodeStateAsUpdate(evil));
+
+    for (const raw of sockets) raw.ws.send(frame);
+    await Promise.all(sockets.map((raw) => raw.closed));
+    const late = await joined(url);
+
+    expect(late.doc.share.has('junk')).toBe(false);
+    const gaps = loadedAt.slice(1).map((t, i) => t - (loadedAt[i] ?? 0));
+    expect(gaps.length).toBeGreaterThan(0);
+    for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(195);
+  });
+
+  it('compacts once the uncompacted updates reach a byte threshold', async () => {
+    const background: Promise<unknown>[] = [];
+    const { store, server } = setup({
+      compactAfterBytes: 2_000,
+      waitUntil: (p) => void background.push(p),
+    });
+    const a = await joined(`${(await server).url}/api/sync/room`);
+
+    addNote(a.doc, 'x'.repeat(3_000));
+
+    await vi.waitFor(() => expect(background).toHaveLength(1));
+    await Promise.all(background);
+    expect(store.compactions).toBe(1);
+  });
+
+  it('closes with 4400 on presence that fails the schema or the size cap', async () => {
+    const { server } = setup();
+    const url = `${(await server).url}/api/sync/room`;
+    const peer = await joined(url);
+    const bad = await connect(url);
+    const big = await connect(url);
+
+    bad.ws.send(presenceFrame(7, 1, JSON.stringify({ cursor: { x: 'left' } })));
+    big.ws.send(presenceFrame(8, 1, JSON.stringify({ pad: 'x'.repeat(200_000) })));
+
+    expect(await bad.closed).toEqual({
+      code: SyncCloseCode.invalidMessage,
+      reason: 'invalid awareness',
+    });
+    expect((await big.closed).code).toBe(SyncCloseCode.invalidMessage);
+    await settle();
+    expect([...peer.awareness.getStates().keys()]).toEqual([peer.doc.clientID]);
+  });
+
+  it("refuses a socket claiming another participant's presence client id", async () => {
+    const { server } = setup();
+    const url = `${(await server).url}/api/sync/room`;
+    const ada = await joined(url);
+    const watcher = await joined(url);
+    ada.awareness.setLocalState({ name: 'Ada' });
+    await watcher.until(() => watcher.awareness.getStates().has(ada.doc.clientID));
+    const impostor = await connect(url);
+
+    impostor.ws.send(presenceFrame(ada.doc.clientID, 99, JSON.stringify({ name: 'Mallory' })));
+
+    expect((await impostor.closed).code).toBe(SyncCloseCode.invalidMessage);
+    await settle();
+    expect(watcher.awareness.getStates().get(ada.doc.clientID)).toEqual({ name: 'Ada' });
   });
 });

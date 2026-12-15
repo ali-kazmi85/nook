@@ -1,3 +1,4 @@
+import { errorSummary } from '../log';
 import { EventEmitter } from 'node:events';
 import { Redis } from 'ioredis';
 
@@ -54,18 +55,33 @@ export function decodeBusMessage(frame: Buffer): BusMessage {
   };
 }
 
+/** The ioredis calls the bus makes; tests substitute fakes. */
+export type RedisPublisher = Pick<Redis, 'publish' | 'quit'>;
+export type RedisSubscriber = Pick<Redis, 'subscribe' | 'unsubscribe' | 'on' | 'quit'>;
+
+const logInvalidFrame = (error: unknown) =>
+  console.log(JSON.stringify({ event: 'bus_frame_invalid', ...errorSummary(error) }));
+
 /**
  * Redis pub/sub bus. One connection publishes; a second one is in subscriber
  * mode. Each channel is SUBSCRIBEd once per instance, however many sockets use it.
  */
-export function createRedisBus(
-  url: string,
-  onError: (error: unknown) => void = (error) =>
-    console.log(JSON.stringify({ event: 'bus_frame_invalid', error: String(error) })),
+export function createRedisBus(url: string, onError = logInvalidFrame): Bus {
+  return createRedisBusFromClients(
+    new Redis(url, { maxRetriesPerRequest: 2 }),
+    new Redis(url, { maxRetriesPerRequest: 2 }),
+    onError,
+  );
+}
+
+export function createRedisBusFromClients(
+  publisher: RedisPublisher,
+  subscriber: RedisSubscriber,
+  onError = logInvalidFrame,
 ): Bus {
-  const publisher = new Redis(url, { maxRetriesPerRequest: 2 });
-  const subscriber = new Redis(url, { maxRetriesPerRequest: 2 });
   const handlers = new Map<string, Set<BusHandler>>();
+  /** SUBSCRIBEs in flight; later subscribers to the channel wait for the same one. */
+  const subscribing = new Map<string, Promise<unknown>>();
 
   subscriber.on('messageBuffer', (channelBuffer: Buffer, frame: Buffer) => {
     const set = handlers.get(channelBuffer.toString('utf8'));
@@ -85,9 +101,22 @@ export function createRedisBus(
     async subscribe(channel, handler) {
       let set = handlers.get(channel);
       if (!set) {
-        set = new Set();
-        handlers.set(channel, set);
-        await subscriber.subscribe(channel);
+        const fresh = new Set<BusHandler>();
+        set = fresh;
+        handlers.set(channel, fresh);
+        const subscribed = subscriber.subscribe(channel);
+        subscribing.set(channel, subscribed);
+        try {
+          await subscribed;
+        } catch (error) {
+          // Forget the channel, so the next subscriber tries SUBSCRIBE again.
+          if (handlers.get(channel) === fresh) handlers.delete(channel);
+          throw error;
+        } finally {
+          subscribing.delete(channel);
+        }
+      } else {
+        await subscribing.get(channel);
       }
       set.add(handler);
       return async () => {

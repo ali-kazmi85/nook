@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
+import { errorSummary } from './log';
 
 /** A per-key limit of `limit` hits in any sliding `windowMs` (ADR-007). */
 export interface RateLimit {
@@ -74,15 +75,52 @@ export function createRedisRateLimiter(
   };
 }
 
-/** Redis when `REDIS_URL` is set and non-empty, otherwise in-process. */
+/**
+ * Uses `primary`, and `fallback` for any hit `primary` fails on. Upstash errors when
+ * its quota is exhausted, which is exactly when a limit matters most, so a Redis
+ * failure degrades to a per-instance limit instead of no limit.
+ */
+export function withFallback(
+  primary: RateLimiter,
+  fallback: RateLimiter,
+  onError: (error: unknown) => void,
+): RateLimiter {
+  return {
+    async hit(key) {
+      try {
+        return await primary.hit(key);
+      } catch (error) {
+        onError(error);
+        return fallback.hit(key);
+      }
+    },
+    async close() {
+      await Promise.allSettled([primary.close(), fallback.close()]);
+    },
+  };
+}
+
+/**
+ * Redis (falling back to in-process on errors) when `REDIS_URL` is set and
+ * non-empty, otherwise in-process.
+ */
 export function createRateLimiterFromEnv(
   rate: RateLimit,
   prefix: string,
   env: NodeJS.ProcessEnv = process.env,
+  onError: (error: unknown) => void = (error) =>
+    console.log(JSON.stringify({ event: 'rate_limit_fallback', prefix, ...errorSummary(error) })),
 ): RateLimiter {
-  return env.REDIS_URL
-    ? createRedisRateLimiter(new Redis(env.REDIS_URL, { maxRetriesPerRequest: 2 }), rate, prefix)
-    : createMemoryRateLimiter(rate);
+  if (!env.REDIS_URL) return createMemoryRateLimiter(rate);
+  // No offline queue: while Redis is unreachable, hits fail fast to the fallback
+  // instead of stalling every upgrade. Connection errors surface through `onError`.
+  const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 2, enableOfflineQueue: false });
+  redis.on('error', () => undefined);
+  return withFallback(
+    createRedisRateLimiter(redis, rate, prefix),
+    createMemoryRateLimiter(rate),
+    onError,
+  );
 }
 
 /** A token bucket for one connection: up to `capacity` at once, refilled at `perSecond`. */

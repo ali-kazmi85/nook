@@ -12,6 +12,8 @@ export interface BoardState {
   seq: number;
   /** Updates after the snapshot, i.e. not compacted yet (ADR-004). */
   tail: number;
+  /** Total bytes of those updates. */
+  tailBytes: number;
 }
 
 export async function getBoardBySlug(db: Db, slug: string): Promise<Board | undefined> {
@@ -90,6 +92,7 @@ async function readState(db: Db, boardId: string): Promise<BoardState> {
     update: Y.mergeUpdates(parts),
     seq: tail.at(-1)?.seq ?? since,
     tail: tail.length,
+    tailBytes: tail.reduce((sum, r) => sum + r.update.byteLength, 0),
   };
 }
 

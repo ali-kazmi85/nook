@@ -44,9 +44,10 @@ export function openSocket(target: SpikeTarget, room: string): Promise<OpenSocke
 /**
  * Probes travel as awareness frames: the gateway relays those to every other
  * socket on the board (through Redis across instances) without persisting them.
- * Each socket uses its own random awareness client id and a rising clock.
+ * Each socket uses its own random awareness client id and a rising clock, and
+ * every probe is a JSON object, as the gateway's presence schema requires.
  */
-export function probeFrame(clientId: number, clock: number, probe: unknown): Uint8Array {
+export function probeFrame(clientId: number, clock: number, probe: object): Uint8Array {
   const update = encoding.createEncoder();
   encoding.writeVarUint(update, 1);
   encoding.writeVarUint(update, clientId);

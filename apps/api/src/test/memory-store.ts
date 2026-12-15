@@ -38,6 +38,7 @@ export class MemoryStore implements BoardStore {
       update: Y.mergeUpdates(rows.map((r) => r.update)),
       seq: rows.at(-1)?.seq ?? 0,
       tail: rows.length,
+      tailBytes: rows.reduce((sum, r) => sum + r.update.byteLength, 0),
     };
   }
 

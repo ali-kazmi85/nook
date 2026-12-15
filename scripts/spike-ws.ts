@@ -6,8 +6,9 @@
 // `--board` must name an existing board: the gateway (#19) refuses unknown boards.
 // Probes travel as awareness frames and liveness checks as heartbeats (ADR-003).
 // `--runs 0 --rotate` skips the fan-out runs. `--rotate-probe 0` holds the socket idle.
-// The gateway allows 60 connections per IP per minute (ADR-007), so keep
-// clients × runs under that or space the runs out.
+// The gateway allows 60 connections per IP per minute and 8 open sockets per IP
+// per instance (ADR-007), so keep --clients at 8 or less unless the sockets spread
+// over instances, and space runs out.
 //
 // Protected Vercel previews: export VERCEL_AUTOMATION_BYPASS_SECRET and the
 // script sends it as `x-vercel-protection-bypass` on every upgrade.

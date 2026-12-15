@@ -1,6 +1,8 @@
+import { errorSummary } from '../log';
 import {
   applyValidatedUpdate,
   MAX_SNAPSHOT_BYTES,
+  parsePresenceState,
   SyncCloseCode,
   type DocUpdateError,
 } from '@nook/shared';
@@ -17,6 +19,7 @@ import {
   awarenessFrame,
   decodeFrame,
   HEARTBEAT_FRAME,
+  decodeAwarenessUpdate,
   syncStep1Frame,
   syncStep2Frame,
   updateFrame,
@@ -35,6 +38,10 @@ export interface RoomContext {
   maxBufferedBytes: number;
   /** Compact once this many updates have piled up since the last snapshot (ADR-004). */
   compactAfter: number;
+  /** ...or once they add up to this many bytes. */
+  compactAfterBytes: number;
+  /** Minimum time between two loads of the doc, so rejected updates can't hammer the store. */
+  reloadIntervalMs: number;
   /** Keeps the function alive for background work, e.g. Vercel's `waitUntil`. */
   waitUntil: (promise: Promise<unknown>) => void;
 }
@@ -75,6 +82,10 @@ export class Room {
   /** Upper bound on the encoded size of the doc, for the board size limit. */
   private stateBytes = 0;
   private sinceSnapshot = 0;
+  private sinceSnapshotBytes = 0;
+  private lastLoadAt = Number.NEGATIVE_INFINITY;
+  /** Which socket announced each awareness client id, so no other socket can claim it. */
+  private readonly owners = new Map<number, WebSocket>();
   private compacting = false;
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
@@ -114,9 +125,10 @@ export class Room {
 
   leave(ws: WebSocket): void {
     this.sockets.delete(ws);
-    const clients = this.controlled.get(ws);
+    const clients = [...(this.controlled.get(ws) ?? [])];
+    if (clients.length > 0) removeAwarenessStates(this.awareness, clients, DISCONNECT);
+    for (const id of clients) if (this.owners.get(id) === ws) this.owners.delete(id);
     this.controlled.delete(ws);
-    if (clients?.size) removeAwarenessStates(this.awareness, [...clients], DISCONNECT);
   }
 
   receive(ws: WebSocket, data: Uint8Array): void {
@@ -131,7 +143,13 @@ export class Room {
         return;
       case 'doc-update': {
         const receivedAt = performance.now();
-        this.queue = this.queue.then(() => this.handleUpdate(ws, frame.update, receivedAt));
+        this.queue = this.queue
+          .then(() => this.handleUpdate(ws, frame.update, receivedAt))
+          .catch((error: unknown) => {
+            // Keep the queue alive (and the room releasable) whatever went wrong.
+            this.log({ event: 'update_fail', ...errorSummary(error) });
+            ws.close(SyncCloseCode.persistFailed, 'update failed');
+          });
         return;
       }
       case 'awareness':
@@ -157,9 +175,13 @@ export class Room {
   }
 
   private async load(): Promise<Y.Doc> {
-    const started = performance.now();
     this.backlog = [];
     try {
+      // Reloads after rejected updates are spaced out and shared by everyone waiting.
+      const wait = this.lastLoadAt + this.ctx.reloadIntervalMs - performance.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      const started = performance.now();
+      this.lastLoadAt = started;
       const state = await this.ctx.store.load(this.ctx.board.id);
       const doc = new Y.Doc();
       Y.applyUpdate(doc, state.update, FROM_BUS);
@@ -169,6 +191,7 @@ export class Room {
         state.update.byteLength,
       );
       this.sinceSnapshot = state.tail + this.backlog.length;
+      this.sinceSnapshotBytes = this.stateBytes - state.update.byteLength + state.tailBytes;
       this.backlog = [];
       if (this.closed) {
         doc.destroy();
@@ -183,7 +206,7 @@ export class Room {
       });
       return doc;
     } catch (error) {
-      this.log({ event: 'board_load_fail', error: String(error) });
+      this.log({ event: 'board_load_fail', ...errorSummary(error) });
       for (const ws of this.sockets) ws.close(SyncCloseCode.loadFailed, 'load failed');
       throw error;
     } finally {
@@ -241,7 +264,7 @@ export class Room {
     try {
       await this.ctx.store.append(this.ctx.board.id, effective, this.ctx.instanceId);
     } catch (error) {
-      this.log({ event: 'persist_fail', error: String(error) });
+      this.log({ event: 'persist_fail', ...errorSummary(error) });
       this.invalidate();
       ws.close(SyncCloseCode.persistFailed, 'persist failed');
       return;
@@ -254,7 +277,7 @@ export class Room {
       bytes: effective.byteLength,
       sync_latency_ms: Math.round((performance.now() - receivedAt) * 10) / 10,
     });
-    this.countUpdate();
+    this.countUpdate(effective.byteLength);
   }
 
   private reject(ws: WebSocket, reason: DocUpdateError): void {
@@ -272,18 +295,23 @@ export class Room {
     this.send(ws, syncStep1Frame(Y.encodeStateVector(doc)));
   }
 
-  private countUpdate(): void {
+  private countUpdate(bytes: number): void {
     this.sinceSnapshot += 1;
-    if (this.sinceSnapshot < this.ctx.compactAfter || this.compacting) return;
+    this.sinceSnapshotBytes += bytes;
+    const due =
+      this.sinceSnapshot >= this.ctx.compactAfter ||
+      this.sinceSnapshotBytes >= this.ctx.compactAfterBytes;
+    if (!due || this.compacting) return;
     this.compacting = true;
     const started = performance.now();
     const run = this.ctx.store
       .compact(this.ctx.board.id)
       .then((rows) => {
         this.sinceSnapshot = Math.max(0, this.sinceSnapshot - rows);
+        this.sinceSnapshotBytes = 0;
         this.log({ event: 'compact', rows, compact_ms: Math.round(performance.now() - started) });
       })
-      .catch((error: unknown) => this.log({ event: 'compact_fail', error: String(error) }))
+      .catch((error: unknown) => this.log({ event: 'compact_fail', ...errorSummary(error) }))
       .finally(() => {
         this.compacting = false;
       });
@@ -291,6 +319,15 @@ export class Room {
   }
 
   private relayAwareness(ws: WebSocket, update: Uint8Array): void {
+    const entries = decodeAwarenessUpdate(update);
+    const valid = entries?.every(({ clientId, json }) => {
+      const owner = this.owners.get(clientId);
+      return (owner === undefined || owner === ws) && parsePresenceState(json) !== undefined;
+    });
+    if (!valid) {
+      ws.close(SyncCloseCode.invalidMessage, 'invalid awareness');
+      return;
+    }
     try {
       applyAwarenessUpdate(this.awareness, update, ws);
     } catch {
@@ -315,8 +352,15 @@ export class Room {
   ) => {
     const owned = this.controlled.get(origin as WebSocket);
     if (owned) {
-      for (const id of [...added, ...updated]) owned.add(id);
-      for (const id of removed) owned.delete(id);
+      for (const id of [...added, ...updated]) {
+        owned.add(id);
+        this.owners.set(id, origin as WebSocket);
+      }
+    }
+    for (const id of removed) {
+      const owner = this.owners.get(id);
+      this.owners.delete(id);
+      if (owner) this.controlled.get(owner)?.delete(id);
     }
     if (origin === DISCONNECT) {
       // Departed users vanish everywhere at once, not after the 30 s timeout (AC-05).
@@ -336,7 +380,7 @@ export class Room {
       } else throw new Error('unknown frame');
     } catch (error) {
       // Anyone with Redis access can publish here; one bad frame must not crash the instance.
-      this.log({ event: 'bus_frame_invalid', error: String(error) });
+      this.log({ event: 'bus_frame_invalid', ...errorSummary(error) });
       return;
     }
     this.broadcast(data);
@@ -347,7 +391,7 @@ export class Room {
     if (this.doc) {
       Y.applyUpdate(this.doc, update, FROM_BUS);
       this.stateBytes += update.byteLength;
-      this.countUpdate();
+      this.countUpdate(update.byteLength);
     } else if (this.loading) {
       this.backlog.push(update);
     }
@@ -356,7 +400,7 @@ export class Room {
   private publish(frame: Uint8Array): void {
     this.ctx.bus
       .publish(this.channel, { origin: this.ctx.instanceId, data: frame })
-      .catch((error: unknown) => this.log({ event: 'bus_publish_fail', error: String(error) }));
+      .catch((error: unknown) => this.log({ event: 'bus_publish_fail', ...errorSummary(error) }));
   }
 
   private broadcast(frame: Uint8Array, except?: WebSocket): void {
@@ -380,14 +424,23 @@ export class Room {
 }
 
 /**
- * Whether `update` starts past what `doc` has for some client, i.e. the sender
- * skipped updates the server never got. Null if the update can't be parsed.
+ * Whether `update` builds on state `doc` doesn't have: it starts past what `doc` has
+ * for some client (the sender skipped updates the server never got), or it deletes
+ * content `doc` doesn't have. Null if the update can't be parsed.
  */
 function hasClockGap(doc: Y.Doc, update: Uint8Array): boolean | null {
   try {
-    const { from } = Y.parseUpdateMeta(update);
+    const { structs, ds } = Y.decodeUpdate(update);
+    const from = new Map<number, number>();
+    for (const { id } of structs) {
+      from.set(id.client, Math.min(from.get(id.client) ?? id.clock, id.clock));
+    }
     for (const [client, clock] of from) {
       if (clock > Y.getState(doc.store, client)) return true;
+    }
+    for (const [client, deletes] of ds.clients) {
+      const known = Y.getState(doc.store, client);
+      if (deletes.some(({ clock, len }) => clock + len > known)) return true;
     }
     return false;
   } catch {

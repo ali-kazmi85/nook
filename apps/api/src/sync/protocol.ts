@@ -77,3 +77,28 @@ export function awarenessFrame(update: Uint8Array): Uint8Array {
 }
 
 export const HEARTBEAT_FRAME = Uint8Array.of(SyncMessage.heartbeat);
+
+export interface AwarenessEntry {
+  clientId: number;
+  clock: number;
+  /** The participant's state as JSON; `null` when they left. */
+  json: string;
+}
+
+/** Decodes a y-protocols awareness update. Returns null if it is malformed. */
+export function decodeAwarenessUpdate(update: Uint8Array): AwarenessEntry[] | null {
+  try {
+    const decoder = decoding.createDecoder(update);
+    const entries: AwarenessEntry[] = [];
+    for (let n = decoding.readVarUint(decoder); n > 0; n -= 1) {
+      entries.push({
+        clientId: decoding.readVarUint(decoder),
+        clock: decoding.readVarUint(decoder),
+        json: decoding.readVarString(decoder),
+      });
+    }
+    return entries;
+  } catch {
+    return null;
+  }
+}
