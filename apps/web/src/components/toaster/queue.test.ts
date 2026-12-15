@@ -55,6 +55,24 @@ describe('enqueueToast', () => {
     expect(list.map((t) => t.message)).toEqual(['two', 'three', 'four']);
   });
 
+  it('evicts the oldest neutral toast before any error', () => {
+    let list: ToastEntry[] = [];
+    list = enqueueToast(list, entry('err one', 0, { tone: 'error' }));
+    list = enqueueToast(list, entry('note one'));
+    list = enqueueToast(list, entry('note two'));
+    list = enqueueToast(list, entry('note three'));
+    expect(list.map((t) => t.message)).toEqual(['err one', 'note two', 'note three']);
+  });
+
+  it('evicts the oldest error only when every older toast is an error', () => {
+    let list: ToastEntry[] = [];
+    for (const message of ['err one', 'err two', 'err three']) {
+      list = enqueueToast(list, entry(message, 0, { tone: 'error' }));
+    }
+    list = enqueueToast(list, entry('Link copied'));
+    expect(list.map((t) => t.message)).toEqual(['err two', 'err three', 'Link copied']);
+  });
+
   it('replaces a toast with the same id instead of stacking a duplicate', () => {
     let list = enqueueToast([], entry('Link copied', 1));
     list = enqueueToast(list, entry('other', 2));

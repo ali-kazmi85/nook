@@ -18,5 +18,6 @@ describe('useToast', () => {
     const html = renderToString(createElement(ToastProvider, null, createElement(Probe)));
     expect(html).toContain('<span>function</span>');
     expect(html).toContain('aria-label="Notifications"');
+    expect(html).toContain('aria-live="polite"');
   });
 });

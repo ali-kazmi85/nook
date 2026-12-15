@@ -4,9 +4,12 @@ const region = (page: Page) => page.getByRole('region', { name: 'Notifications' 
 
 test.describe('toast provider', () => {
   test.beforeEach(async ({ page }) => {
-    await page.clock.install();
+    const start = new Date('2026-01-01T00:00:00Z');
+    await page.clock.install({ time: start });
     await page.goto('/_styleguide');
     await expect(page.getByRole('heading', { name: 'Toast queue' })).toBeVisible();
+    // Freeze time so only explicit runFor() calls advance toast timers.
+    await page.clock.pauseAt(new Date(start.getTime() + 60_000));
   });
 
   test('useToast() shows a toast that auto-dismisses after 4 s', async ({ page }) => {
@@ -18,6 +21,13 @@ test.describe('toast provider', () => {
     await expect(toast).toBeVisible();
     await page.clock.runFor(200);
     await expect(toast).toHaveCount(0);
+  });
+
+  test('the always-mounted toast region is a polite live region', async ({ page }) => {
+    await expect(region(page)).toHaveAttribute('aria-live', 'polite');
+    await expect(region(page)).toBeEmpty();
+    await page.getByRole('button', { name: 'Queue toast' }).click();
+    await expect(region(page)).toHaveAttribute('aria-live', 'polite');
   });
 
   test('error toasts are alerts and stay up for 6 s', async ({ page }) => {
@@ -114,5 +124,16 @@ test.describe('toast provider', () => {
     if (!box) return;
     expect(Math.abs(box.x + box.width / 2 - 600)).toBeLessThanOrEqual(1);
     expect(800 - (box.y + box.height)).toBeCloseTo(24, 0);
+  });
+
+  test('a touch tap does not pause auto-dismiss', async ({ page }) => {
+    await page.getByRole('button', { name: 'Queue toast' }).click();
+    const toast = region(page).getByRole('status');
+    // A real tap fires a touch pointerover followed by a compatibility mouseover, and no
+    // matching leave events until the next tap elsewhere.
+    await toast.dispatchEvent('pointerover', { pointerType: 'touch', bubbles: true });
+    await toast.dispatchEvent('mouseover', { bubbles: true });
+    await page.clock.runFor(4_100);
+    await expect(toast).toHaveCount(0);
   });
 });

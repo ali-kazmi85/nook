@@ -39,9 +39,17 @@ export function createToastEntry(
   };
 }
 
-/** Appends a toast as the newest, replacing any with the same id and dropping the oldest overflow. */
+/**
+ * Appends a toast as the newest, replacing any with the same id. On overflow the oldest neutral
+ * toast is evicted first; errors are evicted only when no older neutral toast remains.
+ */
 export function enqueueToast(toasts: readonly ToastEntry[], entry: ToastEntry): ToastEntry[] {
-  return [...toasts.filter((t) => t.id !== entry.id), entry].slice(-MAX_VISIBLE_TOASTS);
+  const older = toasts.filter((t) => t.id !== entry.id);
+  while (older.length >= MAX_VISIBLE_TOASTS) {
+    const neutral = older.findIndex((t) => t.tone === 'neutral');
+    older.splice(neutral === -1 ? 0 : neutral, 1);
+  }
+  return [...older, entry];
 }
 
 export function removeToast(toasts: readonly ToastEntry[], id: string): ToastEntry[] {

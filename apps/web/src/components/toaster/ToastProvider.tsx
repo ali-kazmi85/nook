@@ -26,7 +26,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext value={api}>
       {children}
-      <section className={styles.region} aria-label="Notifications">
+      <section className={styles.region} aria-label="Notifications" aria-live="polite">
         {toasts.map((entry) => (
           <ToastItem key={`${entry.id}#${entry.version}`} entry={entry} onDismiss={api.dismiss} />
         ))}

@@ -29,8 +29,12 @@ export function ToastItem({ entry, onDismiss }: ToastItemProps) {
   return (
     <div
       className={styles.item}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') setHovered(true);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') setHovered(false);
+      }}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
     >
