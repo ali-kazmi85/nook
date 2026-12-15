@@ -7,6 +7,7 @@ import {
   boardObjectSchema,
   type BoardObject,
   type NewBoardObject,
+  isPatchableKey,
   type ObjectPatch,
 } from './schema';
 
@@ -58,6 +59,8 @@ export function createObject(
 /**
  * Sets the given props on one object. Only changed props are written, so concurrent
  * edits to other props survive. Returns false if the object does not exist.
+ * Throws for keys outside `PatchableKey` (id, type, z, text) and for stroke points,
+ * which are immutable once committed (ADR-002).
  */
 export function updateObject(
   doc: Y.Doc,
@@ -68,6 +71,10 @@ export function updateObject(
   const current = getObject(doc, id);
   const map = getObjectsMap(doc).get(id);
   if (!current || !map) return false;
+  const keys = Object.keys(patch);
+  if (!keys.every(isPatchableKey) || (current.type === 'stroke' && keys.includes('points'))) {
+    throw new BoardDocError('invalid-object');
+  }
   const changes = Object.entries(patch).filter(
     ([key, value]) => value !== undefined && value !== current[key as keyof BoardObject],
   );

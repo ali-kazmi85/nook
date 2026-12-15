@@ -17,6 +17,9 @@ export function getObjectsMap(doc: Y.Doc): Y.Map<ObjectMap> {
 export function parseObjectMap(id: string, map: unknown): BoardObject | null {
   if (!(map instanceof Y.Map)) return null;
   const type: unknown = map.get('type');
+  for (const [key, value] of map.entries()) {
+    if (key !== 'text' && value instanceof Y.AbstractType) return null;
+  }
   const hasYText = map.get('text') instanceof Y.Text;
   if (typeof type === 'string' && TEXT_OBJECT_TYPES.has(type as BoardObject['type']) !== hasYText) {
     return null;

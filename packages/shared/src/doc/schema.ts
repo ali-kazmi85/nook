@@ -151,3 +151,22 @@ export type NewBoardObject = DistributiveOmit<BoardObject, 'id' | 'z'>;
 export type PatchableKey = Exclude<KeysOfUnion<BoardObject>, 'id' | 'type' | 'z' | 'text'>;
 
 export type ObjectPatch = { [K in PatchableKey]?: PropValue<BoardObject, K> };
+
+const patchableKeys = {
+  x: true,
+  y: true,
+  w: true,
+  h: true,
+  rotation: true,
+  color: true,
+  fontSize: true,
+  dashed: true,
+  points: true,
+  width: true,
+  startArrowhead: true,
+  endArrowhead: true,
+} as const satisfies Record<PatchableKey, true>;
+
+export function isPatchableKey(key: string): key is PatchableKey {
+  return Object.hasOwn(patchableKeys, key);
+}

@@ -5,6 +5,7 @@ import { getObjectsMap, META_KEY, OBJECTS_KEY, parseObjectMap } from './read';
 export type DocUpdateError =
   | 'too-large'
   | 'malformed'
+  | 'missing-deps'
   | 'unknown-root'
   | 'invalid-object'
   | 'invalid-meta'
@@ -25,7 +26,8 @@ function isMetaValue(value: unknown): boolean {
  * Server-side check of an inbound Yjs update (ADR-007): message size, root types,
  * the shape of every object the update touches, object count and board size.
  * `currentState` is the board's state before the update (snapshot plus tail).
- * Updates whose dependencies are missing stay pending and are checked once they apply.
+ * An update that depends on state not in `currentState` cannot be checked, so it is
+ * rejected as `missing-deps`; the client re-syncs and sends it with its dependencies.
  */
 export function validateDocUpdate(
   update: Uint8Array,
@@ -51,6 +53,9 @@ export function validateDocUpdate(
       Y.applyUpdate(doc, update);
     } catch {
       return { ok: false, reason: 'malformed' };
+    }
+    if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
+      return { ok: false, reason: 'missing-deps' };
     }
 
     if ([...doc.share.keys()].some((key) => !ROOT_KEYS.has(key))) {

@@ -10,7 +10,7 @@ import {
   updateObject,
 } from './objects';
 import { getObject, getObjectsMap, getObjectsSorted, getObjectText, LOCAL_ORIGIN } from './read';
-import { OBJECT_TYPES, TEXT_OBJECT_TYPES } from './schema';
+import { OBJECT_TYPES, TEXT_OBJECT_TYPES, type ObjectPatch } from './schema';
 import { newObjects } from './testFixtures';
 
 function recordOrigins(doc: Y.Doc): unknown[] {
@@ -108,6 +108,31 @@ describe('updateObject', () => {
     expect(getObject(doc, id)).toMatchObject({ x: newObjects.rect.x, color: 'ink' });
   });
 
+  it.each([
+    ['text', { text: 'x' }],
+    ['type', { type: 'ellipse' }],
+    ['id', { id: 'other' }],
+    ['z', { z: 'a9' }],
+  ])('rejects a patch to %s without touching the doc', (_, patch) => {
+    const doc = new Y.Doc();
+    const id = createObject(doc, newObjects.rect);
+    const before = getObject(doc, id);
+    expect(() => updateObject(doc, id, patch as ObjectPatch)).toThrow(BoardDocError);
+    expect(getObject(doc, id)).toEqual(before);
+    expect(getObjectText(doc, id)).toBeInstanceOf(Y.Text);
+  });
+
+  it('keeps stroke points immutable but lets lines and arrows move theirs (ADR-002)', () => {
+    const doc = new Y.Doc();
+    const stroke = createObject(doc, newObjects.stroke);
+    const arrow = createObject(doc, newObjects.arrow);
+    expect(() => updateObject(doc, stroke, { points: [0, 0, 9, 9] })).toThrow(BoardDocError);
+    expect(getObject(doc, stroke)).toMatchObject({ points: newObjects.stroke.points });
+    expect(updateObject(doc, stroke, { color: 'ink', x: 50 })).toBe(true);
+    expect(updateObject(doc, arrow, { points: [0, 0, 9, 9] })).toBe(true);
+    expect(getObject(doc, arrow)).toMatchObject({ points: [0, 0, 9, 9] });
+  });
+
   it('returns false for a missing object', () => {
     expect(updateObject(new Y.Doc(), 'nope', { x: 1 })).toBe(false);
   });
@@ -195,5 +220,17 @@ describe('getObjectsSorted', () => {
     }
     objects.set('junk', new Y.Map());
     expect(getObjectsSorted(doc).map((o) => o.id)).toEqual([id]);
+  });
+
+  it.each([
+    ['color as a Y.Text', 'color', () => new Y.Text('ink')],
+    ['points as a Y.Array', 'points', () => Y.Array.from([0, 0, 10, 10])],
+    ['x as a Y.Map', 'x', () => new Y.Map()],
+  ])('skips an object with %s', (_, key, makeValue) => {
+    const doc = new Y.Doc();
+    const id = createObject(doc, key === 'points' ? newObjects.line : newObjects.rect);
+    getObjectsMap(doc).get(id)?.set(key, makeValue());
+    expect(getObject(doc, id)).toBeNull();
+    expect(getObjectsSorted(doc)).toEqual([]);
   });
 });

@@ -105,4 +105,30 @@ describe('validateDocUpdate', () => {
     expect(validateDocUpdate(one, state)).toEqual({ ok: true });
     expect(validateDocUpdate(two, state)).toEqual({ ok: false, reason: 'too-many-objects' });
   });
+
+  it('rejects an update whose dependencies are missing, valid or not', () => {
+    /** The next update from a client whose earlier update the server never saw. */
+    function afterUnseen(change: (doc: Y.Doc) => void): Uint8Array {
+      const doc = new Y.Doc();
+      createObject(doc, newObjects.rect);
+      const before = Y.encodeStateVector(doc);
+      change(doc);
+      return Y.encodeStateAsUpdate(doc, before);
+    }
+    const valid = afterUnseen((d) => createObject(d, newObjects.sticky));
+    const evil = afterUnseen((d) => {
+      const map = new Y.Map<unknown>();
+      map.set('type', 'evil');
+      getObjectsMap(d).set('bad', map);
+    });
+    for (const update of [valid, evil]) {
+      expect(validateDocUpdate(update)).toEqual({ ok: false, reason: 'missing-deps' });
+    }
+  });
+
+  it('rejects a delete of content the server does not have', () => {
+    const { doc, ids } = boardWith('rect');
+    const update = updateFrom(doc, (d) => deleteObjects(d, ids));
+    expect(validateDocUpdate(update)).toEqual({ ok: false, reason: 'missing-deps' });
+  });
 });
