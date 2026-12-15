@@ -23,11 +23,14 @@
     "@hono/node-server": "^2.1.12",
     "@neondatabase/serverless": "^1.2.2",
     "@nook/shared": "workspace:*",
+    "@vercel/functions": "^4.0.0",
     "drizzle-orm": "^0.45.4",
     "hono": "^5.0.3",
     "ioredis": "^6.2.0",
+    "lib0": "^0.2.121",
     "pg": "^8.23.1",
     "ws": "^8.23.2",
+    "y-protocols": "^1.0.7",
     "yjs": "^13.6.33"
   }
 }

@@ -47,4 +47,10 @@ describe('Vercel build output plan', () => {
     );
     expect(syncGatewayDecision({})).toBe('sync gateway: included (VERCEL_ENV unset)');
   });
+
+  it('routes sync URLs with a query string to the gateway (Vercel matches the path only)', () => {
+    const sync = outputPlan({}).routes.find((r) => r.dest === '/api/sync');
+    const path = new URL('http://x/api/sync/board?v=1').pathname;
+    expect(new RegExp(sync?.src ?? '$^').test(path)).toBe(true);
+  });
 });

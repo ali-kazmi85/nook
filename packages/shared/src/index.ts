@@ -24,3 +24,10 @@ export {
   type ValidateDisplayNameResult,
 } from './boardName';
 export * from './doc';
+export { SyncMessage, SyncCloseCode, type SyncMessageType, type SyncCloseCodeValue } from './sync';
+export {
+  presenceStateSchema,
+  parsePresenceState,
+  MAX_PRESENCE_STATE_BYTES,
+  type PresenceState,
+} from './presence';

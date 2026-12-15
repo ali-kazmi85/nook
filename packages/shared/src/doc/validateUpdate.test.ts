@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { MAX_MESSAGE_BYTES, MAX_OBJECTS } from './limits';
+import { MAX_MESSAGE_BYTES, MAX_OBJECTS, MAX_SNAPSHOT_BYTES } from './limits';
 import { createObject, deleteObjects, updateObject } from './objects';
 import { getObjectsMap, getObjectText } from './read';
 import { newObjects } from './testFixtures';
-import { validateDocUpdate } from './validateUpdate';
+import { applyValidatedUpdate, validateDocUpdate } from './validateUpdate';
 
 /** Runs `change` on a copy of `base` and returns the update it produced. */
 function updateFrom(base: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
@@ -138,5 +138,55 @@ describe('validateDocUpdate', () => {
       getObjectText(d, ids[0] ?? '')?.insertEmbed(0, { blob: 'x'.repeat(20_000) }),
     );
     expect(validateDocUpdate(update, state)).toEqual({ ok: false, reason: 'invalid-object' });
+  });
+});
+
+describe('applyValidatedUpdate', () => {
+  it('validates successive updates against one live doc and keeps them applied', () => {
+    const client = new Y.Doc();
+    const live = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    client.on('update', (update: Uint8Array) => updates.push(update));
+    const id = createObject(client, newObjects.sticky);
+    updateObject(client, id, { color: 'sage' });
+    getObjectText(client, id)?.insert(0, 'hello');
+
+    for (const update of updates) {
+      expect(applyValidatedUpdate(live, update, { stateBytes: 0 })).toEqual({ ok: true });
+    }
+    expect(getObjectsMap(live).get(id)?.get('color')).toBe('sage');
+    expect(getObjectText(live, id)?.toString()).toBe(getObjectText(client, id)?.toString());
+  });
+
+  it('passes the origin to the transaction', () => {
+    const live = new Y.Doc();
+    const origins: unknown[] = [];
+    live.on('update', (_update: Uint8Array, origin: unknown) => origins.push(origin));
+    const update = updateFrom(new Y.Doc(), (d) => createObject(d, newObjects.rect));
+
+    applyValidatedUpdate(live, update, { stateBytes: 0, origin: 'socket-1' });
+
+    expect(origins).toEqual(['socket-1']);
+  });
+
+  it('reports missing dependencies on the live doc', () => {
+    const client = new Y.Doc();
+    createObject(client, newObjects.rect);
+    const before = Y.encodeStateVector(client);
+    createObject(client, newObjects.sticky);
+    const next = Y.encodeStateAsUpdate(client, before);
+
+    expect(applyValidatedUpdate(new Y.Doc(), next, { stateBytes: 0 })).toEqual({
+      ok: false,
+      reason: 'missing-deps',
+    });
+  });
+
+  it('measures the board only when the size bound passes the snapshot limit', () => {
+    const update = updateFrom(new Y.Doc(), (d) => createObject(d, newObjects.rect));
+
+    expect(applyValidatedUpdate(new Y.Doc(), update, { stateBytes: MAX_SNAPSHOT_BYTES })).toEqual({
+      ok: true,
+    });
   });
 });

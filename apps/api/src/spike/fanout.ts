@@ -1,5 +1,4 @@
-import type WebSocket from 'ws';
-import { openSocket, randomRoom, type SpikeTarget } from './client';
+import { openSocket, probeFrame, randomClientId, readProbes, type SpikeTarget } from './client';
 import { summarize, type LatencySummary } from './stats';
 
 export interface FanoutOptions extends SpikeTarget {
@@ -8,7 +7,8 @@ export interface FanoutOptions extends SpikeTarget {
   intervalMs: number;
   /** How long to wait for stragglers after the last send. */
   settleMs: number;
-  room?: string;
+  /** An existing board's slug. */
+  room: string;
 }
 
 export interface FanoutResult {
@@ -40,7 +40,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * this machine's clock, so latency is one-way end to end through the gateway.
  */
 export async function runFanout(options: FanoutOptions): Promise<FanoutResult> {
-  const room = options.room ?? randomRoom('spike');
+  const { room } = options;
   const settled = await Promise.allSettled(
     Array.from({ length: options.clients }, () => openSocket(options, room)),
   );
@@ -57,21 +57,23 @@ export async function runFanout(options: FanoutOptions): Promise<FanoutResult> {
   let duplicates = 0;
   sockets.forEach(({ ws }) => {
     const seen = new Set<string>();
-    ws.on('message', (raw: WebSocket.RawData) => {
-      const probe = JSON.parse(raw.toString()) as Probe;
-      const key = `${probe.c}:${probe.s}`;
-      if (seen.has(key)) {
-        duplicates += 1;
-        return;
+    ws.on('message', (raw: Buffer) => {
+      for (const probe of readProbes(new Uint8Array(raw)) as Probe[]) {
+        const key = `${probe.c}:${probe.s}`;
+        if (seen.has(key)) {
+          duplicates += 1;
+          continue;
+        }
+        seen.add(key);
+        latencies.push(Date.now() - probe.t);
       }
-      seen.add(key);
-      latencies.push(Date.now() - probe.t);
     });
   });
 
+  const clientIds = sockets.map(() => randomClientId());
   for (let s = 0; s < options.messagesPerClient; s += 1) {
     sockets.forEach(({ ws }, c) =>
-      ws.send(JSON.stringify({ c, s, t: Date.now() } satisfies Probe)),
+      ws.send(probeFrame(clientIds[c] ?? 0, s + 1, { c, s, t: Date.now() } satisfies Probe)),
     );
     await sleep(options.intervalMs);
   }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { Redis } from 'ioredis';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localRedisUrl } from '../test/redis';
@@ -6,6 +7,7 @@ import {
   createBusFromEnv,
   createMemoryBus,
   createRedisBus,
+  createRedisBusFromClients,
   decodeBusMessage,
   encodeBusMessage,
   type Bus,
@@ -103,6 +105,46 @@ describe.skipIf(!redisUrl)('redis bus with a malformed frame (local REDIS_URL)',
       raw.disconnect();
       await bus.close();
     }
+  });
+});
+
+describe('redis bus when SUBSCRIBE fails', () => {
+  it('rejects every waiting subscriber, then subscribes again on the next attempt', async () => {
+    const subscribeCalls: string[] = [];
+    let fail = true;
+    const subscriber = Object.assign(new EventEmitter(), {
+      async subscribe(channel: string) {
+        subscribeCalls.push(channel);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (fail) throw new Error('Connection is closed.');
+        return 1;
+      },
+      async unsubscribe() {
+        return 0;
+      },
+      async quit() {
+        return 'OK' as const;
+      },
+    });
+    const publisher = { publish: async () => 0, quit: async () => 'OK' as const };
+    const bus = createRedisBusFromClients(publisher as never, subscriber as never);
+    const received: BusMessage[] = [];
+
+    const first = bus.subscribe('board:1', () => undefined);
+    const second = bus.subscribe('board:1', () => undefined);
+    await expect(first).rejects.toThrow('Connection is closed.');
+    await expect(second).rejects.toThrow('Connection is closed.');
+
+    fail = false;
+    await bus.subscribe('board:1', (m) => received.push(m));
+    subscriber.emit(
+      'messageBuffer',
+      Buffer.from('board:1'),
+      encodeBusMessage({ origin: 'x', data: new Uint8Array([1]) }),
+    );
+
+    expect(subscribeCalls).toEqual(['board:1', 'board:1']);
+    expect(received).toHaveLength(1);
   });
 });
 

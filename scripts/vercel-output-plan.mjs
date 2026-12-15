@@ -14,11 +14,13 @@
 export const FUNCTION_REGIONS = ['iad1'];
 
 /**
- * The WS gateway (ADR-003) ships to previews only. It has no connection or
- * message rate limits yet, and every frame costs an Upstash command, so it
- * stays out of production until the gateway is hardened (#19). Fails closed:
- * a Vercel build (`VERCEL` set) includes it only for an explicit preview or
- * development environment; local and CI builds (neither set) include it.
+ * The WS gateway (ADR-003) ships to previews only. #19 added connection and
+ * message limits, but they are per connection: with no production client yet
+ * (#20, #46), it stays out of production until awareness coalescing (#52), the
+ * single-instance PUBLISH skip (#36) and a cross-instance concurrent-socket cap
+ * protect the shared Upstash quota. Fails closed: a Vercel build (`VERCEL` set)
+ * includes it only for an explicit preview or development environment; local
+ * and CI builds (neither set) include it.
  * @param {NodeJS.ProcessEnv} env
  */
 export function includesSyncGateway(env) {

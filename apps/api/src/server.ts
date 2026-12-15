@@ -1,8 +1,7 @@
 import type { Server } from 'node:http';
 import { serve } from '@hono/node-server';
 import { createApp } from './app';
-import { createBusFromEnv } from './sync/bus';
-import { createSyncGateway } from './sync/gateway';
+import { createGatewayFromEnv } from './sync/env';
 import { attachSyncGateway } from './sync/server';
 import { appVersion } from './version';
 
@@ -12,4 +11,4 @@ const server = serve({ fetch: createApp({ version: appVersion() }).fetch, port }
   console.log(JSON.stringify({ event: 'api_listening', port: info.port }));
 });
 
-attachSyncGateway(server as Server, createSyncGateway({ bus: createBusFromEnv() }));
+attachSyncGateway(server as Server, createGatewayFromEnv(process.env));

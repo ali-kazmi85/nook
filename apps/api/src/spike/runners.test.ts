@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMemoryBus } from '../sync/bus';
 import { createSyncGateway, type GatewayOptions } from '../sync/gateway';
+import { MemoryStore } from '../test/memory-store';
 import { serveGateway, type TestServer } from '../test/ws';
 import { syncUrl } from './client';
 import { runFanout } from './fanout';
@@ -8,6 +9,8 @@ import { runRotate } from './rotate';
 
 describe('spike runners against a local gateway', () => {
   let server: TestServer | undefined;
+  const store = new MemoryStore();
+  const room = store.addBoard('spike-board').slug;
 
   afterEach(async () => {
     await server?.close();
@@ -16,7 +19,7 @@ describe('spike runners against a local gateway', () => {
 
   async function baseUrl(options: Partial<GatewayOptions> = {}) {
     server = await serveGateway(
-      createSyncGateway({ bus: createMemoryBus(), log: () => undefined, ...options }),
+      createSyncGateway({ bus: createMemoryBus(), store, log: () => undefined, ...options }),
     );
     return server.url.replace(/^ws:/, 'http:');
   }
@@ -37,6 +40,7 @@ describe('spike runners against a local gateway', () => {
       messagesPerClient: 3,
       intervalMs: 5,
       settleMs: 50,
+      room,
     });
 
     expect(result.connected).toBe(5);
@@ -53,6 +57,7 @@ describe('spike runners against a local gateway', () => {
       baseUrl: await baseUrl({ rotateAfterMs: 200 }),
       timeoutMs: 2_000,
       probeEveryMs: 20,
+      room,
     });
 
     expect(result.closeCode).toBe(4000);
@@ -68,7 +73,12 @@ describe('spike runners against a local gateway', () => {
   });
 
   it('reports a timeout when the server never closes', async () => {
-    const result = await runRotate({ baseUrl: await baseUrl(), timeoutMs: 50, probeEveryMs: 0 });
+    const result = await runRotate({
+      baseUrl: await baseUrl(),
+      timeoutMs: 50,
+      probeEveryMs: 0,
+      room,
+    });
 
     expect(result.closeCode).toBeNull();
     expect(result.connectedMs).toBeNull();

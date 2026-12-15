@@ -1,9 +1,14 @@
 // T04 spike: load-test the WebSocket gateway on a deployment.
 //
-//   pnpm spike:ws <base-url> [--clients 20] [--messages 20] [--interval 100] [--runs 1]
-//                [--rotate [--rotate-probe 10000] [--rotate-timeout 420000]]
+//   pnpm spike:ws <base-url> --board <slug> [--clients 20] [--messages 20] [--interval 100]
+//                [--runs 1] [--rotate [--rotate-probe 10000] [--rotate-timeout 420000]]
 //
+// `--board` must name an existing board: the gateway (#19) refuses unknown boards.
+// Probes travel as awareness frames and liveness checks as heartbeats (ADR-003).
 // `--runs 0 --rotate` skips the fan-out runs. `--rotate-probe 0` holds the socket idle.
+// The gateway allows 60 connections per IP per minute and 8 open sockets per IP
+// per instance (ADR-007), so keep --clients at 8 or less unless the sockets spread
+// over instances, and space runs out.
 //
 // Protected Vercel previews: export VERCEL_AUTOMATION_BYPASS_SECRET and the
 // script sends it as `x-vercel-protection-bypass` on every upgrade.
@@ -15,6 +20,7 @@ import { runRotate } from '../apps/api/src/spike/rotate';
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    board: { type: 'string' },
     clients: { type: 'string', default: '20' },
     messages: { type: 'string', default: '20' },
     interval: { type: 'string', default: '100' },
@@ -27,14 +33,17 @@ const { values, positionals } = parseArgs({
 });
 
 const baseUrl = positionals[0];
-if (!baseUrl) {
-  console.error('usage: pnpm spike:ws <base-url> [--clients N] [--messages M] [--rotate]');
+const room = values.board;
+if (!baseUrl || !room) {
+  console.error(
+    'usage: pnpm spike:ws <base-url> --board <slug> [--clients N] [--messages M] [--rotate]',
+  );
   process.exit(2);
 }
 
 const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
 const headers: Record<string, string> = bypass ? { 'x-vercel-protection-bypass': bypass } : {};
-const target = { baseUrl, headers };
+const target = { baseUrl, headers, room };
 
 for (let run = 1; run <= Number(values.runs); run += 1) {
   const result = await runFanout({

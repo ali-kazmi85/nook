@@ -27,16 +27,21 @@ export async function serveGateway(gateway: SyncGateway): Promise<TestServer> {
 
 export interface TestClient {
   ws: WebSocket;
-  received: string[];
+  /** Every frame received, in order. */
+  received: Uint8Array[];
   instance: string | undefined;
-  /** Resolves once `count` messages have arrived in total. */
-  waitFor(count: number): Promise<string[]>;
+  /** Resolves once `count` frames have arrived in total. */
+  waitFor(count: number): Promise<Uint8Array[]>;
   closed: Promise<{ code: number; reason: string }>;
 }
 
-export async function connect(url: string): Promise<TestClient> {
-  const ws = new WebSocket(url);
-  const received: string[] = [];
+/** A raw WebSocket client that records frames, for asserting what the server sends. */
+export async function connect(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<TestClient> {
+  const ws = new WebSocket(url, { headers });
+  const received: Uint8Array[] = [];
   const waiters: (() => void)[] = [];
   let instance: string | undefined;
 
@@ -44,8 +49,8 @@ export async function connect(url: string): Promise<TestClient> {
     const header = res.headers['x-nook-instance'];
     instance = Array.isArray(header) ? header[0] : header;
   });
-  ws.on('message', (data) => {
-    received.push(data.toString());
+  ws.on('message', (data: Buffer) => {
+    received.push(new Uint8Array(data));
     for (const wake of waiters.splice(0)) wake();
   });
   const closed = new Promise<{ code: number; reason: string }>((resolve) =>
@@ -54,6 +59,7 @@ export async function connect(url: string): Promise<TestClient> {
 
   await new Promise<void>((resolve, reject) => {
     ws.once('open', resolve);
+    ws.once('unexpected-response', (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
     ws.once('error', reject);
   });
 

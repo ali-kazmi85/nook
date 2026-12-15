@@ -1,6 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const isCI = Boolean(process.env.CI);
+
+/** Only a local database (CI's service container, local Docker); never one from .env.local. */
+function localDatabaseUrl(): string {
+  const url = process.env.DATABASE_URL;
+  if (!url) return '';
+  return ['localhost', '127.0.0.1'].includes(new URL(url).hostname) ? url : '';
+}
 const apiPort = 8788;
 const webPort = 4173;
 
@@ -19,8 +26,13 @@ export default defineConfig({
     {
       command: 'pnpm --filter @nook/api start',
       url: `http://localhost:${apiPort}/api/health`,
-      // Only a Redis given explicitly (CI's service container); never one from .env.local.
-      env: { API_PORT: String(apiPort), REDIS_URL: process.env.REDIS_URL ?? '' },
+      // Only a Redis or database given explicitly (CI's service containers); never one
+      // from .env.local. An empty value stops `--env-file-if-exists` from filling it in.
+      env: {
+        API_PORT: String(apiPort),
+        REDIS_URL: process.env.REDIS_URL ?? '',
+        DATABASE_URL: localDatabaseUrl(),
+      },
       reuseExistingServer: !isCI,
     },
     {

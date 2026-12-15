@@ -10,6 +10,10 @@ export interface BoardState {
   update: Uint8Array;
   /** Highest update seq included in `update` (0 for a fresh board). */
   seq: number;
+  /** Updates after the snapshot, i.e. not compacted yet (ADR-004). */
+  tail: number;
+  /** Total bytes of those updates. */
+  tailBytes: number;
 }
 
 export async function getBoardBySlug(db: Db, slug: string): Promise<Board | undefined> {
@@ -72,7 +76,7 @@ export async function appendUpdate(
   });
 }
 
-async function readState(db: Db, boardId: string): Promise<BoardState & { tail: number }> {
+async function readState(db: Db, boardId: string): Promise<BoardState> {
   const [snapshot] = await db
     .select({ state: boardSnapshots.state, uptoSeq: boardSnapshots.uptoSeq })
     .from(boardSnapshots)
@@ -88,6 +92,7 @@ async function readState(db: Db, boardId: string): Promise<BoardState & { tail: 
     update: Y.mergeUpdates(parts),
     seq: tail.at(-1)?.seq ?? since,
     tail: tail.length,
+    tailBytes: tail.reduce((sum, r) => sum + r.update.byteLength, 0),
   };
 }
 
@@ -97,11 +102,10 @@ async function readState(db: Db, boardId: string): Promise<BoardState & { tail: 
  * could pair an old snapshot with a tail whose rows were already deleted.
  */
 export async function loadBoardState(db: Db, boardId: string): Promise<BoardState> {
-  const { update, seq } = await db.transaction((tx) => readState(tx, boardId), {
+  return db.transaction((tx) => readState(tx, boardId), {
     isolationLevel: 'repeatable read',
     accessMode: 'read only',
   });
-  return { update, seq };
 }
 
 /**

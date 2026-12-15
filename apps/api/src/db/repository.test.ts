@@ -137,6 +137,8 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
 
     const state = await loadBoardState(handle.db, board.id);
     expect(state.seq).toBe(seqs.at(-1));
+    expect(state.tail).toBe(updates.length);
+    expect(state.tailBytes).toBe(updates.reduce((sum, u) => sum + u.byteLength, 0));
     expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
     expect((await getBoardBySlug(handle.db, board.slug))?.lastSeq).toBe(seqs.at(-1));
   });
@@ -145,6 +147,7 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('empty'), 'Empty');
     const state = await loadBoardState(handle.db, board.id);
     expect(state.seq).toBe(0);
+    expect(state.tail).toBe(0);
     expect(contentOf(docFrom(state.update))).toEqual(contentOf(new Y.Doc()));
   });
 
@@ -159,6 +162,8 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
 
     const after = await loadBoardState(handle.db, board.id);
     expect(after.seq).toBe(before.seq);
+    expect(after.tail).toBe(0);
+    expect(after.tailBytes).toBe(0);
     expect(contentOf(docFrom(after.update))).toEqual(contentOf(doc));
     expect(Y.encodeStateVector(docFrom(after.update))).toEqual(Y.encodeStateVector(doc));
 
