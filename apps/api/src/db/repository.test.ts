@@ -67,17 +67,30 @@ function docFrom(update: Uint8Array): Y.Doc {
   return doc;
 }
 
-/** Resolves once another session is waiting on a lock involving board_updates. */
-async function waitForLockWaiter(client: pg.Client): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    const { rows } = await client.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM pg_stat_activity
-       WHERE wait_event_type = 'Lock' AND query ILIKE '%board_updates%' AND pid <> pg_backend_pid()`,
-    );
-    if ((rows[0]?.n ?? 0) > 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
+/**
+ * Resolves once some session is waiting for a lock on board_updates. Polls from its own
+ * autocommit connection: inside a transaction, Postgres would keep returning the
+ * statistics snapshot from the first poll.
+ */
+async function waitForLockWaiter(): Promise<void> {
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+  try {
+    for (let i = 0; i < 500; i++) {
+      const { rows } = await observer.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_locks l
+         JOIN pg_stat_activity a ON a.pid = l.pid
+         WHERE NOT l.granted
+           AND l.relation = 'board_updates'::regclass
+           AND a.datname = current_database()`,
+      );
+      if ((rows[0]?.n ?? 0) > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('loader never blocked on board_updates');
+  } finally {
+    await observer.end();
   }
-  throw new Error('loader never blocked on board_updates');
 }
 
 const uniqueSlug = (prefix: string) => `${prefix}-${randomUUID()}`;
@@ -220,7 +233,7 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
       await compactor.query('BEGIN');
       await compactor.query('LOCK TABLE board_updates IN ACCESS EXCLUSIVE MODE');
       const loading = loadBoardState(handle.db, board.id);
-      await waitForLockWaiter(compactor);
+      await waitForLockWaiter();
       await compactor.query(
         `UPDATE board_snapshots SET state = $2, upto_seq = (SELECT last_seq FROM boards WHERE id = $1)
          WHERE board_id = $1`,
