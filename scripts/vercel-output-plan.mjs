@@ -6,6 +6,14 @@
  */
 
 /**
+ * Every function runs in the Neon database's region (ADR-008): the Neon project
+ * is in aws-us-east-1, whose Vercel region is iad1 (Washington, D.C.). Set per
+ * function in `.vc-config.json`, because a prebuilt `.vercel/output` ignores
+ * region settings in `vercel.json` (ADR-009).
+ */
+export const FUNCTION_REGIONS = ['iad1'];
+
+/**
  * The WS gateway (ADR-003) ships to previews only. It has no connection or
  * message rate limits yet, and every frame costs an Upstash command, so it
  * stays out of production until the gateway is hardened (#19). Fails closed:
@@ -37,10 +45,14 @@ export function syncGatewayDecision(env) {
 export function outputPlan(env) {
   const sync = includesSyncGateway(env);
   /** @type {FunctionPlan[]} */
-  const functions = [{ name: 'api', bundle: 'vercel.mjs', config: {} }];
+  const functions = [{ name: 'api', bundle: 'vercel.mjs', config: { regions: FUNCTION_REGIONS } }];
   if (sync) {
     // ADR-003: Hobby closes connections at 300 s; the gateway rotates at ~280 s.
-    functions.push({ name: 'api/sync', bundle: 'vercel-sync.mjs', config: { maxDuration: 300 } });
+    functions.push({
+      name: 'api/sync',
+      bundle: 'vercel-sync.mjs',
+      config: { regions: FUNCTION_REGIONS, maxDuration: 300 },
+    });
   }
   return {
     functions,

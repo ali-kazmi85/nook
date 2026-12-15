@@ -23,8 +23,17 @@ describe('Vercel build output plan', () => {
   ])('ships the gateway, routed before the REST catch-all, for %o', (env) => {
     expect(names(env)).toEqual(['api', 'api/sync']);
     expect(routes(env)).toEqual(['filesystem', '^/api/sync/[^/]+/?$', '^/api(?:/.*)?$', '^/(.*)$']);
-    expect(outputPlan(env).functions[1]?.config).toEqual({ maxDuration: 300 });
+    expect(outputPlan(env).functions[1]?.config).toEqual({ regions: ['iad1'], maxDuration: 300 });
   });
+
+  it.each([{ VERCEL: '1', VERCEL_ENV: 'production' }, { VERCEL: '1', VERCEL_ENV: 'preview' }, {}])(
+    'pins every function to the Neon region (iad1, aws-us-east-1) for %o',
+    (env) => {
+      for (const fn of outputPlan(env).functions) {
+        expect(fn.config.regions, fn.name).toEqual(['iad1']);
+      }
+    },
+  );
 
   it('logs the decision with its input', () => {
     expect(syncGatewayDecision({ VERCEL: '1', VERCEL_ENV: 'preview' })).toBe(
