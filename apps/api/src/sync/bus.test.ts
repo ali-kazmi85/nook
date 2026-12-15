@@ -1,0 +1,134 @@
+import { randomUUID } from 'node:crypto';
+import { Redis } from 'ioredis';
+import { afterEach, describe, expect, it } from 'vitest';
+import { localRedisUrl } from '../test/redis';
+import {
+  createBusFromEnv,
+  createMemoryBus,
+  createRedisBus,
+  decodeBusMessage,
+  encodeBusMessage,
+  type Bus,
+  type BusMessage,
+} from './bus';
+
+const redisUrl = localRedisUrl();
+
+/** Subscribes, and once subscribed returns a promise for the next message. */
+async function nextMessage(bus: Bus, channel: string): Promise<{ next: Promise<BusMessage> }> {
+  let resolve: (message: BusMessage) => void = () => undefined;
+  const message = new Promise<BusMessage>((r) => (resolve = r));
+  await bus.subscribe(channel, (m) => resolve(m));
+  return { next: message };
+}
+
+function busContract(name: string, makeBuses: () => [Bus, Bus]) {
+  describe(name, () => {
+    let buses: Bus[] = [];
+
+    afterEach(async () => {
+      await Promise.all(buses.map((bus) => bus.close()));
+      buses = [];
+    });
+
+    function make() {
+      buses = makeBuses();
+      return buses as [Bus, Bus];
+    }
+
+    it('delivers a published message to subscribers of the channel', async () => {
+      const [a, b] = make();
+      const channel = `test:${randomUUID()}`;
+      const received: BusMessage[] = [];
+      await b.subscribe(channel, (message) => received.push(message));
+      const other: BusMessage[] = [];
+      await b.subscribe(`${channel}-other`, (message) => other.push(message));
+
+      const arrived = await nextMessage(b, channel);
+      await a.publish(channel, { origin: 'a', data: new Uint8Array([1, 2, 3]) });
+      const message = await arrived.next;
+
+      expect(message.origin).toBe('a');
+      expect([...message.data]).toEqual([1, 2, 3]);
+      expect(received).toHaveLength(1);
+      expect(other).toHaveLength(0);
+    });
+
+    it('stops delivering after unsubscribe', async () => {
+      const [a, b] = make();
+      const channel = `test:${randomUUID()}`;
+      const received: BusMessage[] = [];
+      const unsubscribe = await b.subscribe(channel, (message) => received.push(message));
+      await unsubscribe();
+
+      const probe = await nextMessage(b, channel);
+      await a.publish(channel, { origin: 'a', data: new Uint8Array([9]) });
+      await probe.next;
+
+      expect(received).toHaveLength(0);
+    });
+  });
+}
+
+busContract('memory bus', () => {
+  const bus = createMemoryBus();
+  return [bus, bus];
+});
+
+describe.skipIf(!redisUrl)('redis bus (local REDIS_URL)', () => {
+  busContract('across two connections, like two instances', () => [
+    createRedisBus(redisUrl ?? ''),
+    createRedisBus(redisUrl ?? ''),
+  ]);
+});
+
+describe.skipIf(!redisUrl)('redis bus with a malformed frame (local REDIS_URL)', () => {
+  it('reports and skips the frame instead of throwing, then keeps delivering', async () => {
+    const errors: unknown[] = [];
+    const bus = createRedisBus(redisUrl ?? '', (error) => errors.push(error));
+    const raw = new Redis(redisUrl ?? '');
+    try {
+      const channel = `test:${randomUUID()}`;
+      const received: BusMessage[] = [];
+      await bus.subscribe(channel, (message) => received.push(message));
+      const good = await nextMessage(bus, channel);
+
+      await raw.publish(channel, Buffer.from([200, 1]));
+      await bus.publish(channel, { origin: 'a', data: new Uint8Array([7]) });
+      await good.next;
+
+      expect(errors).toHaveLength(1);
+      expect(received.map((m) => m.origin)).toEqual(['a']);
+    } finally {
+      raw.disconnect();
+      await bus.close();
+    }
+  });
+});
+
+describe('bus wire format', () => {
+  it('round-trips origin and binary payload', () => {
+    const frame = encodeBusMessage({ origin: 'inst-1', data: new Uint8Array([0, 255, 7]) });
+    const { origin, data } = decodeBusMessage(frame);
+
+    expect(origin).toBe('inst-1');
+    expect([...data]).toEqual([0, 255, 7]);
+  });
+
+  it('rejects malformed frames', () => {
+    expect(() => decodeBusMessage(Buffer.from([5, 1]))).toThrow('malformed bus frame');
+    expect(() => decodeBusMessage(Buffer.alloc(0))).toThrow('malformed bus frame');
+  });
+});
+
+describe('createBusFromEnv', () => {
+  it('falls back to the in-process bus when REDIS_URL is unset or empty', async () => {
+    for (const env of [{}, { REDIS_URL: '' }]) {
+      const bus = createBusFromEnv(env);
+      const arrived = await nextMessage(bus, 'c');
+      await bus.publish('c', { origin: 'x', data: new Uint8Array([1]) });
+      expect((await arrived.next).origin).toBe('x');
+      await bus.close();
+    }
+  });
+});

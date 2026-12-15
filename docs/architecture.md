@@ -34,7 +34,7 @@ tldraw needs a paid license for production and fights the bespoke "warm paper" d
 - Object ids are client-generated `nanoid`s. Yjs updates are idempotent, so a re-sent update cannot duplicate an object (PRD 5.3, AC-07).
 - The PRD's suggested `BoardObject` table is **intentionally not used**. The objects live inside the Yjs doc, and storing them twice would create two sources of truth. `board_updates` plays the role of the PRD's `BoardOperation`.
 
-### ADR-003: Stateless WebSocket gateway on Vercel Functions with Redis fan-out. *Accepted, pending T04 spike*
+### ADR-003: Stateless WebSocket gateway on Vercel Functions with Redis fan-out. *Accepted with adjustments (T04 spike, see `docs/spikes/T04-ws-on-vercel.md`)*
 Vercel Hobby constraints: WebSockets are supported on Fluid Compute, but connections are **closed at 300 s**, and a reconnect or a second participant can land on a **different instance**.
 Design:
 1. The client connects to `wss://<host>/api/sync/<slug>`. The gateway subscribes to the Redis channel `board:<id>` *before* loading state.
@@ -43,7 +43,15 @@ Design:
 4. Awareness (cursors, selection, name, color) is relayed through Redis only. It is never written to Postgres. Remote awareness states time out after 30 s (y-protocols default), so departed users disappear (AC-05).
 5. The server sends a `close(4000, 'rotate')` at ~280 s, so the reconnect is clean, not abrupt. The client reconnects immediately on 4000, and with exponential backoff and jitter (max 10 s) on other closes.
 6. Redis is optional in dev: an in-process `EventEmitter` bus is used when `REDIS_URL` is unset.
+7. **Heartbeat (added by T04).** An idle socket on Vercel isn't rotated. It goes silently dead: no close frame, `readyState` stays `OPEN`, and nothing is delivered. So the client sends an app-level heartbeat every 10 s, and the gateway answers it locally without publishing to Redis. If nothing arrives for 25 s, the client closes the socket and reconnects with the normal backoff. With traffic flowing, the 280 s `close(4000)` arrived on time and the reconnect worked.
 Risks the T04 spike must measure: Upstash free-tier command quota under cursor traffic (mitigation: client throttles awareness to 15 Hz, gateway coalesces per board at 10 Hz), and connection-upgrade latency. **Fallback** if the spike fails: move only the gateway to an always-on host (Fly.io or Render free tier), with the same code and the same Neon/Redis. The web and API stay on Vercel.
+
+T04 results on a Vercel preview:
+- Delivery: 100%, 0 duplicates, 3 runs × 7,600 deliveries. A single room was spread over 2–3 instances, so Redis fan-out is required in practice.
+- Latency: P50 ~270 ms, measured from a `bom1` client to the `iad1` function. That is mostly the two ocean crossings; the gateway itself adds under 10 ms.
+- Upstash bills one command per PUBLISH, not per delivery. A 4-person hour with 15 Hz cursors still uses 72K–223K of the 500K monthly free commands, so coalescing and the single-instance skip (#36) are needed before real use.
+- The fallback host is not needed.
+- Until the gateway has connection and message rate limits (#19), the build emits the gateway function only for preview and local builds, not production (`scripts/vercel-output-plan.mjs`).
 
 ### ADR-004: Persistence: append-only update log plus snapshots. *Accepted*
 Tables (Drizzle, Neon):

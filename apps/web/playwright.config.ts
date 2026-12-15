@@ -19,7 +19,8 @@ export default defineConfig({
     {
       command: 'pnpm --filter @nook/api start',
       url: `http://localhost:${apiPort}/api/health`,
-      env: { API_PORT: String(apiPort) },
+      // Only a Redis given explicitly (CI's service container); never one from .env.local.
+      env: { API_PORT: String(apiPort), REDIS_URL: process.env.REDIS_URL ?? '' },
       reuseExistingServer: !isCI,
     },
     {
