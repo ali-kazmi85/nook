@@ -38,13 +38,14 @@ Each round:
 After 3 rounds without both passing, go to **Blocked** with the outstanding findings.
 
 ## 4. Ship
+- If QA saved screenshots under `docs/screenshots/` that aren't committed, have the builder commit them (`docs(qa): … (#<n>)`).
 - `git push -u origin HEAD`.
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
   - a summary
   - each acceptance criterion with the test that covers it, from the builder report
   - the gate results
-  - QA evidence and screenshot paths
+  - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
 - `gh pr checks --watch --fail-fast`. If CI fails, get the failing logs (`gh run view --log-failed`), send them to the builder, push its fix, and watch again. Max 3 attempts, then **Blocked**.
 - `gh pr merge --squash --delete-branch`.
