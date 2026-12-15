@@ -25,6 +25,7 @@
   font-size: 17px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .text p {

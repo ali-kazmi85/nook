@@ -55,6 +55,7 @@ test.describe('with the real API', () => {
     await enter(page).click();
 
     await expect(joinCard(page)).toBeHidden();
+    await expect(page.getByRole('main', { name: 'Board' })).toBeFocused();
     await expect(boardTitle(page)).toHaveText(`Design Sync ${id}`);
     await expect(page).toHaveURL(`/b/design-sync-${id}`);
     await expect(page.getByRole('group', { name: 'Just you so far: Sara' })).toBeVisible();
@@ -150,6 +151,7 @@ test('the join card prefills the last name used and validates it', async ({ page
   await yourName(page).fill('Omar');
   await enter(page).click();
   await expect(joinCard(page)).toBeHidden();
+  await expect(page.getByRole('main', { name: 'Board' })).toBeFocused();
   await expect(boardTitle(page)).toHaveText('Retro');
   expect(await page.evaluate(() => localStorage.getItem('nook:display-name'))).toBe('Omar');
 });
