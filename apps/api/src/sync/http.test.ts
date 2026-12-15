@@ -1,0 +1,72 @@
+import { randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createDb } from '../db/client';
+import { createBoardIfAbsent } from '../db/repository';
+import { testDatabaseUrl } from '../db/test-database';
+import { addNote, noteTexts } from '../test/board';
+import { connect } from '../test/ws';
+import { YClient } from '../test/yclient';
+import { createSyncServer } from './http';
+
+const databaseUrl = testDatabaseUrl();
+
+describe('WebSocket gateway function server', () => {
+  let server: Server | undefined;
+
+  afterEach(async () => {
+    server?.closeAllConnections();
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    server = undefined;
+  });
+
+  async function listen(env: NodeJS.ProcessEnv) {
+    server = createSyncServer(env);
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve));
+    return `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  it('answers plain HTTP with 426 Upgrade Required', async () => {
+    const base = await listen({});
+
+    expect((await fetch(`http://${base}/api/sync/room`)).status).toBe(426);
+  });
+
+  it('refuses sync upgrades with 503 when no database is configured', async () => {
+    const base = await listen({});
+
+    await expect(connect(`ws://${base}/api/sync/room`)).rejects.toThrow('503');
+  });
+
+  it.skipIf(!databaseUrl)('syncs two clients through the configured database', async () => {
+    const db = createDb(databaseUrl ?? '');
+    const slug = `fn-${randomUUID().slice(0, 8)}`;
+    await createBoardIfAbsent(db.db, slug, slug);
+    await db.close();
+    const base = await listen({ DATABASE_URL: databaseUrl });
+    const [a, b] = [new YClient(), new YClient()];
+    try {
+      await a.connect(`ws://${base}/api/sync/${slug}`);
+      await b.connect(`ws://${base}/api/sync/${slug}`);
+
+      addNote(a.doc, 'via the function');
+
+      await b.until(() => noteTexts(b.doc).includes('via the function'));
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it.skipIf(!databaseUrl)('rate-limits by the x-forwarded-for client address', async () => {
+    const base = await listen({ DATABASE_URL: databaseUrl });
+    const ip = { 'x-forwarded-for': `198.51.100.${Math.floor(Math.random() * 250)}` };
+
+    for (let i = 0; i < 60; i++) {
+      await expect(connect(`ws://${base}/api/sync/no-such-board`, ip)).rejects.toThrow('404');
+    }
+    await expect(connect(`ws://${base}/api/sync/no-such-board`, ip)).rejects.toThrow('429');
+    await expect(connect(`ws://${base}/api/sync/no-such-board`)).rejects.toThrow('404');
+  });
+});

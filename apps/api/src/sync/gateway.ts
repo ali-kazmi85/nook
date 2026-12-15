@@ -1,31 +1,62 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { normalizeBoardName } from '@nook/shared';
+import { MAX_MESSAGE_BYTES, normalizeBoardName, SyncCloseCode } from '@nook/shared';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
-import type { Bus, BusMessage, Unsubscribe } from './bus';
+import {
+  createMemoryRateLimiter,
+  createTokenBucket,
+  WS_CONNECTIONS_PER_IP,
+  type RateLimiter,
+} from '../rate-limit';
+import type { Bus } from './bus';
+import { Room, type GatewayLog } from './room';
+import type { BoardRef, BoardStore } from './store';
 
-/** Close code the server uses to rotate a connection before Vercel's 300 s cut-off. */
-export const ROTATE_CLOSE_CODE = 4000;
+export type { GatewayLog };
+
 export const DEFAULT_ROTATE_AFTER_MS = 280_000;
-/** ADR-007: WebSocket message size limit. */
-export const MAX_MESSAGE_BYTES = 1024 * 1024;
 export const INSTANCE_HEADER = 'x-nook-instance';
-/** Close code for a receiver too slow to drain its send buffer ("try again later"). */
-export const SLOW_CONSUMER_CLOSE_CODE = 1013;
 /** Unsent bytes a socket may queue before it is dropped as a slow consumer. */
 export const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+/** ADR-004: compact a board once it has more than 500 updates since its snapshot. */
+export const COMPACT_AFTER_UPDATES = 500;
 
-const SYNC_PATH = /^\/api\/sync\/([^/?#]+)\/?$/;
+/**
+ * Inbound budget per connection (ADR-007, amended by #19). Generous for a client
+ * dragging at 120 Hz with 15 Hz cursors; it stops a single socket from flooding
+ * Postgres and the shared Redis quota.
+ */
+export interface MessageBudget {
+  messages: number;
+  messagesPerSecond: number;
+  bytes: number;
+  bytesPerSecond: number;
+}
 
-export type GatewayLog = (event: Record<string, unknown>) => void;
+export const DEFAULT_MESSAGE_BUDGET: MessageBudget = {
+  messages: 400,
+  messagesPerSecond: 200,
+  bytes: 8 * MAX_MESSAGE_BYTES,
+  bytesPerSecond: 2 * MAX_MESSAGE_BYTES,
+};
+
+const SYNC_PATH = /^\/api\/sync\/([^/]+)\/?$/;
 
 export interface GatewayOptions {
   bus: Bus;
+  store: BoardStore;
+  /** Connections per client IP (ADR-007: 60/min). Defaults to an in-process limiter. */
+  connectionLimiter?: RateLimiter;
+  /** Take the client IP from `x-forwarded-for`. Only behind a proxy that sets it (Vercel). */
+  trustProxy?: boolean;
   instanceId?: string;
   rotateAfterMs?: number;
   maxMessageBytes?: number;
   maxBufferedBytes?: number;
+  messageBudget?: MessageBudget;
+  compactAfter?: number;
+  waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
 
@@ -36,28 +67,45 @@ export interface SyncGateway {
   close(): Promise<void>;
 }
 
-interface Room {
-  sockets: Set<WebSocket>;
-  pending: number;
-  subscription: Promise<Unsubscribe>;
-}
-
-/**
- * Parses `/api/sync/:room` into a room name, or null if it isn't a valid sync
- * URL. The room must already be a normalized board slug (ADR-006), so
- * `/api/sync/Design` can't open a different room from `/api/sync/design`.
- */
-export function parseSyncRoom(url: string | undefined): string | null {
-  const match = SYNC_PATH.exec(url ?? '');
-  if (!match?.[1]) return null;
-  let room: string;
+/** The path of a request URL, ignoring any query string or fragment. */
+function pathnameOf(url: string | undefined): string | null {
   try {
-    room = decodeURIComponent(match[1]);
+    return new URL(url ?? '', 'http://gateway.invalid').pathname;
   } catch {
     return null;
   }
-  const normalized = normalizeBoardName(room);
-  return normalized.ok && normalized.slug === room ? room : null;
+}
+
+/**
+ * Parses `/api/sync/:slug` (query strings allowed) into a board slug, or null if
+ * it isn't a valid sync URL. The slug must already be normalized (ADR-006), so
+ * `/api/sync/Design` can't open a different board from `/api/sync/design`.
+ */
+export function parseSyncSlug(url: string | undefined): string | null {
+  const match = SYNC_PATH.exec(pathnameOf(url) ?? '');
+  if (!match?.[1]) return null;
+  let slug: string;
+  try {
+    slug = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  const normalized = normalizeBoardName(slug);
+  return normalized.ok && normalized.slug === slug ? slug : null;
+}
+
+function isSyncPath(url: string | undefined): boolean {
+  return pathnameOf(url)?.startsWith('/api/sync/') ?? false;
+}
+
+/** The client address used for rate limiting. */
+export function clientIp(req: IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const header = req.headers['x-forwarded-for'];
+    const first = (Array.isArray(header) ? header[0] : header)?.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.socket.remoteAddress ?? 'unknown';
 }
 
 function rejectUpgrade(socket: Duplex, status: number, reason: string) {
@@ -65,101 +113,140 @@ function rejectUpgrade(socket: Duplex, status: number, reason: string) {
 }
 
 /**
- * Stateless relay: frames from one socket go to every other socket in the same
- * room, on this instance directly and on other instances through the bus.
+ * The realtime gateway (ADR-003): y-protocols sync and awareness per board,
+ * persisted to Postgres and fanned out across instances through the bus.
  */
 export function createSyncGateway({
   bus,
+  store,
+  connectionLimiter = createMemoryRateLimiter(WS_CONNECTIONS_PER_IP),
+  trustProxy = false,
   instanceId = randomUUID().slice(0, 8),
   rotateAfterMs = DEFAULT_ROTATE_AFTER_MS,
   maxMessageBytes = MAX_MESSAGE_BYTES,
   maxBufferedBytes = MAX_BUFFERED_BYTES,
+  messageBudget = DEFAULT_MESSAGE_BUDGET,
+  compactAfter = COMPACT_AFTER_UPDATES,
+  waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxMessageBytes });
   const rooms = new Map<string, Room>();
-  const channel = (room: string) => `room:${room}`;
 
   wss.on('headers', (headers) => headers.push(`${INSTANCE_HEADER}: ${instanceId}`));
 
-  function broadcast(room: Room, data: Uint8Array, except?: WebSocket) {
-    for (const peer of room.sockets) {
-      if (peer === except || peer.readyState !== peer.OPEN) continue;
-      if (peer.bufferedAmount + data.byteLength > maxBufferedBytes) {
-        // Don't let one slow receiver grow memory without bound; it re-syncs on reconnect.
-        log({ event: 'ws_slow_consumer', instance: instanceId, buffered: peer.bufferedAmount });
-        peer.close(SLOW_CONSUMER_CLOSE_CODE, 'slow consumer');
-        continue;
-      }
-      peer.send(data, { binary: true });
+  function acquire(board: BoardRef): Room {
+    let room = rooms.get(board.id);
+    if (!room) {
+      room = new Room({
+        board,
+        store,
+        bus,
+        instanceId,
+        log,
+        maxBufferedBytes,
+        compactAfter,
+        waitUntil,
+      });
+      rooms.set(board.id, room);
     }
-  }
-
-  function acquire(name: string): Room {
-    const existing = rooms.get(name);
-    if (existing) {
-      existing.pending += 1;
-      return existing;
-    }
-    const room: Room = { sockets: new Set(), pending: 1, subscription: Promise.resolve(noop) };
-    room.subscription = bus.subscribe(channel(name), (message: BusMessage) => {
-      if (message.origin !== instanceId) broadcast(room, message.data);
-    });
-    rooms.set(name, room);
+    room.pending += 1;
     return room;
   }
 
-  function releaseIfIdle(name: string, room: Room) {
-    if (room.sockets.size > 0 || room.pending > 0 || rooms.get(name) !== room) return;
-    rooms.delete(name);
-    room.subscription.then((unsubscribe) => unsubscribe()).catch(noop);
+  /** Tears the room down once its last socket has left and its queued updates are stored. */
+  function releaseIfIdle(id: string, room: Room) {
+    if (!room.idle || rooms.get(id) !== room) return;
+    void room.drained().then(() => {
+      if (!room.idle || rooms.get(id) !== room) return;
+      rooms.delete(id);
+      void room.close();
+    });
   }
 
-  function onConnection(ws: WebSocket, name: string, room: Room) {
+  function onConnection(ws: WebSocket, board: BoardRef, room: Room) {
     const connectedAt = Date.now();
-    room.sockets.add(ws);
-    log({ event: 'ws_connect', room: name, instance: instanceId, peers: room.sockets.size });
-
-    const rotate = setTimeout(() => ws.close(ROTATE_CLOSE_CODE, 'rotate'), rotateAfterMs);
+    const messages = createTokenBucket(messageBudget.messages, messageBudget.messagesPerSecond);
+    const bytes = createTokenBucket(messageBudget.bytes, messageBudget.bytesPerSecond);
+    const base = { board: board.id, instance: instanceId };
+    const rotate = setTimeout(() => ws.close(SyncCloseCode.rotate, 'rotate'), rotateAfterMs);
 
     ws.on('message', (raw: RawData) => {
+      if (ws.readyState !== ws.OPEN) return;
       const data = toBytes(raw);
-      broadcast(room, data, ws);
-      bus.publish(channel(name), { origin: instanceId, data }).catch((error: unknown) => {
-        log({ event: 'bus_publish_fail', room: name, instance: instanceId, error: String(error) });
-      });
+      if (!messages.take(1) || !bytes.take(data.byteLength)) {
+        log({ event: 'ws_rate_limited', ...base });
+        ws.close(SyncCloseCode.rateLimited, 'rate limited');
+        return;
+      }
+      room.receive(ws, data);
     });
 
     // ws closes the socket itself (e.g. 1009 for oversize frames); just don't crash.
-    ws.on('error', (error) => {
-      log({ event: 'ws_error', room: name, instance: instanceId, error: error.message });
-    });
+    ws.on('error', (error) => log({ event: 'ws_error', ...base, error: error.message }));
 
     ws.on('close', (code) => {
       clearTimeout(rotate);
-      room.sockets.delete(ws);
-      log({
-        event: 'ws_disconnect',
-        room: name,
-        instance: instanceId,
-        code,
-        connected_ms: Date.now() - connectedAt,
-      });
-      releaseIfIdle(name, room);
+      room.leave(ws);
+      log({ event: 'ws_disconnect', ...base, code, connected_ms: Date.now() - connectedAt });
+      releaseIfIdle(board.id, room);
     });
+
+    void room.join(ws);
+    log({ event: 'ws_connect', ...base, peers: room.sockets.size });
   }
 
-  async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, name: string) {
-    const room = acquire(name);
+  async function admit(req: IncomingMessage, socket: Duplex): Promise<BoardRef | null> {
+    const slug = parseSyncSlug(req.url);
+    if (!slug) {
+      rejectUpgrade(socket, 400, 'Bad Request');
+      return null;
+    }
+    let allowed = true;
+    try {
+      allowed = await connectionLimiter.hit(`ws:${clientIp(req, trustProxy)}`);
+    } catch (error) {
+      // Fail open: a Redis hiccup shouldn't take every board offline.
+      log({ event: 'rate_limit_error', instance: instanceId, error: String(error) });
+    }
+    if (!allowed) {
+      log({ event: 'ws_connection_rate_limited', instance: instanceId });
+      rejectUpgrade(socket, 429, 'Too Many Requests');
+      return null;
+    }
+    try {
+      const board = await store.findBoard(slug);
+      if (!board) rejectUpgrade(socket, 404, 'Not Found');
+      return board ?? null;
+    } catch (error) {
+      log({ event: 'board_lookup_fail', instance: instanceId, error: String(error) });
+      rejectUpgrade(socket, 503, 'Service Unavailable');
+      return null;
+    }
+  }
+
+  async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    const board = await admit(req, socket);
+    if (!board) return;
+    if (socket.destroyed) return;
+    const room = acquire(board);
     const abort = () => {
       room.pending -= 1;
-      releaseIfIdle(name, room);
+      releaseIfIdle(board.id, room);
     };
     try {
       await room.subscription;
     } catch (error) {
-      log({ event: 'bus_subscribe_fail', room: name, instance: instanceId, error: String(error) });
-      if (rooms.get(name) === room) rooms.delete(name);
+      log({
+        event: 'bus_subscribe_fail',
+        board: board.id,
+        instance: instanceId,
+        error: String(error),
+      });
+      if (rooms.get(board.id) === room) {
+        rooms.delete(board.id);
+        void room.close();
+      }
       abort();
       rejectUpgrade(socket, 503, 'Service Unavailable');
       return;
@@ -168,38 +255,32 @@ export function createSyncGateway({
       abort();
       return;
     }
+    // ADR-003: subscribed first, then load, so no update falls between the two.
+    room.ready().catch(() => undefined);
     socket.once('close', abort);
     wss.handleUpgrade(req, socket, head, (ws) => {
       socket.off('close', abort);
       room.pending -= 1;
-      onConnection(ws, name, room);
+      onConnection(ws, board, room);
     });
   }
 
   return {
     instanceId,
     handleUpgrade(req, socket, head) {
-      if (!SYNC_PATH.test(req.url ?? '')) return false;
-      const name = parseSyncRoom(req.url);
-      if (!name) {
-        rejectUpgrade(socket, 400, 'Bad Request');
-        return true;
-      }
-      void upgrade(req, socket, head, name);
+      if (!isSyncPath(req.url)) return false;
+      void upgrade(req, socket, head);
       return true;
     },
     async close() {
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
-      const subscriptions = [...rooms.values()].map((room) => room.subscription);
+      const open = [...rooms.values()];
       rooms.clear();
-      await Promise.allSettled(subscriptions.map(async (s) => (await s)()));
+      await Promise.allSettled(open.map((room) => room.drained()));
+      await Promise.allSettled(open.map((room) => room.close()));
     },
   };
-}
-
-function noop() {
-  return Promise.resolve();
 }
 
 function toBytes(raw: RawData): Uint8Array {

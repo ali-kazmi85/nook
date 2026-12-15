@@ -1,3 +1,6 @@
+import { SyncMessage } from '@nook/shared';
+import * as decoding from 'lib0/decoding';
+import * as encoding from 'lib0/encoding';
 import WebSocket from 'ws';
 import { INSTANCE_HEADER } from '../sync/gateway';
 
@@ -38,6 +41,41 @@ export function openSocket(target: SpikeTarget, room: string): Promise<OpenSocke
   });
 }
 
-export function randomRoom(prefix: string): string {
-  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+/**
+ * Probes travel as awareness frames: the gateway relays those to every other
+ * socket on the board (through Redis across instances) without persisting them.
+ * Each socket uses its own random awareness client id and a rising clock.
+ */
+export function probeFrame(clientId: number, clock: number, probe: unknown): Uint8Array {
+  const update = encoding.createEncoder();
+  encoding.writeVarUint(update, 1);
+  encoding.writeVarUint(update, clientId);
+  encoding.writeVarUint(update, clock);
+  encoding.writeVarString(update, JSON.stringify(probe));
+  const frame = encoding.createEncoder();
+  encoding.writeVarUint(frame, SyncMessage.awareness);
+  encoding.writeVarUint8Array(frame, encoding.toUint8Array(update));
+  return encoding.toUint8Array(frame);
 }
+
+/** The probes in an awareness frame; empty for any other frame or a removed state. */
+export function readProbes(data: Uint8Array): unknown[] {
+  const decoder = decoding.createDecoder(data);
+  if (decoding.readVarUint(decoder) !== SyncMessage.awareness) return [];
+  const update = decoding.createDecoder(decoding.readVarUint8Array(decoder));
+  const probes: unknown[] = [];
+  for (let n = decoding.readVarUint(update); n > 0; n -= 1) {
+    decoding.readVarUint(update);
+    decoding.readVarUint(update);
+    const state: unknown = JSON.parse(decoding.readVarString(update));
+    if (state !== null) probes.push(state);
+  }
+  return probes;
+}
+
+export const randomClientId = () => Math.floor(Math.random() * 0x7fffffff);
+
+export const HEARTBEAT = Uint8Array.of(SyncMessage.heartbeat);
+
+export const isHeartbeat = (data: Uint8Array) =>
+  data.length === 1 && data[0] === SyncMessage.heartbeat;
