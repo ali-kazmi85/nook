@@ -24,3 +24,4 @@ export {
   type ValidateDisplayNameResult,
 } from './boardName';
 export * from './doc';
+export { SyncMessage, SyncCloseCode, type SyncMessageType, type SyncCloseCodeValue } from './sync';

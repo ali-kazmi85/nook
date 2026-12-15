@@ -23,6 +23,8 @@ export {
 } from './objects';
 export {
   validateDocUpdate,
+  applyValidatedUpdate,
+  type ApplyValidatedUpdateOptions,
   type DocUpdateError,
   type ValidateDocUpdateResult,
 } from './validateUpdate';

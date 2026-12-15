@@ -22,65 +22,89 @@ function isMetaValue(value: unknown): boolean {
   return typeof value === 'boolean';
 }
 
+export interface ApplyValidatedUpdateOptions {
+  /** Upper bound on the encoded size of `doc` before the update, for the board size check. */
+  stateBytes: number;
+  /** Transaction origin passed to `Y.applyUpdate`. */
+  origin?: unknown;
+}
+
 /**
- * Server-side check of an inbound Yjs update (ADR-007): message size, root types,
- * the shape of every object the update touches, object count and board size.
- * `currentState` is the board's state before the update (snapshot plus tail).
- * An update that depends on state not in `currentState` cannot be checked, so it is
- * rejected as `missing-deps`; the client re-syncs and sends it with its dependencies.
+ * Applies an inbound Yjs update to `doc` and checks the result (ADR-007): message
+ * size, root types, the shape of every object the update touches, object count and
+ * board size. The gateway calls this on its cached live doc per board, so it never
+ * rebuilds the board for each message.
+ *
+ * **If the result is not ok, `doc` may already contain the rejected update and must
+ * be discarded.** An update that depends on state `doc` doesn't have is rejected as
+ * `missing-deps`; the client re-syncs and sends it again with its dependencies.
+ */
+export function applyValidatedUpdate(
+  doc: Y.Doc,
+  update: Uint8Array,
+  { stateBytes, origin = null }: ApplyValidatedUpdateOptions,
+): ValidateDocUpdateResult {
+  if (update.byteLength > MAX_MESSAGE_BYTES) return { ok: false, reason: 'too-large' };
+
+  const objects = getObjectsMap(doc);
+  const meta = doc.getMap<unknown>(META_KEY);
+  const countBefore = objects.size;
+  const touched = new Set<string>();
+  const observer = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+    for (const event of events) {
+      if (event.target === objects) event.changes.keys.forEach((_, id) => touched.add(id));
+      else touched.add(String(event.path[0]));
+    }
+  };
+  objects.observeDeep(observer);
+  try {
+    Y.applyUpdate(doc, update, origin);
+  } catch {
+    return { ok: false, reason: 'malformed' };
+  } finally {
+    objects.unobserveDeep(observer);
+  }
+  if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
+    return { ok: false, reason: 'missing-deps' };
+  }
+
+  if ([...doc.share.keys()].some((key) => !ROOT_KEYS.has(key))) {
+    return { ok: false, reason: 'unknown-root' };
+  }
+  if (objects._start !== null || meta._start !== null) return { ok: false, reason: 'malformed' };
+  if (objects.size > MAX_OBJECTS && objects.size > countBefore) {
+    return { ok: false, reason: 'too-many-objects' };
+  }
+  for (const id of touched) {
+    const map = objects.get(id);
+    if (map !== undefined && !parseObjectMap(id, map)) {
+      return { ok: false, reason: 'invalid-object' };
+    }
+  }
+  if (![...meta.values()].every(isMetaValue)) return { ok: false, reason: 'invalid-meta' };
+
+  if (
+    stateBytes + update.byteLength > MAX_SNAPSHOT_BYTES &&
+    Y.encodeStateAsUpdate(doc).byteLength > MAX_SNAPSHOT_BYTES
+  ) {
+    return { ok: false, reason: 'board-too-large' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Checks an inbound Yjs update against `currentState` (the board's state before the
+ * update) without keeping anything: see {@link applyValidatedUpdate}.
  */
 export function validateDocUpdate(
   update: Uint8Array,
   currentState?: Uint8Array,
 ): ValidateDocUpdateResult {
   if (update.byteLength > MAX_MESSAGE_BYTES) return { ok: false, reason: 'too-large' };
-
   const doc = new Y.Doc();
   try {
     if (currentState) Y.applyUpdate(doc, currentState);
-    const objects = getObjectsMap(doc);
-    const meta = doc.getMap<unknown>(META_KEY);
-    const countBefore = objects.size;
-    const touched = new Set<string>();
-    objects.observeDeep((events) => {
-      for (const event of events) {
-        if (event.target === objects) event.changes.keys.forEach((_, id) => touched.add(id));
-        else touched.add(String(event.path[0]));
-      }
-    });
-
-    try {
-      Y.applyUpdate(doc, update);
-    } catch {
-      return { ok: false, reason: 'malformed' };
-    }
-    if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
-      return { ok: false, reason: 'missing-deps' };
-    }
-
-    if ([...doc.share.keys()].some((key) => !ROOT_KEYS.has(key))) {
-      return { ok: false, reason: 'unknown-root' };
-    }
-    if (objects._start !== null || meta._start !== null) return { ok: false, reason: 'malformed' };
-    if (objects.size > MAX_OBJECTS && objects.size > countBefore) {
-      return { ok: false, reason: 'too-many-objects' };
-    }
-    for (const id of touched) {
-      const map = objects.get(id);
-      if (map !== undefined && !parseObjectMap(id, map)) {
-        return { ok: false, reason: 'invalid-object' };
-      }
-    }
-    if (![...meta.values()].every(isMetaValue)) return { ok: false, reason: 'invalid-meta' };
-
-    const sizeBound = (currentState?.byteLength ?? 0) + update.byteLength;
-    if (
-      sizeBound > MAX_SNAPSHOT_BYTES &&
-      Y.encodeStateAsUpdate(doc).byteLength > MAX_SNAPSHOT_BYTES
-    ) {
-      return { ok: false, reason: 'board-too-large' };
-    }
-    return { ok: true };
+    return applyValidatedUpdate(doc, update, { stateBytes: currentState?.byteLength ?? 0 });
   } finally {
     doc.destroy();
   }
