@@ -8,11 +8,26 @@
 /**
  * The WS gateway (ADR-003) ships to previews only. It has no connection or
  * message rate limits yet, and every frame costs an Upstash command, so it
- * stays out of production until the gateway is hardened (#19).
+ * stays out of production until the gateway is hardened (#19). Fails closed:
+ * a Vercel build (`VERCEL` set) includes it only for an explicit preview or
+ * development environment; local and CI builds (neither set) include it.
  * @param {NodeJS.ProcessEnv} env
  */
 export function includesSyncGateway(env) {
-  return env.VERCEL_ENV !== 'production';
+  if (env.VERCEL || env.VERCEL_ENV) {
+    return env.VERCEL_ENV === 'preview' || env.VERCEL_ENV === 'development';
+  }
+  return true;
+}
+
+/**
+ * Build-log line recording the gate decision and its input.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function syncGatewayDecision(env) {
+  const verdict = includesSyncGateway(env) ? 'included' : 'excluded';
+  const input = env.VERCEL_ENV ? `VERCEL_ENV=${env.VERCEL_ENV}` : 'VERCEL_ENV unset';
+  return `sync gateway: ${verdict} (${input}${env.VERCEL ? ', VERCEL set' : ''})`;
 }
 
 /**
