@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from '@/App';
+import { ToastProvider } from '@/components/toaster';
 import '@/styles/global.css';
 
 const STYLEGUIDE_ENABLED = import.meta.env.DEV || import.meta.env.VITE_STYLEGUIDE === 'true';
@@ -17,12 +18,14 @@ const showStyleGuide = window.location.pathname === '/_styleguide';
 
 createRoot(root).render(
   <StrictMode>
-    {StyleGuide && showStyleGuide ? (
-      <Suspense>
-        <StyleGuide />
-      </Suspense>
-    ) : (
-      <App />
-    )}
+    <ToastProvider>
+      {StyleGuide && showStyleGuide ? (
+        <Suspense>
+          <StyleGuide />
+        </Suspense>
+      ) : (
+        <App />
+      )}
+    </ToastProvider>
   </StrictMode>,
 );
