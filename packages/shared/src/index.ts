@@ -13,3 +13,14 @@ export {
   type NoteColor,
   type ConnectionStatus,
 } from './design';
+export {
+  normalizeBoardName,
+  validateDisplayName,
+  BOARD_NAME_MAX_LENGTH,
+  DISPLAY_NAME_MAX_LENGTH,
+  type BoardNameError,
+  type DisplayNameError,
+  type NormalizeBoardNameResult,
+  type ValidateDisplayNameResult,
+} from './boardName';
+export * from './doc';

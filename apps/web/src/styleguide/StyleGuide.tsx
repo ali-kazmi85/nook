@@ -7,6 +7,7 @@ import { StatusPill } from '@/components/StatusPill';
 import { TextInput } from '@/components/TextInput';
 import { Toast } from '@/components/Toast';
 import styles from './StyleGuide.module.css';
+import { ToastDemo } from './ToastDemo';
 
 const CORE: { name: string; token: CoreColor; cssVar: string; outlined?: boolean }[] = [
   { name: 'Paper', token: 'paper', cssVar: '--paper', outlined: true },
@@ -186,6 +187,8 @@ export function StyleGuide() {
           <Toast tone="error">Too many boards created. Try again in a minute.</Toast>
         </div>
       </section>
+
+      <ToastDemo />
     </main>
   );
 }
