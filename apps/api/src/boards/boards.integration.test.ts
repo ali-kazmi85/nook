@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createBoardResponseSchema, boardSchema } from '@nook/shared';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../app';
-import { createDb } from '../db/client';
+import { createDb, type DbHandle } from '../db/client';
 import { testDatabaseUrl } from '../db/test-database';
 import { nodeClientIp } from '../http/client-ip';
 import {
@@ -12,23 +12,30 @@ import {
 } from '../rate-limit';
 import { localRedisUrl } from '../test/redis';
 import { createDbDirectory } from './directory';
+import type { BoardsDeps } from './routes';
 
 const databaseUrl = testDatabaseUrl();
 const redisUrl = localRedisUrl();
 
 describe.skipIf(!databaseUrl)('boards API (Postgres, Redis limits when local)', () => {
   const env = { REDIS_URL: redisUrl ?? '' };
-  const db = createDb(databaseUrl ?? '');
-  const deps = {
-    directory: createDbDirectory(db.db),
-    requestLimiter: createRateLimiterFromEnv(REST_REQUESTS_PER_IP, `rest-${randomUUID()}`, env),
-    creationLimiter: createRateLimiterFromEnv(
-      BOARD_CREATIONS_PER_IP,
-      `board_create-${randomUUID()}`,
-      env,
-    ),
-    clientIp: nodeClientIp(true),
-  };
+  let db: DbHandle;
+  let deps: BoardsDeps;
+
+  beforeAll(() => {
+    db = createDb(databaseUrl ?? '');
+    deps = {
+      directory: createDbDirectory(db.db),
+      requestLimiter: createRateLimiterFromEnv(REST_REQUESTS_PER_IP, `rest-${randomUUID()}`, env),
+      creationLimiter: createRateLimiterFromEnv(
+        BOARD_CREATIONS_PER_IP,
+        `board_create-${randomUUID()}`,
+        env,
+      ),
+      clientIp: nodeClientIp(true),
+    };
+  });
+
   const app = createApp({ version: 'test', boards: () => deps });
   const post = (name: string, ip = '192.0.2.10') =>
     app.request('/api/boards', {
