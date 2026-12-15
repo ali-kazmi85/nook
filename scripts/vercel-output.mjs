@@ -2,12 +2,11 @@
 // built workspaces: static assets from apps/web/dist and the functions from
 // apps/api/dist, as planned by vercel-output-plan.mjs. Run by `pnpm build:vercel`.
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { outputPlan, syncGatewayDecision } from './vercel-output-plan.mjs';
+import { outputPlan } from './vercel-output-plan.mjs';
 
 const root = new URL('../', import.meta.url);
 const out = new URL('.vercel/output/', root);
-const plan = outputPlan(process.env);
-console.log(syncGatewayDecision(process.env));
+const plan = outputPlan();
 
 /** @type {(url: URL, data: unknown) => Promise<void>} */
 const writeJson = (url, data) => writeFile(url, `${JSON.stringify(data, null, 2)}\n`);

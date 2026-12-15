@@ -16,11 +16,11 @@ A socket left **idle** is never rotated. Instead it goes silently dead: the clie
 |---|---|
 | Bus interface, in-process bus, Redis bus (`ioredis`, one publisher and one subscriber connection per instance, one SUBSCRIBE per room per instance) | `apps/api/src/sync/bus.ts` |
 | Relay gateway at `/api/sync/:room`: relays to local peers directly and to other instances through the bus, skips its own echo by instance id, rotates connections with `close(4000, 'rotate')` at 280 s, 1 MB frame limit (ADR-007), rooms must already be normalized board slugs (`normalizeBoardName`), receivers with more than 4 MB unsent are closed with 1013, `x-nook-instance` response header for measurement, JSON logs (`ws_connect`, `ws_disconnect` with code) | `apps/api/src/sync/gateway.ts` |
-| Vercel function: exports a Node `http.Server` that Vercel forwards the upgrade to. Emitted as `functions/api/sync.func` with `maxDuration: 300`, routed before the REST catch-all. **Preview and local builds only.** Production builds (`VERCEL_ENV=production`) leave it out until #19 adds rate limits, because an open relay would let anyone burn the shared Upstash quota | `apps/api/src/vercel-sync.ts`, `scripts/vercel-output.mjs`, `scripts/vercel-output-plan.mjs` |
+| Vercel function: exports a Node `http.Server` that Vercel forwards the upgrade to. Emitted as `functions/api/sync.func` with `maxDuration: 300`, routed before the REST catch-all. **Preview and local builds only.** Production builds (`VERCEL_ENV=production`) leave it out until #19 adds rate limits, because an open relay would let anyone burn the shared Upstash quota. (#19 added the rate limits and removed this gate.) | `apps/api/src/vercel-sync.ts`, `scripts/vercel-output.mjs`, `scripts/vercel-output-plan.mjs` |
 | Local dev: same gateway attached to the Hono dev server. The Vite dev/preview proxy already forwards `ws` | `apps/api/src/server.ts` |
 | Load and rotate harness | `apps/api/src/spike/*`, `scripts/spike-ws.ts` (`pnpm spike:ws`) |
 
-The gateway relays opaque frames. y-protocols sync, persistence and board lookup come in later tasks. The channel is `room:<slug>` for now. ADR-003's `board:<id>` needs the boards table (T03).
+The gateway relays opaque frames. y-protocols sync, persistence and board lookup come in later tasks. The channel is `room:<slug>` for now. ADR-003's `board:<id>` needs the boards table (T03). (#19 replaced the relay with y-protocols sync, persistence and `board:<id>` channels. The harness now sends probes as awareness frames and liveness checks as heartbeats, and needs an existing board: `--board <slug>`.)
 
 ## Method
 
@@ -119,6 +119,6 @@ Mitigation 1 is an engineering change inside the gateway. It needs no product de
 
 1. Push the branch. Vercel builds a preview; find its URL on the PR or with `vercel ls`.
 2. If Deployment Protection is on, export `VERCEL_AUTOMATION_BYPASS_SECRET` (Project → Settings → Deployment Protection → Protection Bypass for Automation).
-3. Fan-out: `pnpm spike:ws https://<preview-host> --runs 3`.
-4. Rotation: `pnpm spike:ws https://<preview-host> --runs 0 --rotate`. This takes ~5 minutes. Add `--rotate-probe 0` to hold the socket idle instead of probing every 10 s.
+3. Fan-out: `pnpm spike:ws https://<preview-host> --board <existing-slug> --runs 3`. Since #19 the board must exist, and the gateway allows 60 connections per IP per minute, so space out runs of 20 clients.
+4. Rotation: `pnpm spike:ws https://<preview-host> --board <existing-slug> --runs 0 --rotate`. This takes ~5 minutes. Add `--rotate-probe 0` to hold the socket idle instead of probing every 10 s.
 5. Compare the Upstash console's command count before and after.

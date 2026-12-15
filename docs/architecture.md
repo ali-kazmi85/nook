@@ -51,7 +51,14 @@ T04 results on a Vercel preview:
 - Latency: P50 ~270 ms, measured from a `bom1` client to the `iad1` function. That is mostly the two ocean crossings; the gateway itself adds under 10 ms.
 - Upstash bills one command per PUBLISH, not per delivery. A 4-person hour with 15 Hz cursors still uses 72K–223K of the 500K monthly free commands, so coalescing and the single-instance skip (#36) are needed before real use.
 - The fallback host is not needed.
-- Until the gateway has connection and message rate limits (#19), the build emits the gateway function only for preview and local builds, not production (`scripts/vercel-output-plan.mjs`).
+- (Superseded by #19.) Until the gateway has connection and message rate limits (#19), the build emits the gateway function only for preview and local builds, not production (`scripts/vercel-output-plan.mjs`).
+
+Implemented by #19 (`apps/api/src/sync/`):
+- **Wire protocol** (`packages/shared/src/sync.ts`): binary frames framed like y-websocket. `0` y-protocols sync (step 1, step 2, update), `1` awareness, `3` query awareness, `4` heartbeat (the client sends `[4]`, the gateway answers `[4]` to that socket only and never publishes it). Upgrade URLs may carry a query string; only the path is matched.
+- **Per board, per instance** (`room.ts`): one cached live `Y.Doc` (snapshot + tail, kept current with local and bus updates) and one server `Awareness`. On connect the gateway sends sync step 1 and the known awareness states. Inbound updates go through one queue per room: `applyValidatedUpdate` on the live doc → `appendUpdate` (awaited) → PUBLISH on `board:<id>` → broadcast to the other local sockets. Only the effective diff is stored and relayed, so a re-sent update stores nothing (no duplicates). A rejected update makes the room drop and reload its doc, since the doc may hold it. Updates whose dependencies the server lacks get a sync step 1 back (re-sync) instead of a close; after 3 re-syncs the socket is closed. Disconnects remove that socket's awareness states everywhere at once. The room is torn down when its last local socket leaves and its queue has drained.
+- **Close codes** (`SyncCloseCode`): 4000 rotate, 4400 invalid message, 4422 update rejected (reason: the `DocUpdateError`), 4429 rate limited, 4500 persist failed, 4503 load failed, 1009 too large, 1013 slow consumer.
+- **Admission**: normalized slug (400), connection rate limit (429), board must exist (404). The upgrade never creates boards; that's the boards API (#6).
+- With connection and message rate limits in place, the gateway function ships to production as well.
 
 ### ADR-004: Persistence: append-only update log plus snapshots. *Accepted*
 Tables (Drizzle, Neon):
@@ -81,6 +88,7 @@ Concurrency (T03): appends and compaction both take `SELECT … FOR UPDATE` on t
 - Max 5,000 objects per board. Max 2,000 points per stroke. Max 10,000 characters of text per object.
 - WebSocket message size limit: 1 MB. Snapshot size limit: 20 MB (a board over this becomes read-only, with a toast).
 - Rate limits (Redis sliding window, keyed by IP): board creation 20/min, WS connections 60/min, REST 120/min.
+- Amended (#19): each WebSocket connection also has an inbound budget (token buckets): 400 frames burst / 200 per second, 8 MB burst / 2 MB per second, and for awareness frames 30 burst / 20 per second, because every awareness frame is a Redis PUBLISH and clients throttle cursors to 15 Hz. Over budget closes with 4429. The connection limit fails open if Redis errors, so a Redis hiccup doesn't take every board offline. On Vercel the client IP comes from `x-forwarded-for`, which Vercel sets; elsewhere from the socket address.
 - Display names: 1–32 characters, sanitized. Text is rendered on canvas, never as HTML.
 
 ### ADR-008: Monorepo and deployment. *Accepted* (PRD open decision 7)
@@ -121,4 +129,4 @@ Why not a GitHub Actions job: it would need Neon credentials as GitHub secrets, 
 - Tools are small state machines behind one interface: `onPointerDown/Move/Up`, `cursor`, `shortcut`.
 
 ## Observability (PRD §10)
-Use structured JSON logs from the gateway for these events: connect, disconnect (with code), persist_fail, sync_latency_ms (server receive → broadcast), and board_load_ms. The client reports reconnect counts and time to sync to `console` in dev, and sends them through `navigator.sendBeacon` to `/api/metrics` in prod.
+Use structured JSON logs from the gateway for these events: connect, disconnect (with code), persist_fail, sync_latency_ms (server receive → broadcast), and board_load_ms. Gateway event names (#19): `ws_connect`, `ws_disconnect` (`code`, `connected_ms`), `persist_fail`, `doc_update` (`sync_latency_ms`), `board_load` (`board_load_ms`), plus `update_rejected`, `update_resync`, `compact`, `ws_rate_limited`, `ws_connection_rate_limited` and `ws_slow_consumer`. Logs carry the board id, never the slug: board names can be private. The client reports reconnect counts and time to sync to `console` in dev, and sends them through `navigator.sendBeacon` to `/api/metrics` in prod.
