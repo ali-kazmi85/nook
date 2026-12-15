@@ -102,3 +102,15 @@ export function decodeAwarenessUpdate(update: Uint8Array): AwarenessEntry[] | nu
     return null;
   }
 }
+
+/** Encodes awareness entries back into a y-protocols awareness update. */
+export function encodeAwarenessEntries(entries: AwarenessEntry[]): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, entries.length);
+  for (const { clientId, clock, json } of entries) {
+    encoding.writeVarUint(encoder, clientId);
+    encoding.writeVarUint(encoder, clock);
+    encoding.writeVarString(encoder, json);
+  }
+  return encoding.toUint8Array(encoder);
+}

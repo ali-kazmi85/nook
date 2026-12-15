@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getObjectsMap } from '@nook/shared';
+import { getObjectsMap, getObjectText, updateObject } from '@nook/shared';
 import { count, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, type DbHandle } from '../db/client';
@@ -13,6 +13,7 @@ import { YClient } from '../test/yclient';
 import { createRedisBus, type Bus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { createDbStore } from './store';
+import WebSocket from 'ws';
 import * as Y from 'yjs';
 
 const databaseUrl = testDatabaseUrl();
@@ -150,6 +151,27 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(await storedRows(id)).toBe(4);
     expect(await storedTexts(id)).toEqual(all);
+  });
+
+  it('stores a note created and edited before the first sync, the offline-cache path (RT-08)', async () => {
+    const { id, slug } = await board();
+    const events: Record<string, unknown>[] = [];
+    const server = await instance({ log: (e) => events.push(e) });
+    const offline = client();
+    const note = addNote(offline.doc, 'drafted offline');
+    updateObject(offline.doc, note, { x: 320 });
+    getObjectText(offline.doc, note)?.insert(0, 'edited, ');
+
+    await offline.connect(`${server.url}/api/sync/${slug}`);
+    const other = await joined(await instance(), slug);
+
+    await other.until(() => noteTexts(other.doc).includes('edited, drafted offline'));
+    expect(getObjectsMap(other.doc).get(note)?.get('x')).toBe(320);
+    await vi.waitFor(async () =>
+      expect(await storedTexts(id)).toEqual(['edited, drafted offline']),
+    );
+    expect(offline.ws?.readyState).toBe(WebSocket.OPEN);
+    expect(events.filter((e) => e.event === 'update_resync')).toEqual([]);
   });
 
   it('survives a gateway restart mid-session: clients reconnect and nothing is lost (AC-09)', async () => {

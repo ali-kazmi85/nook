@@ -20,6 +20,7 @@ import {
   decodeFrame,
   HEARTBEAT_FRAME,
   decodeAwarenessUpdate,
+  encodeAwarenessEntries,
   syncStep1Frame,
   syncStep2Frame,
   updateFrame,
@@ -304,11 +305,13 @@ export class Room {
     if (!due || this.compacting) return;
     this.compacting = true;
     const started = performance.now();
+    const bytesAtStart = this.sinceSnapshotBytes;
     const run = this.ctx.store
       .compact(this.ctx.board.id)
       .then((rows) => {
         this.sinceSnapshot = Math.max(0, this.sinceSnapshot - rows);
-        this.sinceSnapshotBytes = 0;
+        // Updates that arrived while compacting are still in the tail.
+        this.sinceSnapshotBytes = Math.max(0, this.sinceSnapshotBytes - bytesAtStart);
         this.log({ event: 'compact', rows, compact_ms: Math.round(performance.now() - started) });
       })
       .catch((error: unknown) => this.log({ event: 'compact_fail', ...errorSummary(error) }))
@@ -320,21 +323,32 @@ export class Room {
 
   private relayAwareness(ws: WebSocket, update: Uint8Array): void {
     const entries = decodeAwarenessUpdate(update);
-    const valid = entries?.every(({ clientId, json }) => {
-      const owner = this.owners.get(clientId);
-      return (owner === undefined || owner === ws) && parsePresenceState(json) !== undefined;
-    });
-    if (!valid) {
+    if (!entries) {
       ws.close(SyncCloseCode.invalidMessage, 'invalid awareness');
       return;
     }
+    // Presence problems never cost a socket its doc sync: bad entries are dropped.
+    const accepted = entries.filter(({ clientId, json }) => {
+      const owner = this.owners.get(clientId);
+      if (owner !== undefined && owner !== ws) {
+        this.log({ event: 'awareness_rejected', reason: 'client-id-owned' });
+        return false;
+      }
+      if (parsePresenceState(json) === undefined) {
+        this.log({ event: 'awareness_rejected', reason: 'invalid-state' });
+        return false;
+      }
+      return true;
+    });
+    if (accepted.length === 0) return;
+    const relayed = accepted.length === entries.length ? update : encodeAwarenessEntries(accepted);
     try {
-      applyAwarenessUpdate(this.awareness, update, ws);
+      applyAwarenessUpdate(this.awareness, relayed, ws);
     } catch {
       ws.close(SyncCloseCode.invalidMessage, 'invalid awareness');
       return;
     }
-    const frame = awarenessFrame(update);
+    const frame = awarenessFrame(relayed);
     this.broadcast(frame, ws);
     this.publish(frame);
   }
@@ -359,8 +373,10 @@ export class Room {
     }
     for (const id of removed) {
       const owner = this.owners.get(id);
+      // A removal relayed from another instance doesn't end a local socket's ownership.
+      if (!owner || (origin !== owner && origin !== DISCONNECT && origin !== 'timeout')) continue;
       this.owners.delete(id);
-      if (owner) this.controlled.get(owner)?.delete(id);
+      this.controlled.get(owner)?.delete(id);
     }
     if (origin === DISCONNECT) {
       // Departed users vanish everywhere at once, not after the 30 s timeout (AC-05).
@@ -432,14 +448,19 @@ function hasClockGap(doc: Y.Doc, update: Uint8Array): boolean | null {
   try {
     const { structs, ds } = Y.decodeUpdate(update);
     const from = new Map<number, number>();
-    for (const { id } of structs) {
+    /** Per client, the clock after the last struct the update itself carries. */
+    const to = new Map<number, number>();
+    for (const { id, length } of structs) {
       from.set(id.client, Math.min(from.get(id.client) ?? id.clock, id.clock));
+      to.set(id.client, Math.max(to.get(id.client) ?? 0, id.clock + length));
     }
     for (const [client, clock] of from) {
       if (clock > Y.getState(doc.store, client)) return true;
     }
+    // With no struct gap, the doc plus the update cover every clock up to `known`,
+    // so an update may delete items it creates itself (e.g. a note created, then moved).
     for (const [client, deletes] of ds.clients) {
-      const known = Y.getState(doc.store, client);
+      const known = Math.max(Y.getState(doc.store, client), to.get(client) ?? 0);
       if (deletes.some(({ clock, len }) => clock + len > known)) return true;
     }
     return false;

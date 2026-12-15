@@ -282,40 +282,50 @@ export function createSyncGateway({
     const board = await admit(req, socket);
     if (!board || socket.destroyed) return;
     const room = acquire(board);
+    let counted = true;
+    /** Gives back this upgrade's hold on the room, exactly once. */
     const abort = () => {
+      if (!counted) return;
+      counted = false;
       room.pending -= 1;
       releaseIfIdle(board.id, room);
     };
     try {
-      await room.subscription;
-    } catch (error) {
-      log({
-        event: 'bus_subscribe_fail',
-        board: board.id,
-        instance: instanceId,
-        ...errorSummary(error),
-      });
-      if (rooms.get(board.id) === room) {
-        rooms.delete(board.id);
-        void room.close();
+      try {
+        await room.subscription;
+      } catch (error) {
+        log({
+          event: 'bus_subscribe_fail',
+          board: board.id,
+          instance: instanceId,
+          ...errorSummary(error),
+        });
+        if (rooms.get(board.id) === room) {
+          rooms.delete(board.id);
+          void room.close();
+        }
+        abort();
+        rejectUpgrade(socket, 503, 'Service Unavailable');
+        return;
       }
+      if (socket.destroyed) {
+        abort();
+        return;
+      }
+      // ADR-003: subscribed first, then load, so no update falls between the two.
+      room.ready().catch(() => undefined);
+      socket.once('close', abort);
+      socket.off('error', onSocketError);
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        socket.off('close', abort);
+        counted = false;
+        room.pending -= 1;
+        onConnection(ws, board, room);
+      });
+    } catch (error) {
       abort();
-      rejectUpgrade(socket, 503, 'Service Unavailable');
-      return;
+      throw error;
     }
-    if (socket.destroyed) {
-      abort();
-      return;
-    }
-    // ADR-003: subscribed first, then load, so no update falls between the two.
-    room.ready().catch(() => undefined);
-    socket.once('close', abort);
-    socket.off('error', onSocketError);
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      socket.off('close', abort);
-      room.pending -= 1;
-      onConnection(ws, board, room);
-    });
   }
 
   return {

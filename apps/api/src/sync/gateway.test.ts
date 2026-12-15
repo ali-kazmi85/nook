@@ -1,4 +1,10 @@
-import { getObjectsMap, SyncCloseCode, SyncMessage } from '@nook/shared';
+import {
+  getObjectsMap,
+  getObjectText,
+  SyncCloseCode,
+  SyncMessage,
+  updateObject,
+} from '@nook/shared';
 import * as encoding from 'lib0/encoding';
 import net from 'node:net';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -689,38 +695,170 @@ describe('sync gateway', () => {
     expect(store.compactions).toBe(1);
   });
 
-  it('closes with 4400 on presence that fails the schema or the size cap', async () => {
-    const { server } = setup();
+  it('drops presence that fails the schema or the size cap, keeping the socket and its doc sync', async () => {
+    const events: Record<string, unknown>[] = [];
+    const { store, board, server } = setup({ log: (e) => events.push(e) });
     const url = `${(await server).url}/api/sync/room`;
     const peer = await joined(url);
-    const bad = await connect(url);
-    const big = await connect(url);
+    const sender = await joined(url);
+    const raw = sender.ws as WebSocket;
 
-    bad.ws.send(presenceFrame(7, 1, JSON.stringify({ cursor: { x: 'left' } })));
-    big.ws.send(presenceFrame(8, 1, JSON.stringify({ pad: 'x'.repeat(200_000) })));
+    raw.send(presenceFrame(7, 1, JSON.stringify({ cursor: { x: 'left' } })));
+    raw.send(presenceFrame(8, 1, JSON.stringify({ pad: 'x'.repeat(200_000) })));
+    addNote(sender.doc, 'still syncing');
 
-    expect(await bad.closed).toEqual({
-      code: SyncCloseCode.invalidMessage,
-      reason: 'invalid awareness',
-    });
-    expect((await big.closed).code).toBe(SyncCloseCode.invalidMessage);
-    await settle();
-    expect([...peer.awareness.getStates().keys()]).toEqual([peer.doc.clientID]);
+    await peer.until(() => noteTexts(peer.doc).includes('still syncing'));
+    await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toEqual(['still syncing']));
+    expect(raw.readyState).toBe(WebSocket.OPEN);
+    expect(peer.awareness.getStates().has(7)).toBe(false);
+    expect(peer.awareness.getStates().has(8)).toBe(false);
+    expect(events.filter((e) => e.event === 'awareness_rejected')).toHaveLength(2);
   });
 
-  it("refuses a socket claiming another participant's presence client id", async () => {
-    const { server } = setup();
+  it("drops presence claiming another participant's client id, relaying the rest", async () => {
+    const { store, board, server } = setup();
     const url = `${(await server).url}/api/sync/room`;
     const ada = await joined(url);
     const watcher = await joined(url);
     ada.awareness.setLocalState({ name: 'Ada' });
     await watcher.until(() => watcher.awareness.getStates().has(ada.doc.clientID));
-    const impostor = await connect(url);
+    const impostor = await joined(url);
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, 2);
+    for (const [id, name] of [
+      [ada.doc.clientID, 'Mallory'],
+      [4242, 'Mal'],
+    ] as const) {
+      encoding.writeVarUint(update, id);
+      encoding.writeVarUint(update, 99);
+      encoding.writeVarString(update, JSON.stringify({ name }));
+    }
 
-    impostor.ws.send(presenceFrame(ada.doc.clientID, 99, JSON.stringify({ name: 'Mallory' })));
+    impostor.ws?.send(awarenessFrame(encoding.toUint8Array(update)));
+    addNote(impostor.doc, 'doc sync unaffected');
 
-    expect((await impostor.closed).code).toBe(SyncCloseCode.invalidMessage);
-    await settle();
+    await watcher.until(() => watcher.awareness.getStates().has(4242));
     expect(watcher.awareness.getStates().get(ada.doc.clientID)).toEqual({ name: 'Ada' });
+    expect(impostor.ws?.readyState).toBe(WebSocket.OPEN);
+    await vi.waitFor(() =>
+      expect(noteTexts(store.docOf(board.id))).toEqual(['doc sync unaffected']),
+    );
+  });
+
+  it('keeps local presence ownership when another instance relays a removal for that id', async () => {
+    const store = new MemoryStore();
+    store.addBoard('room');
+    const bus = createMemoryBus();
+    const first = await instance(store, { bus });
+    const second = await instance(store, { bus });
+    const ada = await joined(`${first.url}/api/sync/room`);
+    const watcher = await joined(`${first.url}/api/sync/room`);
+    ada.awareness.setLocalState({ name: 'Ada' });
+    await watcher.until(() => watcher.awareness.getStates().has(ada.doc.clientID));
+    const remote = await connect(`${second.url}/api/sync/room`);
+    const id = ada.doc.clientID;
+
+    remote.ws.send(presenceFrame(id, 1_000, JSON.stringify({ name: 'Remote' })));
+    remote.ws.send(presenceFrame(id, 1_001, 'null'));
+    await watcher.until(() => !watcher.awareness.getStates().has(id));
+    const impostor = await connect(`${first.url}/api/sync/room`);
+    impostor.ws.send(presenceFrame(id, 2_000, JSON.stringify({ name: 'Mallory' })));
+    await settle();
+
+    expect(watcher.awareness.getStates().has(id)).toBe(false);
+  });
+
+  it('persists a note created and moved before the first sync, without re-syncing', async () => {
+    const events: Record<string, unknown>[] = [];
+    const { store, board, server } = setup({ log: (e) => events.push(e) });
+    const offline = client();
+    const id = addNote(offline.doc, 'made offline');
+    updateObject(offline.doc, id, { x: 480 });
+    updateObject(offline.doc, id, { x: 500, y: 60 });
+
+    await offline.connect(`${(await server).url}/api/sync/room`);
+
+    await vi.waitFor(() =>
+      expect(getObjectsMap(store.docOf(board.id)).get(id)?.get('x')).toBe(500),
+    );
+    expect(getObjectsMap(store.docOf(board.id)).get(id)?.get('y')).toBe(60);
+    expect(offline.ws?.readyState).toBe(WebSocket.OPEN);
+    expect(events.filter((e) => e.event === 'update_resync')).toEqual([]);
+  });
+
+  it('accepts a live update that inserts and deletes in one transaction', async () => {
+    const events: Record<string, unknown>[] = [];
+    const { store, board, server } = setup({ log: (e) => events.push(e) });
+    const a = await joined(`${(await server).url}/api/sync/room`);
+    const id = addNote(a.doc, '');
+    await vi.waitFor(() => expect(store.updates.get(board.id)).toHaveLength(1));
+
+    a.doc.transact(() => {
+      const text = getObjectText(a.doc, id);
+      text?.insert(0, 'helo');
+      text?.delete(2, 1);
+      text?.insert(2, 'l');
+      updateObject(a.doc, id, { x: 10 });
+      updateObject(a.doc, id, { x: 20 });
+    });
+
+    await vi.waitFor(() =>
+      expect(getObjectText(store.docOf(board.id), id)?.toString()).toBe('helo'),
+    );
+    expect(getObjectsMap(store.docOf(board.id)).get(id)?.get('x')).toBe(20);
+    expect(events.filter((e) => e.event === 'update_resync')).toEqual([]);
+  });
+
+  it('counts bytes appended during a compaction towards the next one', async () => {
+    const background: Promise<unknown>[] = [];
+    const { store, board, server } = setup({
+      compactAfterBytes: 2_000,
+      waitUntil: (p) => void background.push(p),
+    });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const compact = store.compact.bind(store);
+    store.compact = async (id) => {
+      await gate;
+      return compact(id);
+    };
+    const a = await joined(`${(await server).url}/api/sync/room`);
+
+    addNote(a.doc, 'x'.repeat(3_000));
+    await vi.waitFor(() => expect(background).toHaveLength(1));
+    addNote(a.doc, 'y'.repeat(3_000));
+    await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toHaveLength(2));
+    release();
+    await Promise.all(background);
+    addNote(a.doc, 'tiny');
+
+    await vi.waitFor(() => expect(background).toHaveLength(2));
+  });
+
+  it('releases the room if an upgrade fails after joining it', async () => {
+    const bus = createMemoryBus();
+    let failSubscribe = true;
+    const flaky: Bus = {
+      ...bus,
+      async subscribe(channel, handler) {
+        if (failSubscribe) {
+          failSubscribe = false;
+          throw new Error('redis down');
+        }
+        return bus.subscribe(channel, handler);
+      },
+    };
+    const { server } = setup({
+      bus: flaky,
+      log: (e) => {
+        if (e.event === 'bus_subscribe_fail') throw new Error('log sink broke');
+      },
+    });
+    const url = `${(await server).url}/api/sync/room`;
+
+    await expect(connect(url)).rejects.toThrow();
+    const c = await joined(url);
+
+    expect(c.ws?.readyState).toBe(WebSocket.OPEN);
   });
 });
