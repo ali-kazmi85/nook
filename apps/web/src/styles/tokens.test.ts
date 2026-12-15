@@ -99,5 +99,9 @@ describe('design tokens', () => {
     for (const [name, value] of Object.entries(expected)) {
       expect(vars.get(name), name).toBe(value.toUpperCase());
     }
+    const unmirrored = [...vars.keys()].filter(
+      (name) => !(name in expected) && !/^--(font|focus)-/.test(name),
+    );
+    expect(unmirrored, 'tokens.css vars missing from @nook/shared').toEqual([]);
   });
 });
