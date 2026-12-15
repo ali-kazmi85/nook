@@ -79,6 +79,25 @@ export function normalizeBoardName(input: string): NormalizeBoardNameResult {
   return { ok: true, slug };
 }
 
+/** Default ignorables other than ZWJ, which emoji sequences need to render. */
+const IGNORABLE_EXCEPT_ZWJ = /(?!\u200D)\p{Default_Ignorable_Code_Point}/gu;
+const WHITESPACE_RUN = /\s+/gu;
+
+/**
+ * The title stored for a new board: the first creator's casing (ADR-006), in NFC,
+ * without controls or invisible characters, whitespace collapsed and trimmed. Call
+ * it only on names that {@link normalizeBoardName} accepts.
+ */
+export function boardDisplayName(input: string): string {
+  return input
+    .normalize('NFC')
+    .replace(WHITESPACE_RUN, ' ')
+    .replace(UNSAFE_DISPLAY_CHARS, '')
+    .replace(IGNORABLE_EXCEPT_ZWJ, '')
+    .replace(WHITESPACE_RUN, ' ')
+    .trim();
+}
+
 /** Strips control characters, trims, and enforces 1–32 characters (ADR-007). */
 export function validateDisplayName(input: string): ValidateDisplayNameResult {
   const name = input.replace(UNSAFE_DISPLAY_CHARS, '').trim();

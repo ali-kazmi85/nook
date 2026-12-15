@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOARD_NAME_MAX_LENGTH,
+  boardDisplayName,
   DISPLAY_NAME_MAX_LENGTH,
   normalizeBoardName,
   validateDisplayName,
@@ -252,5 +253,23 @@ describe('validateDisplayName', () => {
     ['n'.repeat(DISPLAY_NAME_MAX_LENGTH + 1), 'too-long'],
   ])('rejects %j as %s', (input, reason) => {
     expect(validateDisplayName(input)).toEqual({ ok: false, reason });
+  });
+});
+
+describe('boardDisplayName', () => {
+  it("keeps the creator's casing, collapsing and trimming whitespace", () => {
+    expect(boardDisplayName('  Design   Sync \n')).toBe('Design Sync');
+  });
+
+  it('strips controls, bidi overrides and invisible characters', () => {
+    expect(boardDisplayName('De\u0000sign\u202E Sy\u200Bnc\uFE0F\u00AD')).toBe('Design Sync');
+  });
+
+  it('keeps ZWJ so emoji sequences render', () => {
+    expect(boardDisplayName('👩\u200D💻 Team')).toBe('👩\u200D💻 Team');
+  });
+
+  it('composes to NFC', () => {
+    expect(boardDisplayName('Cafe\u0301')).toBe('Caf\u00E9');
   });
 });
