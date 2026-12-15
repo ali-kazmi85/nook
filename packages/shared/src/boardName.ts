@@ -24,10 +24,9 @@ const SEPARATOR_RUN = /[^\p{L}\p{M}\p{N}]+/gu;
 const ORPHAN_MARKS = /(?<![\p{L}\p{M}\p{N}])\p{M}+/gu;
 /**
  * Invisible default-ignorable characters (variation selectors, CGJ, soft hyphen,
- * zero-width space, bidi controls, …) never change a slug. ZWNJ and ZWJ are
- * excluded and stay separators until #48 decides them.
+ * zero-width space, ZWNJ, ZWJ, bidi controls, …) never change a slug (#48).
  */
-const DEFAULT_IGNORABLE = /(?![\u200C\u200D])\p{Default_Ignorable_Code_Point}/gu;
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 /** An `i` and its marks in NFD, so U+0307 is found even after reordered lower-class marks. */
 const I_WITH_MARKS = /i\p{M}+/gu;
 const DOT_ABOVE = /\u0307/g;

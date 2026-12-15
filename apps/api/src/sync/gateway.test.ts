@@ -61,6 +61,7 @@ describe('parseSyncSlug', () => {
     expect(parseSyncSlug('/api/sync/caf%C3%A9-2')).toBe('café-2');
     expect(parseSyncSlug('/api/sync/room/')).toBe('room');
     expect(parseSyncSlug(`/api/sync/${encodeURIComponent('हिन्दी-टीम')}`)).toBe('हिन्दी-टीम');
+    expect(parseSyncSlug(`/api/sync/${encodeURIComponent('میخواهم')}`)).toBe('میخواهم');
   });
 
   it('rejects anything that is not already a normalized board slug', () => {
@@ -78,6 +79,9 @@ describe('parseSyncSlug', () => {
       '/api/sync/%EF%BD%84esign',
       '/api/sync/i%CC%87stanbul',
       '/api/sync/design%EF%B8%8Fsync',
+      `/api/sync/${encodeURIComponent('\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645')}`,
+      '/api/sync/a%E2%80%8Cb',
+      '/api/sync/a%E2%80%8Db',
       '/api/health',
     ]) {
       expect(parseSyncSlug(url), url).toBeNull();
