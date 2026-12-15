@@ -23,3 +23,4 @@ export {
   type NormalizeBoardNameResult,
   type ValidateDisplayNameResult,
 } from './boardName';
+export * from './doc';

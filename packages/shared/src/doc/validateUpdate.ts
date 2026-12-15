@@ -1,0 +1,87 @@
+import * as Y from 'yjs';
+import { MAX_MESSAGE_BYTES, MAX_OBJECTS, MAX_SNAPSHOT_BYTES, MAX_TEXT_LENGTH } from './limits';
+import { getObjectsMap, META_KEY, OBJECTS_KEY, parseObjectMap } from './read';
+
+export type DocUpdateError =
+  | 'too-large'
+  | 'malformed'
+  | 'missing-deps'
+  | 'unknown-root'
+  | 'invalid-object'
+  | 'invalid-meta'
+  | 'too-many-objects'
+  | 'board-too-large';
+
+export type ValidateDocUpdateResult = { ok: true } | { ok: false; reason: DocUpdateError };
+
+const ROOT_KEYS: ReadonlySet<string> = new Set([OBJECTS_KEY, META_KEY]);
+
+function isMetaValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.length <= MAX_TEXT_LENGTH;
+  if (typeof value === 'number') return Number.isFinite(value);
+  return typeof value === 'boolean';
+}
+
+/**
+ * Server-side check of an inbound Yjs update (ADR-007): message size, root types,
+ * the shape of every object the update touches, object count and board size.
+ * `currentState` is the board's state before the update (snapshot plus tail).
+ * An update that depends on state not in `currentState` cannot be checked, so it is
+ * rejected as `missing-deps`; the client re-syncs and sends it with its dependencies.
+ */
+export function validateDocUpdate(
+  update: Uint8Array,
+  currentState?: Uint8Array,
+): ValidateDocUpdateResult {
+  if (update.byteLength > MAX_MESSAGE_BYTES) return { ok: false, reason: 'too-large' };
+
+  const doc = new Y.Doc();
+  try {
+    if (currentState) Y.applyUpdate(doc, currentState);
+    const objects = getObjectsMap(doc);
+    const meta = doc.getMap<unknown>(META_KEY);
+    const countBefore = objects.size;
+    const touched = new Set<string>();
+    objects.observeDeep((events) => {
+      for (const event of events) {
+        if (event.target === objects) event.changes.keys.forEach((_, id) => touched.add(id));
+        else touched.add(String(event.path[0]));
+      }
+    });
+
+    try {
+      Y.applyUpdate(doc, update);
+    } catch {
+      return { ok: false, reason: 'malformed' };
+    }
+    if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
+      return { ok: false, reason: 'missing-deps' };
+    }
+
+    if ([...doc.share.keys()].some((key) => !ROOT_KEYS.has(key))) {
+      return { ok: false, reason: 'unknown-root' };
+    }
+    if (objects._start !== null || meta._start !== null) return { ok: false, reason: 'malformed' };
+    if (objects.size > MAX_OBJECTS && objects.size > countBefore) {
+      return { ok: false, reason: 'too-many-objects' };
+    }
+    for (const id of touched) {
+      const map = objects.get(id);
+      if (map !== undefined && !parseObjectMap(id, map)) {
+        return { ok: false, reason: 'invalid-object' };
+      }
+    }
+    if (![...meta.values()].every(isMetaValue)) return { ok: false, reason: 'invalid-meta' };
+
+    const sizeBound = (currentState?.byteLength ?? 0) + update.byteLength;
+    if (
+      sizeBound > MAX_SNAPSHOT_BYTES &&
+      Y.encodeStateAsUpdate(doc).byteLength > MAX_SNAPSHOT_BYTES
+    ) {
+      return { ok: false, reason: 'board-too-large' };
+    }
+    return { ok: true };
+  } finally {
+    doc.destroy();
+  }
+}
