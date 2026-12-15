@@ -1,0 +1,86 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { connect } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import { neonConfig } from '@neondatabase/serverless';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocketServer } from 'ws';
+import * as Y from 'yjs';
+import { createDb, type DbHandle } from './client';
+import { appendUpdate, compact, createBoardIfAbsent, loadBoardState } from './repository';
+import { testDatabaseUrl } from './test-database';
+
+const databaseUrl = testDatabaseUrl();
+
+/**
+ * A stand-in for Neon's WebSocket proxy: relays each WebSocket connection to the
+ * TCP address in its `?address=` query, which is all the Neon driver needs to
+ * speak the Postgres protocol to the local test database.
+ */
+function startWsProxy(): Promise<Server> {
+  const server = createServer();
+  const wss = new WebSocketServer({ server });
+  wss.on('connection', (socket, req) => {
+    const address = new URL(req.url ?? '', 'http://proxy').searchParams.get('address') ?? '';
+    const [host, port] = address.split(':');
+    const tcp = connect(Number(port), host);
+    tcp.on('data', (chunk) => socket.send(chunk));
+    tcp.on('close', () => socket.close());
+    tcp.on('error', () => socket.close());
+    socket.on('message', (data) => tcp.write(data as Buffer));
+    socket.on('close', () => tcp.end());
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+describe.skipIf(!databaseUrl)('Neon serverless driver (via a local WebSocket proxy)', () => {
+  let proxy: Server;
+  let handle: DbHandle;
+
+  beforeAll(async () => {
+    proxy = await startWsProxy();
+    const { port } = proxy.address() as AddressInfo;
+    neonConfig.wsProxy = `127.0.0.1:${port}/v2`;
+    neonConfig.useSecureWebSocket = false;
+    neonConfig.pipelineConnect = false;
+    handle = createDb(databaseUrl as string, 'neon');
+  });
+
+  afterAll(async () => {
+    await handle?.close();
+    proxy?.closeAllConnections();
+    await new Promise((resolve) => proxy?.close(resolve));
+  });
+
+  it('round-trips bytea updates and snapshots byte for byte', async () => {
+    expect(handle.driver).toBe('neon');
+    const { board } = await createBoardIfAbsent(handle.db, `neon-${randomUUID()}`, 'Neon');
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on('update', (u: Uint8Array) => updates.push(u));
+    doc.getText('scratch').insert(0, 'héllo ✏️ wörld');
+    doc.getMap('meta').set('title', 'Neon');
+    // A view into a larger buffer: the driver must send only the viewed bytes.
+    const last = updates.at(-1) as Uint8Array;
+    const view = new Uint8Array(new ArrayBuffer(last.length + 16), 8, last.length);
+    view.set(last);
+    updates[updates.length - 1] = view;
+
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+
+    const rows = await handle.db.query.boardUpdates.findMany({
+      where: (u, { eq }) => eq(u.boardId, board.id),
+      orderBy: (u, { asc }) => asc(u.seq),
+    });
+    expect(rows.map((r) => Array.from(r.update))).toEqual(updates.map((u) => Array.from(u)));
+    expect(rows[0]?.update).toBeInstanceOf(Uint8Array);
+
+    expect(await compact(handle.db, board.id)).toBe(updates.length);
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.seq).toBe(rows.at(-1)?.seq);
+    const loaded = new Y.Doc();
+    Y.applyUpdate(loaded, state.update);
+    expect(loaded.getText('scratch').toString()).toBe('héllo ✏️ wörld');
+    expect(Y.encodeStateAsUpdate(loaded)).toEqual(Y.encodeStateAsUpdate(doc));
+  });
+});
