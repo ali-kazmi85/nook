@@ -1,15 +1,23 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { createDb, type DbHandle } from './client';
-import { MIGRATION_LOCK_KEY, migrateDb, migrationsFolder } from './migrate';
-import { testDatabaseUrl } from './test-database';
+import { MIGRATION_LOCK_KEY, migrateDb } from './migrate';
+import {
+  appliedMigrations,
+  journalMigrations,
+  testDatabaseUrl,
+  withFreshDatabase,
+} from './test-database';
 
 const databaseUrl = testDatabaseUrl();
-const journal = JSON.parse(await readFile(`${migrationsFolder}/meta/_journal.json`, 'utf8')) as {
-  entries: unknown[];
-};
+
+/** Holds the migration lock from another session, like a migrator in another build. */
+async function holdMigrationLock(url: string): Promise<pg.Client> {
+  const other = new pg.Client({ connectionString: url });
+  await other.connect();
+  await other.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+  return other;
+}
 
 describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
   let handle: DbHandle;
@@ -23,36 +31,21 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
   });
 
   it('migrates a fresh database once, even when three migrators race', async () => {
-    const name = `nook_migrate_${randomUUID().replaceAll('-', '')}`;
-    const admin = new pg.Client({ connectionString: databaseUrl });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE ${name}`);
-    const url = new URL(databaseUrl as string);
-    url.pathname = `/${name}`;
-    const fresh = createDb(url.toString());
-    try {
-      await Promise.all([migrateDb(fresh), migrateDb(fresh), migrateDb(fresh)]);
-      await migrateDb(fresh);
-      const check = new pg.Client({ connectionString: url.toString() });
-      await check.connect();
-      const { rows } = await check.query<{ n: number }>(
-        'SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations',
-      );
-      await check.query('SELECT 1 FROM board_updates LIMIT 1');
-      await check.end();
-      expect(rows[0]?.n).toBe(journal.entries.length);
-    } finally {
-      await fresh.close();
-      await admin.query(`DROP DATABASE ${name}`);
-      await admin.end();
-    }
+    await withFreshDatabase(databaseUrl as string, async (url) => {
+      const fresh = createDb(url);
+      try {
+        await Promise.all([migrateDb(fresh), migrateDb(fresh), migrateDb(fresh)]);
+        await migrateDb(fresh);
+      } finally {
+        await fresh.close();
+      }
+      expect(await appliedMigrations(url)).toBe(journalMigrations());
+    });
   });
 
   it('waits for another migrator holding the lock', async () => {
-    const other = new pg.Client({ connectionString: databaseUrl });
-    await other.connect();
+    const other = await holdMigrationLock(databaseUrl as string);
     try {
-      await other.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
       let done = false;
       const run = migrateDb(handle).then(() => {
         done = true;
@@ -65,5 +58,17 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
     } finally {
       await other.end();
     }
+  });
+
+  it('fails with a clear error when the lock is held past the timeout', async () => {
+    const other = await holdMigrationLock(databaseUrl as string);
+    try {
+      await expect(migrateDb(handle, { lockTimeoutMs: 200 })).rejects.toThrow(
+        'another migration has held the migration lock for over 200 ms',
+      );
+    } finally {
+      await other.end();
+    }
+    await migrateDb(handle, { lockTimeoutMs: 200 });
   });
 });

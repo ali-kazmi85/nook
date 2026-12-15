@@ -8,7 +8,13 @@ import { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 import { createDb, type DbHandle } from './client';
 import { appendUpdate, compact, createBoardIfAbsent, loadBoardState } from './repository';
-import { testDatabaseUrl } from './test-database';
+import { migrateDb } from './migrate';
+import {
+  appliedMigrations,
+  journalMigrations,
+  testDatabaseUrl,
+  withFreshDatabase,
+} from './test-database';
 
 const databaseUrl = testDatabaseUrl();
 
@@ -82,5 +88,17 @@ describe.skipIf(!databaseUrl)('Neon serverless driver (via a local WebSocket pro
     Y.applyUpdate(loaded, state.update);
     expect(loaded.getText('scratch').toString()).toBe('héllo ✏️ wörld');
     expect(Y.encodeStateAsUpdate(loaded)).toEqual(Y.encodeStateAsUpdate(doc));
+  });
+
+  it('migrates a fresh database through the Neon migrator, with a concurrent run', async () => {
+    await withFreshDatabase(databaseUrl as string, async (url) => {
+      const fresh = createDb(url, 'neon');
+      try {
+        await Promise.all([migrateDb(fresh), migrateDb(fresh)]);
+      } finally {
+        await fresh.close();
+      }
+      expect(await appliedMigrations(url)).toBe(journalMigrations());
+    });
   });
 });
