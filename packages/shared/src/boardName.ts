@@ -18,8 +18,15 @@ export type ValidateDisplayNameResult =
 const SEPARATOR_RUN = /[^\p{L}\p{M}\p{N}]+/gu;
 /** Combining marks not attached to a letter or number (at the start or after a separator). */
 const ORPHAN_MARKS = /(?<![\p{L}\p{M}\p{N}])\p{M}+/gu;
-/** `İ` lowercases to `i` + U+0307 COMBINING DOT ABOVE; drop the dot so it matches `i`. */
-const DOTTED_I = /i\u0307/g;
+/**
+ * Invisible default-ignorable characters (variation selectors, CGJ, soft hyphen,
+ * zero-width space, bidi controls, …) never change a slug. ZWNJ and ZWJ are
+ * excluded and stay separators until #49 decides them.
+ */
+const DEFAULT_IGNORABLE = /(?![\u200C\u200D])\p{Default_Ignorable_Code_Point}/gu;
+/** An `i` and its marks in NFD, so U+0307 is found even after reordered lower-class marks. */
+const I_WITH_MARKS = /i\p{M}+/gu;
+const DOT_ABOVE = /\u0307/g;
 const EDGE_DASHES = /^-+|-+$/g;
 
 /**
@@ -35,18 +42,33 @@ function codePointLength(value: string): number {
 }
 
 /**
- * Turns a board name into its slug (ADR-006): NFKC, lowercase, trim, fold
- * `i` + U+0307 to `i`, drop orphaned combining marks, collapse every run of
- * non-letters/non-marks/non-numbers to `-`, strip edge dashes.
+ * Lowercased, canonical form of a name: NFKC, lowercase, strip default
+ * ignorables, drop U+0307 on `i` (`İ` lowercases to `i` + U+0307), then NFKC
+ * again so case folding can't leave a non-normalized sequence (`"İ\u0301"` → `í`).
+ */
+function canonicalize(input: string): string {
+  return input
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(DEFAULT_IGNORABLE, '')
+    .normalize('NFD')
+    .replace(I_WITH_MARKS, (run) => run.replace(DOT_ABOVE, ''))
+    .normalize('NFKC')
+    .trim();
+}
+
+/**
+ * Turns a board name into its slug (ADR-006): canonicalize, trim, drop orphaned
+ * combining marks, collapse every run of non-letters/non-marks/non-numbers to
+ * `-`, strip edge dashes. Idempotent on its own output.
  * `"  Design Sync "` → `design-sync`, `"हिन्दी टीम"` → `हिन्दी-टीम`.
  */
 export function normalizeBoardName(input: string): NormalizeBoardNameResult {
-  const trimmed = input.normalize('NFKC').toLowerCase().trim();
+  const trimmed = canonicalize(input);
   if (trimmed.length === 0) return { ok: false, reason: 'empty' };
   if (codePointLength(trimmed) > BOARD_NAME_MAX_LENGTH) return { ok: false, reason: 'too-long' };
 
   const slug = trimmed
-    .replace(DOTTED_I, 'i')
     .replace(ORPHAN_MARKS, '')
     .replace(SEPARATOR_RUN, '-')
     .replace(EDGE_DASHES, '');

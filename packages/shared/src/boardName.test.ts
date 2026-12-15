@@ -6,25 +6,97 @@ import {
   validateDisplayName,
 } from './boardName';
 
+const ARABIC_HARAKAT = 'م\u064Eر\u0652ح\u064Eب\u064Bا';
+
+const BASIC_SLUGS = [
+  ['  Design Sync ', 'design-sync'],
+  ['DESIGN-sync', 'design-sync'],
+  ['design   sync', 'design-sync'],
+  ['Design_Sync!', 'design-sync'],
+  ['--design--sync--', 'design-sync'],
+  ['design\tsync\n', 'design-sync'],
+  ['Q3 / Planning: Roadmap', 'q3-planning-roadmap'],
+  ['Café Ideas', 'café-ideas'],
+  ['Cafe\u0301 Ideas', 'café-ideas'],
+  ['ＲＯＡＤＭＡＰ\u3000２０２６', 'roadmap-2026'],
+  ['sprint １２', 'sprint-12'],
+  ['Ｄｅｓｉｇｎ\u3000Ｓｙｎｃ', 'design-sync'],
+  ['東京 チーム', '東京-チーム'],
+  ['Straße Plan', 'straße-plan'],
+  ['42', '42'],
+  ['a', 'a'],
+] as const;
+
+const ATTACHED_MARK_SLUGS = [
+  ['हिन्दी', 'हिन्दी'],
+  ['हिन्दी टीम', 'हिन्दी-टीम'],
+  ['ह न द', 'ह-न-द'],
+  ['ทีมออกแบบ', 'ทีมออกแบบ'],
+  ['ทีม ออกแบบ', 'ทีม-ออกแบบ'],
+  [ARABIC_HARAKAT, ARABIC_HARAKAT],
+  [`${ARABIC_HARAKAT} 2026`, `${ARABIC_HARAKAT}-2026`],
+  ['a\u0301\u0323b', 'ạ\u0301b'],
+] as const;
+
+const DOTTED_I_SLUGS = [
+  ['İstanbul', 'istanbul'],
+  ['İSTANBUL', 'istanbul'],
+  ['i\u0307stanbul', 'istanbul'],
+  ['istanbul', 'istanbul'],
+  ['Ị\u0307', 'ị'],
+  ['I\u0323\u0307', 'ị'],
+] as const;
+
+/** Case folding can produce sequences that only compose after a second NFKC. */
+const RENORMALIZED_SLUGS = [
+  ['İ\u0301', 'í'],
+  ['İ\u0308', 'ï'],
+  ['İ\u0303', 'ĩ'],
+  ['Ά\u0345', 'ᾴ'],
+] as const;
+
+const ORPHAN_MARK_SLUGS = [
+  ['\u0301abc', 'abc'],
+  ['a \u0301b', 'a-b'],
+  ['a-\u0301', 'a'],
+  ['a!\u0308\u0301!b', 'a-b'],
+  ['a🖌\uFE0Fb', 'a-b'],
+] as const;
+
+const DEFAULT_IGNORABLE_SLUGS = [
+  ['design\uFE0Fsync', 'designsync'],
+  ['abc\uFE0F', 'abc'],
+  ['abc\u{E0100}', 'abc'],
+  ['a\u180Bb', 'ab'],
+  ['a\u034Fb', 'ab'],
+  ['a\u034F\u0301', 'á'],
+  ['soft\u00ADhyphen', 'softhyphen'],
+  ['design\u200Bsync', 'designsync'],
+  ['\u202Eevil\u202C', 'evil'],
+  ['\uFEFFboard', 'board'],
+  ['1\uFE0F\u20E3', '1\u20E3'],
+  ['a\u200Cb', 'a-b'],
+  ['a\u200Db', 'a-b'],
+] as const;
+
+const REJECTED = [
+  ['', 'empty'],
+  ['   ', 'empty'],
+  ['\t\n ', 'empty'],
+  ['\u3000\u3000', 'empty'],
+  ['\u200B\uFE0F', 'empty'],
+  ['!!!', 'no-letters-or-numbers'],
+  ['- _ / . ?', 'no-letters-or-numbers'],
+  ['🎨🖌\uFE0F', 'no-letters-or-numbers'],
+  ['\u0301\u0301', 'no-letters-or-numbers'],
+  ['- \u0301 \u0308 -', 'no-letters-or-numbers'],
+  ['\u0E35\u0E48', 'no-letters-or-numbers'],
+  ['a'.repeat(BOARD_NAME_MAX_LENGTH + 1), 'too-long'],
+  [`x${' '.repeat(BOARD_NAME_MAX_LENGTH)}y`, 'too-long'],
+] as const;
+
 describe('normalizeBoardName', () => {
-  it.each([
-    ['  Design Sync ', 'design-sync'],
-    ['DESIGN-sync', 'design-sync'],
-    ['design   sync', 'design-sync'],
-    ['Design_Sync!', 'design-sync'],
-    ['--design--sync--', 'design-sync'],
-    ['design\tsync\n', 'design-sync'],
-    ['Q3 / Planning: Roadmap', 'q3-planning-roadmap'],
-    ['Café Ideas', 'café-ideas'],
-    ['Cafe\u0301 Ideas', 'café-ideas'],
-    ['ＲＯＡＤＭＡＰ\u3000２０２６', 'roadmap-2026'],
-    ['sprint １２', 'sprint-12'],
-    ['Ｄｅｓｉｇｎ\u3000Ｓｙｎｃ', 'design-sync'],
-    ['東京 チーム', '東京-チーム'],
-    ['Straße Plan', 'straße-plan'],
-    ['42', '42'],
-    ['a', 'a'],
-  ])('%j → %j', (input, slug) => {
+  it.each(BASIC_SLUGS)('%j → %j', (input, slug) => {
     expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
   });
 
@@ -39,87 +111,8 @@ describe('normalizeBoardName', () => {
     expect(new Set(slugs.map((r) => (r.ok ? r.slug : r.reason)))).toEqual(new Set(['design-sync']));
   });
 
-  it('is idempotent on its own output', () => {
-    for (const name of ['  Design Sync ', 'Café Ideas', 'ＲＯＡＤＭＡＰ\u3000２０２６']) {
-      const first = normalizeBoardName(name);
-      expect(first.ok).toBe(true);
-      if (first.ok) expect(normalizeBoardName(first.slug)).toEqual(first);
-    }
-  });
-
-  it.each([
-    ['', 'empty'],
-    ['   ', 'empty'],
-    ['\t\n ', 'empty'],
-    ['\u3000\u3000', 'empty'],
-    ['!!!', 'no-letters-or-numbers'],
-    ['- _ / . ?', 'no-letters-or-numbers'],
-    ['🎨🖌\uFE0F', 'no-letters-or-numbers'],
-    ['a'.repeat(BOARD_NAME_MAX_LENGTH + 1), 'too-long'],
-    [`x${' '.repeat(BOARD_NAME_MAX_LENGTH)}y`, 'too-long'],
-  ])('rejects %j as %s', (input, reason) => {
+  it.each(REJECTED)('rejects %j as %s', (input, reason) => {
     expect(normalizeBoardName(input)).toEqual({ ok: false, reason });
-  });
-
-  describe('combining marks (#37)', () => {
-    const ARABIC_HARAKAT = 'م\u064Eر\u0652ح\u064Eب\u064Bا';
-
-    it.each([
-      ['हिन्दी', 'हिन्दी'],
-      ['हिन्दी टीम', 'हिन्दी-टीम'],
-      ['ทีมออกแบบ', 'ทีมออกแบบ'],
-      ['ทีม ออกแบบ', 'ทีม-ออกแบบ'],
-      [ARABIC_HARAKAT, ARABIC_HARAKAT],
-      [`${ARABIC_HARAKAT} 2026`, `${ARABIC_HARAKAT}-2026`],
-      ['a\u0301\u0323b', 'ạ\u0301b'],
-    ])('keeps marks attached to letters: %j → %j', (input, slug) => {
-      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
-    });
-
-    it('no longer collides "हिन्दी" with "ह न द"', () => {
-      expect(normalizeBoardName('ह न द')).toEqual({ ok: true, slug: 'ह-न-द' });
-      expect(normalizeBoardName('हिन्दी')).not.toEqual(normalizeBoardName('ह न द'));
-    });
-
-    it.each([
-      ['İstanbul', 'istanbul'],
-      ['İSTANBUL', 'istanbul'],
-      ['i\u0307stanbul', 'istanbul'],
-      ['istanbul', 'istanbul'],
-    ])('folds the dotted capital I to plain i: %j → %j', (input, slug) => {
-      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
-    });
-
-    it.each([
-      ['\u0301abc', 'abc'],
-      ['a \u0301b', 'a-b'],
-      ['a-\u0301', 'a'],
-      ['a!\u0308\u0301!b', 'a-b'],
-      ['a🖌\uFE0Fb', 'a-b'],
-    ])('drops marks not attached to a letter or number: %j → %j', (input, slug) => {
-      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
-    });
-
-    it.each([['\u0301\u0301'], ['- \u0301 \u0308 -'], ['\u0E35\u0E48']])(
-      'rejects %j as having no letters or numbers',
-      (input) => {
-        expect(normalizeBoardName(input)).toEqual({ ok: false, reason: 'no-letters-or-numbers' });
-      },
-    );
-
-    it('is idempotent on its own output', () => {
-      for (const name of ['हिन्दी टीम', 'ทีม ออกแบบ', ARABIC_HARAKAT, 'İstanbul', 'a \u0301b']) {
-        const first = normalizeBoardName(name);
-        expect(first.ok).toBe(true);
-        if (first.ok) expect(normalizeBoardName(first.slug)).toEqual(first);
-      }
-    });
-
-    it('counts combining marks toward the 60-code-point limit', () => {
-      const name = 'हि'.repeat(BOARD_NAME_MAX_LENGTH / 2);
-      expect(normalizeBoardName(name)).toEqual({ ok: true, slug: name });
-      expect(normalizeBoardName(`${name}\u093F`)).toEqual({ ok: false, reason: 'too-long' });
-    });
   });
 
   it('accepts exactly 60 characters, ignoring surrounding whitespace', () => {
@@ -130,6 +123,53 @@ describe('normalizeBoardName', () => {
   it('counts astral characters once toward the limit', () => {
     const name = '𠀀'.repeat(BOARD_NAME_MAX_LENGTH);
     expect(normalizeBoardName(name)).toEqual({ ok: true, slug: name });
+  });
+
+  describe('combining marks (#37)', () => {
+    it.each(ATTACHED_MARK_SLUGS)('keeps marks attached to letters: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it('no longer collides "हिन्दी" with "ह न द"', () => {
+      expect(normalizeBoardName('हिन्दी')).not.toEqual(normalizeBoardName('ह न द'));
+    });
+
+    it.each(DOTTED_I_SLUGS)('drops the dot above on i: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it.each(RENORMALIZED_SLUGS)('renormalizes after case folding: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it.each(ORPHAN_MARK_SLUGS)('drops marks not attached to a letter: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it.each(DEFAULT_IGNORABLE_SLUGS)('strips invisible characters: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it('counts combining marks toward the 60-code-point limit', () => {
+      const name = 'हि'.repeat(BOARD_NAME_MAX_LENGTH / 2);
+      expect(normalizeBoardName(name)).toEqual({ ok: true, slug: name });
+      expect(normalizeBoardName(`${name}ि`)).toEqual({ ok: false, reason: 'too-long' });
+    });
+  });
+
+  it.each(
+    [
+      ...BASIC_SLUGS,
+      ...ATTACHED_MARK_SLUGS,
+      ...DOTTED_I_SLUGS,
+      ...RENORMALIZED_SLUGS,
+      ...ORPHAN_MARK_SLUGS,
+      ...DEFAULT_IGNORABLE_SLUGS,
+      ...REJECTED,
+    ].map(([input]) => input),
+  )('is idempotent on its own output: %j', (input) => {
+    const first = normalizeBoardName(input);
+    if (first.ok) expect(normalizeBoardName(first.slug)).toEqual(first);
   });
 });
 
