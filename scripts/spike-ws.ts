@@ -1,6 +1,9 @@
 // T04 spike: load-test the WebSocket gateway on a deployment.
 //
-//   pnpm spike:ws <base-url> [--clients 20] [--messages 20] [--interval 100] [--rotate]
+//   pnpm spike:ws <base-url> [--clients 20] [--messages 20] [--interval 100] [--runs 1]
+//                [--rotate [--rotate-probe 10000] [--rotate-timeout 420000]]
+//
+// `--runs 0 --rotate` skips the fan-out runs. `--rotate-probe 0` holds the socket idle.
 //
 // Protected Vercel previews: export VERCEL_AUTOMATION_BYPASS_SECRET and the
 // script sends it as `x-vercel-protection-bypass` on every upgrade.
@@ -18,7 +21,8 @@ const { values, positionals } = parseArgs({
     settle: { type: 'string', default: '3000' },
     runs: { type: 'string', default: '1' },
     rotate: { type: 'boolean', default: false },
-    'rotate-timeout': { type: 'string', default: '330000' },
+    'rotate-timeout': { type: 'string', default: '420000' },
+    'rotate-probe': { type: 'string', default: '10000' },
   },
 });
 
@@ -44,8 +48,12 @@ for (let run = 1; run <= Number(values.runs); run += 1) {
 }
 
 if (values.rotate) {
-  console.error('Holding a socket open until the server rotates it (up to ~5 min)...');
-  const result = await runRotate({ ...target, timeoutMs: Number(values['rotate-timeout']) });
+  console.error('Holding a socket open until the server rotates it (up to ~7 min)...');
+  const result = await runRotate({
+    ...target,
+    timeoutMs: Number(values['rotate-timeout']),
+    probeEveryMs: Number(values['rotate-probe']),
+  });
   console.log(JSON.stringify({ event: 'rotate', ...result }));
 }
 

@@ -50,21 +50,29 @@ describe('spike runners against a local gateway', () => {
 
   it('observes the 4000 rotate close and a working reconnect', async () => {
     const result = await runRotate({
-      baseUrl: await baseUrl({ rotateAfterMs: 100 }),
+      baseUrl: await baseUrl({ rotateAfterMs: 200 }),
       timeoutMs: 2_000,
+      probeEveryMs: 20,
     });
 
     expect(result.closeCode).toBe(4000);
     expect(result.closeReason).toBe('rotate');
-    expect(result.connectedMs).toBeGreaterThanOrEqual(90);
+    expect(result.connectedMs).toBeGreaterThanOrEqual(180);
+    expect(result.hold.probesSent).toBeGreaterThan(0);
+    expect(result.hold.probesDelivered).toBeGreaterThan(0);
+    expect(result.hold.lastDeliveredMs).not.toBeNull();
+    expect(result.hold.pongs).toBeGreaterThan(0);
+    expect(result.hold.watcherCloseCode).toBe(4000);
     expect(result.reconnectMs).not.toBeNull();
     expect(result.deliveredAfterReconnect).toBe(true);
   });
 
   it('reports a timeout when the server never closes', async () => {
-    const result = await runRotate({ baseUrl: await baseUrl(), timeoutMs: 50 });
+    const result = await runRotate({ baseUrl: await baseUrl(), timeoutMs: 50, probeEveryMs: 0 });
 
     expect(result.closeCode).toBeNull();
+    expect(result.connectedMs).toBeNull();
+    expect(result.hold.probesSent).toBe(0);
     expect(result.deliveredAfterReconnect).toBe(false);
   });
 });
