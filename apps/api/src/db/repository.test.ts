@@ -1,0 +1,254 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import pg from 'pg';
+import * as Y from 'yjs';
+import {
+  createObject,
+  deleteObjects,
+  getObjectsSorted,
+  META_KEY,
+  updateObject,
+} from '@nook/shared';
+import { createDb, type DbHandle } from './client';
+import {
+  appendUpdate,
+  compact,
+  createBoardIfAbsent,
+  getBoardBySlug,
+  loadBoardState,
+} from './repository';
+import { boardSnapshots, boardUpdates, boards } from './schema';
+import { testDatabaseUrl } from './test-database';
+
+const databaseUrl = testDatabaseUrl();
+
+/** Records every update a doc emits, the way the gateway receives them. */
+function recordingDoc() {
+  const doc = new Y.Doc();
+  const updates: Uint8Array[] = [];
+  doc.on('update', (u: Uint8Array) => updates.push(u));
+  return { doc, updates };
+}
+
+/** Makes a few edits through the shared doc helpers and returns the surviving object ids. */
+function editBoard(doc: Y.Doc): string[] {
+  const ids = Array.from({ length: 5 }, (_, i) =>
+    createObject(doc, {
+      type: 'sticky',
+      x: i * 10,
+      y: 0,
+      w: 200,
+      h: 200,
+      rotation: 0,
+      text: `note ${i}`,
+      color: 'butter',
+      fontSize: 16,
+    }),
+  );
+  updateObject(doc, ids[1] as string, { x: 999 });
+  deleteObjects(doc, [ids[3] as string]);
+  doc.getMap(META_KEY).set('title', 'Design Sync');
+  return ids.filter((_, i) => i !== 3);
+}
+
+/** Board content as plain values (shared types must be read through the getters). */
+function contentOf(doc: Y.Doc) {
+  return {
+    objects: getObjectsSorted(doc),
+    meta: doc.getMap(META_KEY).toJSON(),
+    scratch: doc.getText('scratch').toString(),
+  };
+}
+
+function docFrom(update: Uint8Array): Y.Doc {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, update);
+  return doc;
+}
+
+/**
+ * Resolves once some session is waiting for a lock on board_updates. Polls from its own
+ * autocommit connection: inside a transaction, Postgres would keep returning the
+ * statistics snapshot from the first poll.
+ */
+async function waitForLockWaiter(): Promise<void> {
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+  try {
+    for (let i = 0; i < 500; i++) {
+      const { rows } = await observer.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_locks l
+         JOIN pg_stat_activity a ON a.pid = l.pid
+         WHERE NOT l.granted
+           AND l.relation = 'board_updates'::regclass
+           AND a.datname = current_database()`,
+      );
+      if ((rows[0]?.n ?? 0) > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('loader never blocked on board_updates');
+  } finally {
+    await observer.end();
+  }
+}
+
+const uniqueSlug = (prefix: string) => `${prefix}-${randomUUID()}`;
+
+describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
+  let handle: DbHandle;
+
+  beforeAll(() => {
+    handle = createDb(databaseUrl as string);
+  });
+
+  afterAll(async () => {
+    await handle.close();
+  });
+
+  it('getBoardBySlug returns undefined for an unknown slug', async () => {
+    expect(await getBoardBySlug(handle.db, uniqueSlug('missing'))).toBeUndefined();
+  });
+
+  it('createBoardIfAbsent is idempotent under 20 concurrent calls', async () => {
+    const slug = uniqueSlug('race');
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => createBoardIfAbsent(handle.db, slug, `Race ${i}`)),
+    );
+
+    const rows = await handle.db.select().from(boards).where(eq(boards.slug, slug));
+    expect(rows).toHaveLength(1);
+    expect(results.filter((r) => r.created)).toHaveLength(1);
+    expect(new Set(results.map((r) => r.board.id))).toEqual(new Set([rows[0]?.id]));
+
+    const winner = results.find((r) => r.created)?.board.displayName;
+    expect(results.every((r) => r.board.displayName === winner)).toBe(true);
+    expect((await getBoardBySlug(handle.db, slug))?.id).toBe(rows[0]?.id);
+  });
+
+  it('append + load round-trips a Yjs doc', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('roundtrip'), 'Roundtrip');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+
+    const seqs: number[] = [];
+    for (const u of updates) seqs.push(await appendUpdate(handle.db, board.id, u, 'client-a'));
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.seq).toBe(seqs.at(-1));
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
+    expect((await getBoardBySlug(handle.db, board.slug))?.lastSeq).toBe(seqs.at(-1));
+  });
+
+  it('loads an empty doc for a board with no updates', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('empty'), 'Empty');
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.seq).toBe(0);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(new Y.Doc()));
+  });
+
+  it('compaction yields an identical doc state and removes the compacted rows', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('compact'), 'Compact');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+    const before = await loadBoardState(handle.db, board.id);
+
+    expect(await compact(handle.db, board.id)).toBe(updates.length);
+
+    const after = await loadBoardState(handle.db, board.id);
+    expect(after.seq).toBe(before.seq);
+    expect(contentOf(docFrom(after.update))).toEqual(contentOf(doc));
+    expect(Y.encodeStateVector(docFrom(after.update))).toEqual(Y.encodeStateVector(doc));
+
+    const remaining = await handle.db
+      .select()
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, board.id));
+    expect(remaining).toHaveLength(0);
+    const [snapshot] = await handle.db
+      .select()
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, board.id));
+    expect(snapshot?.uptoSeq).toBe(before.seq);
+
+    expect(await compact(handle.db, board.id)).toBe(0);
+  });
+
+  it('keeps updates appended after a compaction and folds them into the next one', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('tail'), 'Tail');
+    const { doc, updates } = recordingDoc();
+    const [firstId] = editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+    await compact(handle.db, board.id);
+
+    const later = updates.length;
+    doc.getMap(META_KEY).set('title', 'Renamed');
+    updateObject(doc, firstId as string, { color: 'sage' });
+    for (const u of updates.slice(later)) await appendUpdate(handle.db, board.id, u);
+
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+    expect(await compact(handle.db, board.id)).toBe(2);
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+  });
+
+  it('loses no update when appends race with compaction', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('concurrent'), 'Busy');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const text = doc.getText('scratch');
+    for (let i = 0; i < 30; i++) text.insert(text.length, String(i % 10));
+
+    await Promise.all([
+      ...updates.map((u) => appendUpdate(handle.db, board.id, u)),
+      compact(handle.db, board.id),
+      compact(handle.db, board.id),
+    ]);
+    await compact(handle.db, board.id);
+
+    const loaded = docFrom((await loadBoardState(handle.db, board.id)).update);
+    expect(contentOf(loaded)).toEqual(contentOf(doc));
+    expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(doc));
+  });
+
+  it('loads complete state when a compaction commits between its reads', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('load-race'), 'Load race');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const half = Math.floor(updates.length / 2);
+    for (const u of updates.slice(0, half)) await appendUpdate(handle.db, board.id, u);
+    await compact(handle.db, board.id);
+    for (const u of updates.slice(half)) await appendUpdate(handle.db, board.id, u);
+
+    // A second connection holds board_updates locked, so the loader reads the old
+    // snapshot and then blocks on the tail; meanwhile that connection compacts and commits.
+    const compactor = new pg.Client({ connectionString: databaseUrl });
+    await compactor.connect();
+    try {
+      await compactor.query('BEGIN');
+      await compactor.query('LOCK TABLE board_updates IN ACCESS EXCLUSIVE MODE');
+      const loading = loadBoardState(handle.db, board.id);
+      await waitForLockWaiter();
+      await compactor.query(
+        `UPDATE board_snapshots SET state = $2, upto_seq = (SELECT last_seq FROM boards WHERE id = $1)
+         WHERE board_id = $1`,
+        [board.id, Buffer.from(Y.encodeStateAsUpdate(doc))],
+      );
+      await compactor.query('DELETE FROM board_updates WHERE board_id = $1', [board.id]);
+      await compactor.query('COMMIT');
+
+      expect(contentOf(docFrom((await loading).update))).toEqual(contentOf(doc));
+    } finally {
+      await compactor.end();
+    }
+  });
+
+  it('appendUpdate rejects an unknown board', async () => {
+    await expect(appendUpdate(handle.db, randomUUID(), new Uint8Array([0, 0]))).rejects.toThrow();
+  });
+});
