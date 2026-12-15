@@ -15,8 +15,8 @@ A socket left **idle** is never rotated. Instead it goes silently dead: the clie
 | Piece | Where |
 |---|---|
 | Bus interface, in-process bus, Redis bus (`ioredis`, one publisher and one subscriber connection per instance, one SUBSCRIBE per room per instance) | `apps/api/src/sync/bus.ts` |
-| Relay gateway at `/api/sync/:room`: relays to local peers directly and to other instances through the bus, skips its own echo by instance id, rotates connections with `close(4000, 'rotate')` at 280 s, 1 MB frame limit (ADR-007), `x-nook-instance` response header for measurement, JSON logs (`ws_connect`, `ws_disconnect` with code) | `apps/api/src/sync/gateway.ts` |
-| Vercel function: exports a Node `http.Server` that Vercel forwards the upgrade to. Emitted as `functions/api/sync.func` with `maxDuration: 300`, routed before the REST catch-all | `apps/api/src/vercel-sync.ts`, `scripts/vercel-output.mjs` |
+| Relay gateway at `/api/sync/:room`: relays to local peers directly and to other instances through the bus, skips its own echo by instance id, rotates connections with `close(4000, 'rotate')` at 280 s, 1 MB frame limit (ADR-007), rooms must already be normalized board slugs (`normalizeBoardName`), receivers with more than 4 MB unsent are closed with 1013, `x-nook-instance` response header for measurement, JSON logs (`ws_connect`, `ws_disconnect` with code) | `apps/api/src/sync/gateway.ts` |
+| Vercel function: exports a Node `http.Server` that Vercel forwards the upgrade to. Emitted as `functions/api/sync.func` with `maxDuration: 300`, routed before the REST catch-all. **Preview and local builds only.** Production builds (`VERCEL_ENV=production`) leave it out until #19 adds rate limits, because an open relay would let anyone burn the shared Upstash quota | `apps/api/src/vercel-sync.ts`, `scripts/vercel-output.mjs`, `scripts/vercel-output-plan.mjs` |
 | Local dev: same gateway attached to the Hono dev server. The Vite dev/preview proxy already forwards `ws` | `apps/api/src/server.ts` |
 | Load and rotate harness | `apps/api/src/spike/*`, `scripts/spike-ws.ts` (`pnpm spike:ws`) |
 
@@ -71,7 +71,7 @@ Rotation and liveness (`--runs 0 --rotate`, one held socket plus a watcher socke
 | Idle, rerun with a 420 s timeout | no close event within 420 s | Same: no 4000, and no close at Vercel's 300 s limit either. |
 | Idle for 330 s, then probe | client `readyState` still `OPEN` | The probe never reached the watcher, and the ping got no pong within 15 s. **The connection was dead without the client knowing.** |
 
-The first preview run's `closeCode: null` was not a harness crash. The socket opened and was held idle, and the server never closed it in a way the client could see. The most likely cause: with no traffic, the Fluid instance isn't running the gateway's timers, so the 280 s rotate never fires. When the platform then reclaims the function at its duration limit, nothing propagates a close to the client. The probed run shows timers and rotation work normally while the connection carries traffic.
+The first preview run's `closeCode: null` was not a harness crash. The socket opened and was held idle, and the server never closed it in a way the client could see. The most likely cause: with no traffic, the Fluid instance isn't running the gateway's timers, so the 280 s rotate never fires. When the platform then reclaims the function at its duration limit, nothing propagates a close to the client. The probed run shows timers and rotation work normally while the connection carries traffic. **This root cause is a hypothesis.** Vercel runtime logs for the idle socket (whether `ws_disconnect` was ever logged, and when) could confirm it. The run doesn't show it.
 
 The harness now records this timeline (probes, pongs, watcher close). It also waits for the watcher's own close before terminating it. Before, a 1006 from the harness's own `terminate()` was being reported as the watcher's close code.
 
@@ -101,6 +101,8 @@ Mitigations, in order of payoff:
 1. **Skip Redis when a board has only one instance.** Each instance announces itself on the board channel when it joins, and publishes only while at least one other instance has announced. Cost: about 40 lines and a heartbeat (one PUBLISH every ~30 s per instance per board). The preview spread even a single room over 2–3 instances, so expect this to help small boards rather than remove Redis traffic altogether.
 2. Coalesce awareness at 10 Hz per board per instance (already planned in ADR-003), batching all local cursor changes into one PUBLISH.
 3. Publish awareness only when it changes. Idle cursors send nothing. The client already throttles.
+
+**A second quota risk is unmeasured: Vercel Fluid usage.** Long-lived sockets keep instances alive. Provisioned memory (GB-hours) is billed for as long as any socket is open on an instance, and heartbeats add active CPU. The Hobby limits for both weren't measured. Check the Vercel usage dashboard after a multi-hour session before relying on this at scale.
 
 Mitigation 1 is an engineering change inside the gateway. It needs no product decision. Choosing pay-as-you-go instead (a billing/account action) would be a human decision.
 
