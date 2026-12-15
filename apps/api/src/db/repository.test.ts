@@ -2,6 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import * as Y from 'yjs';
+import {
+  createObject,
+  deleteObjects,
+  getObjectsSorted,
+  META_KEY,
+  updateObject,
+} from '@nook/shared';
 import { createDb, type DbHandle } from './client';
 import {
   appendUpdate,
@@ -22,29 +29,32 @@ function recordingDoc() {
   return { doc, updates };
 }
 
-function editBoard(doc: Y.Doc) {
-  const objects = doc.getMap<Y.Map<unknown>>('objects');
-  for (let i = 0; i < 5; i++) {
-    doc.transact(() => {
-      const note = new Y.Map<unknown>();
-      note.set('type', 'sticky');
-      note.set('x', i * 10);
-      const text = new Y.Text();
-      text.insert(0, `note ${i}`);
-      note.set('text', text);
-      objects.set(`obj-${i}`, note);
-    });
-  }
-  doc.transact(() => objects.get('obj-1')?.set('x', 999));
-  doc.transact(() => objects.delete('obj-3'));
-  doc.getMap('meta').set('title', 'Design Sync');
+/** Makes a few edits through the shared doc helpers and returns the surviving object ids. */
+function editBoard(doc: Y.Doc): string[] {
+  const ids = Array.from({ length: 5 }, (_, i) =>
+    createObject(doc, {
+      type: 'sticky',
+      x: i * 10,
+      y: 0,
+      w: 200,
+      h: 200,
+      rotation: 0,
+      text: `note ${i}`,
+      color: 'butter',
+      fontSize: 16,
+    }),
+  );
+  updateObject(doc, ids[1] as string, { x: 999 });
+  deleteObjects(doc, [ids[3] as string]);
+  doc.getMap(META_KEY).set('title', 'Design Sync');
+  return ids.filter((_, i) => i !== 3);
 }
 
-/** Board content as plain JSON (shared types must be read through the getters). */
+/** Board content as plain values (shared types must be read through the getters). */
 function contentOf(doc: Y.Doc) {
   return {
-    objects: doc.getMap('objects').toJSON(),
-    meta: doc.getMap('meta').toJSON(),
+    objects: getObjectsSorted(doc),
+    meta: doc.getMap(META_KEY).toJSON(),
     scratch: doc.getText('scratch').toString(),
   };
 }
@@ -141,13 +151,13 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
   it('keeps updates appended after a compaction and folds them into the next one', async () => {
     const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('tail'), 'Tail');
     const { doc, updates } = recordingDoc();
-    editBoard(doc);
+    const [firstId] = editBoard(doc);
     for (const u of updates) await appendUpdate(handle.db, board.id, u);
     await compact(handle.db, board.id);
 
     const later = updates.length;
-    doc.getMap('meta').set('title', 'Renamed');
-    doc.getMap<Y.Map<unknown>>('objects').get('obj-0')?.set('color', 'mint');
+    doc.getMap(META_KEY).set('title', 'Renamed');
+    updateObject(doc, firstId as string, { color: 'sage' });
     for (const u of updates.slice(later)) await appendUpdate(handle.db, board.id, u);
 
     expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
