@@ -1,0 +1,52 @@
+import { describe, expect, it } from 'vitest';
+import { rateLimitMessage, validateJoinForm } from './validation';
+
+describe('validateJoinForm', () => {
+  it('accepts a valid form and returns the slug and cleaned name', () => {
+    expect(validateJoinForm('  Design Sync ', ' Ali ')).toEqual({
+      ok: true,
+      boardName: '  Design Sync ',
+      slug: 'design-sync',
+      displayName: 'Ali',
+    });
+  });
+
+  it('reports both fields when both are empty', () => {
+    expect(validateJoinForm('   ', '')).toEqual({
+      ok: false,
+      errors: {
+        boardName: 'Enter a board name.',
+        displayName: 'Enter your name so others know who you are.',
+      },
+    });
+  });
+
+  it('rejects board names without letters or numbers', () => {
+    expect(validateJoinForm('!!!', 'Ali')).toEqual({
+      ok: false,
+      errors: { boardName: 'Board names need at least one letter or number.' },
+    });
+  });
+
+  it('rejects names over the length limits', () => {
+    expect(validateJoinForm('a'.repeat(61), 'b'.repeat(33))).toEqual({
+      ok: false,
+      errors: {
+        boardName: 'Board names can be up to 60 characters.',
+        displayName: 'Names can be up to 32 characters.',
+      },
+    });
+  });
+});
+
+describe('rateLimitMessage', () => {
+  it.each([
+    [null, 'Too many new boards right now. Try again in a minute.'],
+    [1, 'Too many new boards right now. Try again in 1 second.'],
+    [30, 'Too many new boards right now. Try again in 30 seconds.'],
+    [60, 'Too many new boards right now. Try again in 1 minute.'],
+    [61, 'Too many new boards right now. Try again in 2 minutes.'],
+  ])('retry after %s', (seconds, message) => {
+    expect(rateLimitMessage(seconds)).toBe(message);
+  });
+});

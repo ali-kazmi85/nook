@@ -1,0 +1,86 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveBoard } from './boards';
+
+function stubFetch(impl: () => Promise<Response>) {
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(impl);
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+const errorBody = (code: string, message: string) => ({ error: { code, message } });
+
+describe('resolveBoard', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('posts the raw name and returns the board', async () => {
+    const board = { slug: 'design-sync', displayName: 'Design sync', created: true };
+    const fetchMock = stubFetch(async () => Response.json(board, { status: 201 }));
+
+    await expect(resolveBoard('Design sync')).resolves.toEqual({ ok: true, board });
+    expect(fetchMock).toHaveBeenCalledWith('/api/boards', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Design sync' }),
+    });
+  });
+
+  it('returns the server message for an invalid name', async () => {
+    stubFetch(async () =>
+      Response.json(errorBody('invalid_board_name', 'Use a letter or number.'), { status: 400 }),
+    );
+
+    await expect(resolveBoard('!!!')).resolves.toEqual({
+      ok: false,
+      kind: 'invalid-name',
+      message: 'Use a letter or number.',
+    });
+  });
+
+  it('reports rate limiting with the Retry-After seconds', async () => {
+    stubFetch(
+      async () =>
+        new Response(JSON.stringify(errorBody('rate_limited', 'Slow down')), {
+          status: 429,
+          headers: { 'Retry-After': '60' },
+        }),
+    );
+
+    await expect(resolveBoard('a')).resolves.toEqual({
+      ok: false,
+      kind: 'rate-limited',
+      retryAfterSeconds: 60,
+    });
+  });
+
+  it('reports rate limiting without a usable Retry-After', async () => {
+    stubFetch(async () => new Response('', { status: 429, headers: { 'Retry-After': 'soon' } }));
+
+    await expect(resolveBoard('a')).resolves.toEqual({
+      ok: false,
+      kind: 'rate-limited',
+      retryAfterSeconds: null,
+    });
+  });
+
+  it.each([
+    ['a 503', async () => Response.json(errorBody('unavailable', 'Down'), { status: 503 })],
+    ['a 500', async () => new Response('oops', { status: 500 })],
+    ['a 400 without the error shape', async () => new Response('bad', { status: 400 })],
+    ['a malformed success body', async () => Response.json({ slug: '' })],
+    ['a network failure', async () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('reports %s as unavailable', async (_label, impl) => {
+    stubFetch(impl);
+
+    await expect(resolveBoard('a')).resolves.toEqual({ ok: false, kind: 'unavailable' });
+  });
+
+  it('rethrows when aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    stubFetch(async () => Promise.reject(new DOMException('Aborted', 'AbortError')));
+
+    await expect(resolveBoard('a', controller.signal)).rejects.toThrow('Aborted');
+  });
+});
