@@ -25,7 +25,7 @@ const ORPHAN_MARKS = /(?<![\p{L}\p{M}\p{N}])\p{M}+/gu;
 /**
  * Invisible default-ignorable characters (variation selectors, CGJ, soft hyphen,
  * zero-width space, bidi controls, …) never change a slug. ZWNJ and ZWJ are
- * excluded and stay separators until #49 decides them.
+ * excluded and stay separators until #48 decides them.
  */
 const DEFAULT_IGNORABLE = /(?![\u200C\u200D])\p{Default_Ignorable_Code_Point}/gu;
 /** An `i` and its marks in NFD, so U+0307 is found even after reordered lower-class marks. */
