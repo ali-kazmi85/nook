@@ -75,8 +75,23 @@ const DEFAULT_IGNORABLE_SLUGS = [
   ['\u202Eevil\u202C', 'evil'],
   ['\uFEFFboard', 'board'],
   ['1\uFE0F\u20E3', '1\u20E3'],
-  ['a\u200Cb', 'a-b'],
-  ['a\u200Db', 'a-b'],
+] as const;
+
+/** ZWNJ and ZWJ are stripped like other default ignorables (#48). */
+const JOINER_SLUGS = [
+  ['a\u200Cb', 'ab'],
+  ['a\u200Db', 'ab'],
+  ['\u200Cabc\u200D', 'abc'],
+  ['می\u200Cخواهم', 'میخواهم'],
+  ['می\u200Cخواهم برم', 'میخواهم-برم'],
+  ['کتاب\u200Cها', 'کتابها'],
+  ['क्\u200Dष', 'क्ष'],
+  ['क्\u200Cष', 'क्ष'],
+  ['র\u200D্যাব', 'র্যাব'],
+  ['ന്\u200D', 'ന്'],
+  ['a \u200C\u0301b', 'a-b'],
+  ['👩\u200D💻 team', 'team'],
+  ['a👩\u200D💻b', 'a-b'],
 ] as const;
 
 const REJECTED = [
@@ -85,9 +100,12 @@ const REJECTED = [
   ['\t\n ', 'empty'],
   ['\u3000\u3000', 'empty'],
   ['\u200B\uFE0F', 'empty'],
+  ['\u200C\u200D', 'empty'],
   ['!!!', 'no-letters-or-numbers'],
   ['- _ / . ?', 'no-letters-or-numbers'],
   ['🎨🖌\uFE0F', 'no-letters-or-numbers'],
+  ['👩\u200D💻', 'no-letters-or-numbers'],
+  ['\u200D\u0301', 'no-letters-or-numbers'],
   ['\u0301\u0301', 'no-letters-or-numbers'],
   ['- \u0301 \u0308 -', 'no-letters-or-numbers'],
   ['\u0E35\u0E48', 'no-letters-or-numbers'],
@@ -150,6 +168,15 @@ describe('normalizeBoardName', () => {
       expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
     });
 
+    it.each(JOINER_SLUGS)('strips ZWNJ and ZWJ (#48): %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it('puts names that differ only by a joiner on the same board (#48)', () => {
+      expect(normalizeBoardName('می\u200Cخواهم')).toEqual(normalizeBoardName('میخواهم'));
+      expect(normalizeBoardName('क्\u200Dष')).toEqual(normalizeBoardName('क्\u200Cष'));
+    });
+
     it('counts combining marks toward the 60-code-point limit', () => {
       const name = 'हि'.repeat(BOARD_NAME_MAX_LENGTH / 2);
       expect(normalizeBoardName(name)).toEqual({ ok: true, slug: name });
@@ -165,6 +192,7 @@ describe('normalizeBoardName', () => {
       ...RENORMALIZED_SLUGS,
       ...ORPHAN_MARK_SLUGS,
       ...DEFAULT_IGNORABLE_SLUGS,
+      ...JOINER_SLUGS,
       ...REJECTED,
     ].map(([input]) => input),
   )('is idempotent on its own output: %j', (input) => {
