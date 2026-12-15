@@ -9,6 +9,7 @@
     "vitest.config.ts",
     "eslint.config.js",
     "scripts/**/*.mjs",
+    "scripts/**/*.ts",
     "apps/api/vitest.config.ts",
     "packages/shared/vitest.config.ts"
   ]
