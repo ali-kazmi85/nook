@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rateLimitMessage, validateJoinForm } from './validation';
+import { validateJoinForm } from './validation';
 
 describe('validateJoinForm', () => {
   it('accepts a valid form and returns the slug and cleaned name', () => {
@@ -47,17 +47,5 @@ describe('validateJoinForm raw length', () => {
       errors: { boardName: 'Board names can be up to 60 characters.' },
     });
     expect(validateJoinForm(`${'a'.repeat(10)}${' '.repeat(230)}`, 'Ali').ok).toBe(true);
-  });
-});
-
-describe('rateLimitMessage', () => {
-  it.each([
-    [null, 'Too many tries right now. Try again in a minute.'],
-    [1, 'Too many tries right now. Try again in 1 second.'],
-    [30, 'Too many tries right now. Try again in 30 seconds.'],
-    [60, 'Too many tries right now. Try again in 1 minute.'],
-    [61, 'Too many tries right now. Try again in 2 minutes.'],
-  ])('retry after %s', (seconds, message) => {
-    expect(rateLimitMessage(seconds)).toBe(message);
   });
 });

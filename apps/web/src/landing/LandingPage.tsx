@@ -1,22 +1,14 @@
+import { Logo } from '@/components/Logo';
 import { BoardPreview } from './BoardPreview';
 import { JoinForm } from './JoinForm';
 import styles from './LandingPage.module.css';
-
-function Logo() {
-  return (
-    <svg className={styles.logo} viewBox="0 0 24 24" aria-hidden="true">
-      <path className={styles.logoHouse} d="M12 2.5 22 10v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V10Z" />
-      <circle className={styles.logoDot} cx="12" cy="14" r="2.5" />
-    </svg>
-  );
-}
 
 export function LandingPage() {
   return (
     <div className={styles.page}>
       <header className={styles.header}>
         <a className={styles.brand} href="/">
-          <Logo />
+          <Logo className={styles.logo} />
           <span className={styles.wordmark}>nook</span>
         </a>
         <nav className={styles.nav} aria-label="About nook">

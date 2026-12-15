@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveBoard } from './boards';
+import { lookupBoard, resolveBoard } from './boards';
 
 function stubFetch(impl: () => Promise<Response>) {
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(impl);
@@ -104,5 +104,67 @@ describe('resolveBoard', () => {
     stubFetch(async () => Promise.reject(new DOMException('Aborted', 'AbortError')));
 
     await expect(resolveBoard('a', controller.signal)).rejects.toThrow('Aborted');
+  });
+});
+
+describe('lookupBoard', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('gets the board by its encoded slug', async () => {
+    const board = { slug: 'हिन्दी-टीम', displayName: 'हिन्दी टीम' };
+    const fetchMock = stubFetch(async () => Response.json(board));
+
+    await expect(lookupBoard('हिन्दी-टीम')).resolves.toEqual({ ok: true, board });
+    expect(fetchMock).toHaveBeenCalledWith(`/api/boards/${encodeURIComponent('हिन्दी-टीम')}`, {});
+  });
+
+  it('reports a missing board as not found', async () => {
+    stubFetch(async () =>
+      Response.json(errorBody('not_found', 'Board not found.'), { status: 404 }),
+    );
+
+    await expect(lookupBoard('nope')).resolves.toEqual({ ok: false, kind: 'not-found' });
+  });
+
+  it.each([
+    [
+      'a 429',
+      async () => new Response('', { status: 429, headers: { 'Retry-After': '30' } }),
+      { ok: false, kind: 'rate-limited', retryAfterSeconds: 30 },
+    ],
+    [
+      'a 503',
+      async () => Response.json(errorBody('unavailable', 'Down'), { status: 503 }),
+      { ok: false, kind: 'unavailable' },
+    ],
+    [
+      'a network failure',
+      async () => Promise.reject(new TypeError('Failed to fetch')),
+      { ok: false, kind: 'unavailable' },
+    ],
+    [
+      'a 500',
+      async () => Response.json(errorBody('internal', 'Oops'), { status: 500 }),
+      { ok: false, kind: 'server-error' },
+    ],
+    [
+      'a malformed success body',
+      async () => Response.json({ slug: 'a', displayName: 'A', id: 7 }),
+      { ok: false, kind: 'server-error' },
+    ],
+  ])('reports %s', async (_label, impl, result) => {
+    stubFetch(impl);
+
+    await expect(lookupBoard('a')).resolves.toEqual(result);
+  });
+
+  it('rethrows when aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    stubFetch(async () => Promise.reject(new DOMException('Aborted', 'AbortError')));
+
+    await expect(lookupBoard('a', controller.signal)).rejects.toThrow('Aborted');
   });
 });

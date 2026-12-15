@@ -1,0 +1,11 @@
+.logo {
+  flex: none;
+}
+
+.house {
+  fill: var(--clay);
+}
+
+.dot {
+  fill: var(--on-accent);
+}

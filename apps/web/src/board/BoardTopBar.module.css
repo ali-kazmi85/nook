@@ -1,0 +1,143 @@
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  height: 72px;
+  padding: 0 var(--space-5);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.start,
+.end {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.start {
+  gap: var(--space-4);
+}
+
+.end {
+  flex: none;
+  gap: var(--space-5);
+}
+
+.brand {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: var(--radius-control);
+}
+
+.logo {
+  width: 22px;
+  height: 22px;
+}
+
+.wordmark {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.divider {
+  flex: none;
+  width: 1px;
+  height: 28px;
+  background: var(--line);
+}
+
+.title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.copy {
+  flex: none;
+  height: 40px;
+  padding: 0 var(--space-4);
+  font-size: 15px;
+}
+
+.access {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--muted-ink);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.export {
+  height: 46px;
+  font-size: 16px;
+}
+
+.export:disabled {
+  background: var(--line);
+  color: var(--muted-ink);
+  opacity: 1;
+}
+
+@media (max-width: 1080px) {
+  .access {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .bar {
+    padding: 0 var(--space-4);
+  }
+
+  .start {
+    gap: var(--space-3);
+  }
+
+  .end {
+    gap: var(--space-3);
+  }
+
+  .wordmark {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .divider {
+    display: none;
+  }
+
+  .title {
+    font-size: 20px;
+  }
+
+  .export {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .end {
+    display: none;
+  }
+}

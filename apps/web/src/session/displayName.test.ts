@@ -1,36 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DISPLAY_NAME_KEY, loadDisplayName, saveDisplayName } from './displayName';
-
-class MemoryStorage implements Storage {
-  private items = new Map<string, string>();
-  get length() {
-    return this.items.size;
-  }
-  clear() {
-    this.items.clear();
-  }
-  getItem(key: string) {
-    return this.items.get(key) ?? null;
-  }
-  key(index: number) {
-    return [...this.items.keys()][index] ?? null;
-  }
-  removeItem(key: string) {
-    this.items.delete(key);
-  }
-  setItem(key: string, value: string) {
-    this.items.set(key, value);
-  }
-}
-
-class BrokenStorage extends MemoryStorage {
-  override getItem(): string | null {
-    throw new Error('SecurityError');
-  }
-  override setItem(): void {
-    throw new Error('QuotaExceededError');
-  }
-}
+import {
+  DISPLAY_NAME_KEY,
+  loadDisplayName,
+  loadSessionDisplayName,
+  saveDisplayName,
+} from './displayName';
+import { BrokenStorage, MemoryStorage } from '@/test/memoryStorage';
 
 describe('display name storage', () => {
   it('saves to both session and local storage', () => {
@@ -48,6 +23,16 @@ describe('display name storage', () => {
 
     stores.session.setItem(DISPLAY_NAME_KEY, 'Tab');
     expect(loadDisplayName(stores)).toBe('Tab');
+  });
+
+  it("reads only this tab's name for the session name", () => {
+    const stores = { session: new MemoryStorage(), local: new MemoryStorage() };
+    stores.local.setItem(DISPLAY_NAME_KEY, 'Old');
+    expect(loadSessionDisplayName(stores)).toBe('');
+
+    stores.session.setItem(DISPLAY_NAME_KEY, 'Tab');
+    expect(loadSessionDisplayName(stores)).toBe('Tab');
+    expect(loadSessionDisplayName({ session: new BrokenStorage(), local: undefined })).toBe('');
   });
 
   it('returns an empty name when nothing is stored', () => {

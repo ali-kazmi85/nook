@@ -1,22 +1,16 @@
 import {
   BOARD_NAME_INPUT_MAX_LENGTH,
   BOARD_NAME_MAX_LENGTH,
-  DISPLAY_NAME_MAX_LENGTH,
   normalizeBoardName,
   validateDisplayName,
   type BoardNameError,
-  type DisplayNameError,
 } from '@nook/shared';
+import { DISPLAY_NAME_MESSAGES } from '@/messages';
 
 const BOARD_NAME_MESSAGES: Record<BoardNameError, string> = {
   empty: 'Enter a board name.',
   'too-long': `Board names can be up to ${BOARD_NAME_MAX_LENGTH} characters.`,
   'no-letters-or-numbers': 'Board names need at least one letter or number.',
-};
-
-const DISPLAY_NAME_MESSAGES: Record<DisplayNameError, string> = {
-  empty: 'Enter your name so others know who you are.',
-  'too-long': `Names can be up to ${DISPLAY_NAME_MAX_LENGTH} characters.`,
 };
 
 export interface JoinFormErrors {
@@ -47,19 +41,3 @@ export function validateJoinForm(boardName: string, displayName: string): JoinFo
   if (!name.ok) errors.displayName = DISPLAY_NAME_MESSAGES[name.reason];
   return { ok: false, errors };
 }
-
-/** Toast copy for a 429; the wait is rounded up to whole minutes past a minute. */
-export function rateLimitMessage(retryAfterSeconds: number | null): string {
-  if (retryAfterSeconds === null) return 'Too many tries right now. Try again in a minute.';
-  if (retryAfterSeconds < 60) {
-    const unit = retryAfterSeconds === 1 ? 'second' : 'seconds';
-    return `Too many tries right now. Try again in ${retryAfterSeconds} ${unit}.`;
-  }
-  const minutes = Math.ceil(retryAfterSeconds / 60);
-  const unit = minutes === 1 ? 'minute' : 'minutes';
-  return `Too many tries right now. Try again in ${minutes} ${unit}.`;
-}
-
-export const UNAVAILABLE_MESSAGE = "Couldn't reach nook. Check your connection and try again.";
-
-export const SERVER_ERROR_MESSAGE = 'Something went wrong on our side. Try again.';

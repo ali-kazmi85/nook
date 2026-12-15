@@ -1,0 +1,117 @@
+import { participantColor } from '@nook/shared';
+import { useRef, useState } from 'react';
+import type { Participant } from '@/components/AvatarStack';
+import { Button } from '@/components/Button';
+import { useToast } from '@/components/toaster';
+import { requestFailureMessage } from '@/messages';
+import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
+import { participantId } from '@/session/participantId';
+import { BoardNotice } from './BoardNotice';
+import { BoardTopBar } from './BoardTopBar';
+import { JoinCard } from './JoinCard';
+import { useBoardInfo } from './useBoardInfo';
+import styles from './BoardPage.module.css';
+
+/**
+ * `/b/:slug`: the board shell. Without a display name for this tab it shows the join
+ * card over the blurred, inert board; the board's metadata loads meanwhile.
+ */
+export function BoardPage({ slug }: { slug: string }) {
+  const [displayName, setDisplayName] = useState(loadSessionDisplayName);
+  const [selfId] = useState(() => participantId());
+  const { state, retry, create } = useBoardInfo(slug);
+  const canvas = useRef<HTMLElement>(null);
+  const joined = displayName !== '';
+  const title = state.status === 'ready' ? state.board.displayName : slug;
+  const participants: Participant[] = joined
+    ? [{ id: selfId, name: displayName, color: participantColor(0) }]
+    : [];
+
+  function join(name: string) {
+    saveDisplayName(name);
+    setDisplayName(name);
+    requestAnimationFrame(() => canvas.current?.focus());
+  }
+
+  return (
+    <div className={styles.page}>
+      <div className={joined ? styles.shell : `${styles.shell} ${styles.blurred}`} inert={!joined}>
+        <BoardTopBar slug={slug} title={title} participants={participants} />
+        <main
+          ref={canvas}
+          className={styles.canvas}
+          tabIndex={-1}
+          aria-label="Board"
+          aria-busy={state.status === 'loading'}
+        >
+          <BoardState slug={slug} state={state} retry={retry} create={create} />
+        </main>
+      </div>
+      {!joined && (
+        <div className={styles.overlay}>
+          <JoinCard title={title} onJoin={join} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+type BoardStateProps = ReturnType<typeof useBoardInfo> & { slug: string };
+
+function BoardState({ slug, state, retry, create }: BoardStateProps) {
+  const toast = useToast();
+  const [creating, setCreating] = useState(false);
+
+  async function createBoard() {
+    if (creating) return;
+    setCreating(true);
+    const outcome = await create();
+    setCreating(false);
+    if (outcome.ok) return;
+    const message =
+      outcome.kind === 'invalid-name' ? outcome.message : requestFailureMessage(outcome);
+    toast.show(message, { tone: 'error' });
+  }
+
+  if (state.status === 'loading') {
+    return (
+      <p className={styles.visuallyHidden} role="status">
+        Opening the board…
+      </p>
+    );
+  }
+  if (state.status === 'missing') {
+    return (
+      <BoardNotice
+        title="This nook doesn’t exist yet."
+        actions={
+          <>
+            <Button aria-disabled={creating || undefined} onClick={createBoard}>
+              {creating ? 'Creating…' : 'Create it'}
+            </Button>
+            <a href="/">Back to start</a>
+          </>
+        }
+      >
+        <p>
+          Nobody has opened <strong>{slug}</strong> yet. Create it?
+        </p>
+      </BoardNotice>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <BoardNotice
+        title="Couldn’t open this nook."
+        actions={
+          <Button variant="secondary" onClick={retry}>
+            Try again
+          </Button>
+        }
+      >
+        <p role="alert">{requestFailureMessage(state.failure)}</p>
+      </BoardNotice>
+    );
+  }
+  return null;
+}
