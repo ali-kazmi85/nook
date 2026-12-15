@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @nook/api --filter @nook/web dev",
     "build": "pnpm --filter @nook/web --filter @nook/api build",
-    "build:vercel": "pnpm build && node scripts/vercel-output.mjs",
+    "build:vercel": "pnpm build && pnpm --filter @nook/api db:migrate:deploy && node scripts/vercel-output.mjs",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit -p . && pnpm -r typecheck",
