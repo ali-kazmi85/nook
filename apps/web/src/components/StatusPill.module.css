@@ -1,0 +1,34 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.live {
+  background: var(--status-live-bg);
+  color: var(--status-live-fg);
+}
+
+.reconnecting {
+  background: var(--status-reconnecting-bg);
+  color: var(--status-reconnecting-fg);
+}
+
+.offline {
+  background: var(--status-offline-bg);
+  color: var(--status-offline-fg);
+}

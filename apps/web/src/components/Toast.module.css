@@ -1,0 +1,51 @@
+.toast {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 48px;
+  max-width: 420px;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  background: var(--ink);
+  color: var(--surface);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-toast);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.toast:not(:has(.dismiss)) {
+  padding-right: var(--space-4);
+}
+
+.icon {
+  flex: none;
+  color: var(--status-offline-bg);
+}
+
+.message {
+  flex: 1;
+}
+
+.dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--line);
+  cursor: pointer;
+}
+
+.dismiss:hover {
+  color: var(--surface);
+}
+
+.dismiss:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
