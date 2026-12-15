@@ -1,0 +1,82 @@
+# Nook architecture
+
+## System overview
+
+```
+ Browser (apps/web)                         Vercel (single project, Hobby)                 Data
+ ┌──────────────────────────┐   HTTPS   ┌───────────────────────────────┐
+ │ React + react-konva      │──────────▶│ /api/*  Hono (Node functions) │──┐
+ │ Y.Doc  ◀─▶ y-indexeddb   │           │  boards: resolve/create/meta  │  │   ┌──────────────────┐
+ │ Awareness (presence)     │   WSS     ├───────────────────────────────┤  ├──▶│ Neon Postgres    │
+ │ SyncProvider (reconnect) │◀─────────▶│ /api/sync/:slug  WS gateway   │──┤   │ boards           │
+ └──────────────────────────┘           │  y-protocols sync+awareness   │  │   │ board_updates    │
+                                        │  (many instances, no affinity)│  │   │ board_snapshots  │
+                                        └──────────────┬────────────────┘  │   └──────────────────┘
+                                                       │ pub/sub           │   ┌──────────────────┐
+                                                       └───────────────────┴──▶│ Upstash Redis    │
+                                                                               │ board:<id> chans │
+                                                                               │ rate-limit keys  │
+                                                                               └──────────────────┘
+```
+
+PRD §6.1 component mapping: Web Client = `apps/web`. Application API and Realtime Gateway = `apps/api`, deployed as separate Vercel functions so they scale independently. Persistence Layer = Neon. Object Storage isn't needed until image upload (post-MVP; that will use Vercel Blob).
+
+## Decision records
+
+### ADR-001: Custom canvas on Konva, not tldraw. *Accepted*
+tldraw needs a paid license for production and fights the bespoke "warm paper" design. Konva (`react-konva`) gives full visual control and good performance (layer caching, hit graphs). Cost: we build selection, transforms, tools and export ourselves. The backlog breaks this into small tasks.
+
+### ADR-002: Yjs CRDT is the board document. *Accepted*
+- One `Y.Doc` per board. `doc.getMap('objects')`: `id -> Y.Map` of props. `doc.getMap('meta')`: title and similar.
+- Each object is a `Y.Map` (`type, x, y, w, h, rotation, z, color, ...`). Text content is a `Y.Text`. Stroke points are a flat number array (immutable once the stroke is committed).
+- Concurrent edits to **different** properties of the same object both survive. Concurrent edits to the **same** property resolve deterministically: Yjs orders by client id, every client converges, and nothing is silently dropped mid-sync. Concurrent text edits merge per character. This satisfies RT-09. The UI also shows "X is editing" on objects others have selected (RT-05), which reduces same-property collisions.
+- Z-order uses a fractional index string (`fractional-indexing`), so two concurrent "bring to front" operations never collide.
+- Object ids are client-generated `nanoid`s. Yjs updates are idempotent, so a re-sent update cannot duplicate an object (PRD 5.3, AC-07).
+- The PRD's suggested `BoardObject` table is **intentionally not used**. The objects live inside the Yjs doc, and storing them twice would create two sources of truth. `board_updates` plays the role of the PRD's `BoardOperation`.
+
+### ADR-003: Stateless WebSocket gateway on Vercel Functions with Redis fan-out. *Accepted, pending T04 spike*
+Vercel Hobby constraints: WebSockets are supported on Fluid Compute, but connections are **closed at 300 s**, and a reconnect or a second participant can land on a **different instance**.
+Design:
+1. The client connects to `wss://<host>/api/sync/<slug>`. The gateway subscribes to the Redis channel `board:<id>` *before* loading state.
+2. Load = latest `board_snapshots.state` + all `board_updates` after it, merged with `Y.mergeUpdates`. The gateway answers the y-protocols sync step 1/2. The client sends its missing updates back, which covers offline edits.
+3. Each inbound doc update is size-checked, **appended to `board_updates` (await the insert)**, then published to Redis and broadcast to local sockets. A persisted update is an acknowledged update. If the insert fails, close the socket with an error code; the client re-syncs on reconnect.
+4. Awareness (cursors, selection, name, color) is relayed through Redis only. It is never written to Postgres. Remote awareness states time out after 30 s (y-protocols default), so departed users disappear (AC-05).
+5. The server sends a `close(4000, 'rotate')` at ~280 s, so the reconnect is clean, not abrupt. The client reconnects immediately on 4000, and with exponential backoff and jitter (max 10 s) on other closes.
+6. Redis is optional in dev: an in-process `EventEmitter` bus is used when `REDIS_URL` is unset.
+Risks the T04 spike must measure: Upstash free-tier command quota under cursor traffic (mitigation: client throttles awareness to 15 Hz, gateway coalesces per board at 10 Hz), and connection-upgrade latency. **Fallback** if the spike fails: move only the gateway to an always-on host (Fly.io or Render free tier), with the same code and the same Neon/Redis. The web and API stay on Vercel.
+
+### ADR-004: Persistence: append-only update log plus snapshots. *Accepted*
+Tables (Drizzle, Neon):
+- `boards(id uuid pk, slug text unique, display_name text, created_at, updated_at, last_seq bigint)`
+- `board_updates(seq bigserial pk, board_id uuid fk, update bytea, origin text, created_at)`, index `(board_id, seq)`
+- `board_snapshots(board_id uuid pk, state bytea, upto_seq bigint, updated_at)`
+Compaction: when a board has more than 500 updates since its last snapshot, the gateway (or a Vercel Schedule) merges them into a new snapshot and deletes the compacted rows **in one transaction**. Snapshot and tail are both durable, so a server restart loses nothing (AC-09). Incremental writes satisfy PRD 4.5.
+
+### ADR-005: Undo is per participant. *Accepted* (PRD open decision 4)
+`Y.UndoManager` tracks only `LOCAL_ORIGIN` transactions. Undo never reverts someone else's work. Capture timeout: 500 ms, so a drag is one undo step.
+
+### ADR-006: Board naming and lifecycle. *Accepted* (PRD open decisions 1 and 2)
+- Input: 1–60 characters after trimming. Normalize: Unicode NFKC → lowercase → trim → runs of anything that isn't a letter or number (`[^\p{L}\p{N}]+`) become `-` → strip leading/trailing `-`. Example: `"  Design Sync "` → `design-sync`. If the result is empty, reject it.
+- The slug *is* the normalized name and the URL (`/b/design-sync`). DB ids never appear in URLs.
+- `display_name` keeps the first creator's casing for the title.
+- No minimum complexity is enforced. The landing page warns users instead ("pick something hard to guess for private work").
+- Boards persist indefinitely in MVP. Expiry is post-MVP.
+
+### ADR-007: Limits and abuse protection. *Accepted* (PRD open decision 3, PRD 5.4)
+- Max 5,000 objects per board. Max 2,000 points per stroke. Max 10,000 characters of text per object.
+- WebSocket message size limit: 1 MB. Snapshot size limit: 20 MB (a board over this becomes read-only, with a toast).
+- Rate limits (Redis sliding window, keyed by IP): board creation 20/min, WS connections 60/min, REST 120/min.
+- Display names: 1–32 characters, sanitized. Text is rendered on canvas, never as HTML.
+
+### ADR-008: Monorepo and deployment. *Accepted* (PRD open decision 7)
+A single Vercel project on Hobby. The web app builds to static assets. `apps/api` provides the functions: Hono app for REST, a separate function for the WS gateway. Neon and Upstash come from the Vercel Marketplace, so env vars are injected automatically, and each preview deployment gets a Neon branch. Region: the function region is the same as the Neon region.
+
+## Client architecture (apps/web)
+- Routes: `/` landing, `/b/:slug` board. If the display name is missing on `/b/:slug`, show an inline join card.
+- `BoardSession`: owns the `Y.Doc`, `IndexeddbPersistence`, `SyncProvider` (WS + reconnect + status), `Awareness`, and `UndoManager`.
+- The canvas renders from a selector layer over Yjs (`useYObjects()`), and React re-renders only the objects that changed.
+- Layers: grid (cached), objects, remote presence (cursors, remote selections), local interaction (selection, transformer, marquee, in-progress stroke).
+- Tools are small state machines behind one interface: `onPointerDown/Move/Up`, `cursor`, `shortcut`.
+
+## Observability (PRD §10)
+Use structured JSON logs from the gateway for these events: connect, disconnect (with code), persist_fail, sync_latency_ms (server receive → broadcast), and board_load_ms. The client reports reconnect counts and time to sync to `console` in dev, and sends them through `navigator.sendBeacon` to `/api/metrics` in prod.
