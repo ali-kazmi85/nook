@@ -9,6 +9,7 @@
     "build": "esbuild src/vercel.ts src/vercel-sync.ts --bundle --platform=node --target=node24 --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outdir=dist --out-extension:.js=.mjs",
     "typecheck": "tsc --noEmit -p .",
     "db:migrate": "tsx --env-file-if-exists=.env.local src/db/migrate-cli.ts",
+    "db:migrate:deploy": "tsx src/db/deploy-migrate-cli.ts",
     "db:generate": "drizzle-kit generate"
   },
   "devDependencies": {

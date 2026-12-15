@@ -17,13 +17,13 @@ export interface DbHandle {
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
-/** node-postgres for a local database (dev, CI); the pooled Neon driver otherwise. */
+/** node-postgres for a local database (dev, CI); the Neon serverless driver otherwise. */
 export function driverFor(databaseUrl: string): DbDriver {
   return LOCAL_HOSTS.has(new URL(databaseUrl).hostname) ? 'node-postgres' : 'neon';
 }
 
-export function createDb(databaseUrl: string): DbHandle {
-  const driver = driverFor(databaseUrl);
+/** `driver` defaults to {@link driverFor}; tests override it to exercise the Neon driver locally. */
+export function createDb(databaseUrl: string, driver = driverFor(databaseUrl)): DbHandle {
   if (driver === 'node-postgres') {
     const pool = new pg.Pool({ connectionString: databaseUrl });
     return { db: drizzleNodePg({ client: pool, schema }), driver, close: () => pool.end() };
