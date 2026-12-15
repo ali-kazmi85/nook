@@ -71,6 +71,16 @@ Compaction: when a board has more than 500 updates since its last snapshot, the 
 ### ADR-008: Monorepo and deployment. *Accepted* (PRD open decision 7)
 A single Vercel project on Hobby. The web app builds to static assets. `apps/api` provides the functions: Hono app for REST, a separate function for the WS gateway. Neon and Upstash come from the Vercel Marketplace, so env vars are injected automatically, and each preview deployment gets a Neon branch. Region: the function region is the same as the Neon region.
 
+### ADR-009: Vercel deploy via the Build Output API. *Accepted* (refines ADR-008, T01)
+ADR-008 still holds: one Vercel project, static web, and functions from `apps/api`. Only the packaging mechanism changes. We don't use zero-config detection of a root `api/` directory. Instead, `pnpm build:vercel` (the `buildCommand` in `vercel.json`) builds the workspaces, and `scripts/vercel-output.mjs` writes `.vercel/output/` (Build Output API v3) itself:
+- `static/` is copied from `apps/web/dist`.
+- Each function is an esbuild bundle from `apps/api` in `functions/<name>.func/` with its own `.vc-config.json` (`nodejs24.x`, Node launcher). The REST function is `api.func`, which serves `/api/*` through `getRequestListener` from `@hono/node-server`.
+- Routes go in `config.json`: filesystem first, then `/api/*` to the function, then a SPA fallback to `index.html`.
+
+Why: Hono 5 dropped the `hono/vercel` adapter. Zero-config `@vercel/node` is also unreliable at compiling TypeScript that it imports from pnpm workspace packages. A pre-bundled function with explicit config deploys deterministically, and `vercel build` can verify it locally.
+
+Consequence: per-function settings belong in that function's `.vc-config.json`, emitted by `scripts/vercel-output.mjs`. This covers regions, `maxDuration`, memory, and the separate WS gateway function from ADR-003/ADR-008. They do **not** go in `vercel.json` `functions`, because Vercel ignores that when a build emits `.vercel/output`. Pinning the function region to the Neon region is tracked in #29.
+
 ## Client architecture (apps/web)
 - Routes: `/` landing, `/b/:slug` board. If the display name is missing on `/b/:slug`, show an inline join card.
 - `BoardSession`: owns the `Y.Doc`, `IndexeddbPersistence`, `SyncProvider` (WS + reconnect + status), `Awareness`, and `UndoManager`.
