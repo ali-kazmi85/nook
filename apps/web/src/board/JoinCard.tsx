@@ -3,7 +3,7 @@ import { ArrowRight } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/Button';
 import { TextInput } from '@/components/TextInput';
-import { DISPLAY_NAME_MESSAGES } from '@/landing/validation';
+import { DISPLAY_NAME_MESSAGES } from '@/messages';
 import { loadDisplayName } from '@/session/displayName';
 import styles from './JoinCard.module.css';
 

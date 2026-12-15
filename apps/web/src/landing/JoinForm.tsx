@@ -7,12 +7,8 @@ import { TextInput } from '@/components/TextInput';
 import { useToast } from '@/components/toaster';
 import { boardPath, navigate } from '@/router';
 import { loadDisplayName, saveDisplayName } from '@/session/displayName';
-import {
-  rateLimitMessage,
-  SERVER_ERROR_MESSAGE,
-  UNAVAILABLE_MESSAGE,
-  validateJoinForm,
-} from './validation';
+import { requestFailureMessage } from '@/messages';
+import { validateJoinForm } from './validation';
 import styles from './JoinForm.module.css';
 
 const ICON = { size: 18, strokeWidth: 1.75 } as const;
@@ -57,12 +53,8 @@ export function JoinForm() {
       if (result.kind === 'invalid-name') {
         setServerError(result.message);
         boardInput.current?.focus();
-      } else if (result.kind === 'rate-limited') {
-        toast.show(rateLimitMessage(result.retryAfterSeconds), { tone: 'error' });
-      } else if (result.kind === 'server-error') {
-        toast.show(SERVER_ERROR_MESSAGE, { tone: 'error' });
       } else {
-        toast.show(UNAVAILABLE_MESSAGE, { tone: 'error' });
+        toast.show(requestFailureMessage(result), { tone: 'error' });
       }
     } catch {
       return;

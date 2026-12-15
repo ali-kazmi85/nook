@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import type { Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
-import { requestFailureMessage } from '@/landing/validation';
+import { requestFailureMessage } from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { participantId } from '@/session/participantId';
 import { BoardNotice } from './BoardNotice';
