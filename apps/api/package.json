@@ -8,15 +8,22 @@
     "start": "tsx --env-file-if-exists=.env.local src/server.ts",
     "build": "esbuild src/vercel.ts --bundle --platform=node --target=node24 --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/vercel.mjs",
     "typecheck": "tsc --noEmit -p .",
-    "db:migrate": "node -e \"console.log('db:migrate: no migrations yet (added in T03)')\""
+    "db:migrate": "tsx --env-file-if-exists=.env.local src/db/migrate-cli.ts",
+    "db:generate": "drizzle-kit generate"
   },
   "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.16"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.12",
+    "@neondatabase/serverless": "^1.2.2",
     "@nook/shared": "workspace:*",
-    "hono": "^5.0.3"
+    "drizzle-orm": "^0.45.4",
+    "hono": "^5.0.3",
+    "pg": "^8.23.1",
+    "yjs": "^13.6.33"
   }
 }

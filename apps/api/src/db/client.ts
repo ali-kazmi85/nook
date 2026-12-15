@@ -1,0 +1,39 @@
+import { Pool as NeonPool } from '@neondatabase/serverless';
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import { drizzle as drizzleNeon } from 'drizzle-orm/neon-serverless';
+import { drizzle as drizzleNodePg } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import * as schema from './schema';
+
+export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
+
+export type DbDriver = 'node-postgres' | 'neon';
+
+export interface DbHandle {
+  db: Db;
+  driver: DbDriver;
+  close: () => Promise<void>;
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** node-postgres for a local database (dev, CI); the pooled Neon driver otherwise. */
+export function driverFor(databaseUrl: string): DbDriver {
+  return LOCAL_HOSTS.has(new URL(databaseUrl).hostname) ? 'node-postgres' : 'neon';
+}
+
+export function createDb(databaseUrl: string): DbHandle {
+  const driver = driverFor(databaseUrl);
+  if (driver === 'node-postgres') {
+    const pool = new pg.Pool({ connectionString: databaseUrl });
+    return { db: drizzleNodePg({ client: pool, schema }), driver, close: () => pool.end() };
+  }
+  const pool = new NeonPool({ connectionString: databaseUrl });
+  return { db: drizzleNeon({ client: pool, schema }), driver, close: () => pool.end() };
+}
+
+export function requireDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const url = env.DATABASE_URL;
+  if (!url) throw new Error('DATABASE_URL is not set (run `vercel env pull apps/api/.env.local`)');
+  return url;
+}
