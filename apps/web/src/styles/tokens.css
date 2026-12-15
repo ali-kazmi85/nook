@@ -1,0 +1,68 @@
+/*
+ * Nook design tokens (docs/design-system.md).
+ * The only file in apps/web/src allowed to contain hex color literals.
+ * Mirrored for canvas use in packages/shared/src/design.ts; tokens.test.ts keeps them in sync.
+ */
+:root {
+  /* Core palette */
+  --paper: #f6f1e9;
+  --surface: #fffdf9;
+  --line: #e6ddd0;
+  --muted-ink: #6b6158;
+  --ink: #2a2420;
+  --clay: #b0502c;
+  --on-accent: #ffffff;
+
+  /* Sticky notes */
+  --note-butter: #f8e4a5;
+  --note-peach: #f5cbb3;
+  --note-sage: #cddfc7;
+  --note-sky: #cedce9;
+
+  /* Participant colors (session-only, never stored with the board) */
+  --participant-1: #b44e29;
+  --participant-2: #4d7958;
+  --participant-3: #3c6b9a;
+  --participant-4: #885985;
+  --participant-5: #8a6320;
+
+  /* Connection status */
+  --status-live-bg: #e2ece1;
+  --status-live-fg: #607c63;
+  --status-reconnecting-bg: #f6e6cd;
+  --status-reconnecting-fg: #c68b2c;
+  --status-offline-bg: #f6dbd4;
+  --status-offline-fg: #b93a2e;
+
+  /* Typography */
+  --font-display: 'Fraunces Variable', Georgia, serif;
+  --font-ui: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  /* Radius */
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-card-lg: 20px;
+  --radius-toolbar: 16px;
+  --radius-note: 2px;
+  --radius-shape: 12px;
+  --radius-pill: 999px;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* Shadows: warm, rgba of ink, never pure black */
+  --shadow-note: 0 4px 12px rgba(42, 36, 32, 0.1);
+  --shadow-card: 0 8px 24px rgba(42, 36, 32, 0.06);
+  --shadow-toast: 0 8px 24px rgba(42, 36, 32, 0.14);
+
+  /* Focus */
+  --focus-ring: 2px solid var(--clay);
+  --focus-offset: 2px;
+}
