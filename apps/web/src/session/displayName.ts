@@ -42,6 +42,11 @@ export function loadDisplayName(stores: DisplayNameStores = browserStores()): st
   return read(stores.session) ?? read(stores.local) ?? '';
 }
 
+/** This tab's name, or '' when the participant hasn't joined in this tab yet. */
+export function loadSessionDisplayName(stores: DisplayNameStores = browserStores()): string {
+  return read(stores.session) ?? '';
+}
+
 /** Stores the name for this tab and as the default for next time. */
 export function saveDisplayName(name: string, stores: DisplayNameStores = browserStores()): void {
   write(stores.session, name);
