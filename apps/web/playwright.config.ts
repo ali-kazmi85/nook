@@ -38,7 +38,11 @@ export default defineConfig({
     {
       command: `pnpm build && pnpm preview --port ${webPort} --strictPort`,
       url: `http://localhost:${webPort}`,
-      env: { API_URL: `http://localhost:${apiPort}`, VITE_STYLEGUIDE: 'true' },
+      env: {
+        API_URL: `http://localhost:${apiPort}`,
+        VITE_STYLEGUIDE: 'true',
+        VITE_TEST_HOOKS: 'true',
+      },
       reuseExistingServer: !isCI,
       timeout: 120_000,
     },

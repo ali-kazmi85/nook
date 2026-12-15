@@ -1,0 +1,16 @@
+/* Fills the board area; the stage draws the paper's dot grid. */
+.canvas {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.grab {
+  cursor: grab;
+}
+
+.panning {
+  cursor: grabbing;
+}
