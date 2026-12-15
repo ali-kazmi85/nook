@@ -1,8 +1,9 @@
+import { healthResponseSchema } from '@nook/shared';
 import { expect, test } from '@playwright/test';
 
-test('home page shows the API health response', async ({ page }) => {
-  await page.goto('/');
+test('the built web app proxies /api to a healthy API', async ({ request }) => {
+  const res = await request.get('/api/health');
 
-  await expect(page.getByRole('heading', { name: 'Nook' })).toBeVisible();
-  await expect(page.getByTestId('api-health')).toHaveText(/^API ok · version \S+$/);
+  expect(res.status()).toBe(200);
+  expect(healthResponseSchema.parse(await res.json()).ok).toBe(true);
 });
