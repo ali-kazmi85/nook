@@ -1,0 +1,10 @@
+pnpm-lock.yaml
+dist/
+.vercel/
+playwright-report/
+test-results/
+context/
+docs/
+factory/
+.claude/
+CLAUDE.md

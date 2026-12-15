@@ -1,0 +1,22 @@
+{
+  "name": "@nook/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env.local src/server.ts",
+    "start": "tsx --env-file-if-exists=.env.local src/server.ts",
+    "build": "esbuild src/vercel.ts --bundle --platform=node --target=node24 --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/vercel.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "db:migrate": "node -e \"console.log('db:migrate: no migrations yet (added in T03)')\""
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.12",
+    "@nook/shared": "workspace:*",
+    "hono": "^5.0.3"
+  }
+}
