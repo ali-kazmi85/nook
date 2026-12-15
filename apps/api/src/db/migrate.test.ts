@@ -71,4 +71,29 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
     }
     await migrateDb(handle, { lockTimeoutMs: 200 });
   });
+
+  it('rethrows other errors while waiting for the lock unchanged', async () => {
+    const other = await holdMigrationLock(databaseUrl as string);
+    try {
+      const run = migrateDb(handle, { lockTimeoutMs: 10_000 });
+      for (let i = 0; i < 200; i++) {
+        const { rows } = await other.query<{ n: number }>(
+          `SELECT count(pg_cancel_backend(pid))::int AS n FROM pg_locks
+           WHERE locktype = 'advisory' AND NOT granted AND objid = $1`,
+          [MIGRATION_LOCK_KEY],
+        );
+        if ((rows[0]?.n ?? 0) > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const error = await run.then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(error?.message).not.toContain('another migration has held the migration lock');
+      expect((error?.cause as { code?: string } | undefined)?.code).toBe('57014');
+    } finally {
+      await other.end();
+    }
+  });
 });

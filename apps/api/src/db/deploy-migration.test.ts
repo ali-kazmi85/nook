@@ -97,6 +97,13 @@ describe('migrationFailure', () => {
     );
   });
 
+  it('still masks the password when the username has a malformed escape', () => {
+    const bad = 'postgresql://us%zzer:SECRET%41PW@h.neon.tech/db';
+    const error = new Error(`auth failed for us%zzer with SECRET%41PW and SECRETAPW`);
+    const line = migrationFailure(error, bad);
+    expect(line).toBe('db migrations: failed at h.neon.tech: auth failed for *** with *** and ***');
+  });
+
   it('prints only the message, not properties or causes', () => {
     const error = new Error('boom', { cause: new Error(url) });
     expect(migrationFailure(error, url)).toBe(

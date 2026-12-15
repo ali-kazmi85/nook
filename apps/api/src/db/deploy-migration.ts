@@ -65,7 +65,13 @@ export function migrationFailure(error: unknown, url: string): string {
   try {
     const { username, password } = new URL(url);
     for (const s of [username, password]) {
-      if (s) secrets.add(s).add(decodeURIComponent(s));
+      if (!s) continue;
+      secrets.add(s);
+      try {
+        secrets.add(decodeURIComponent(s));
+      } catch {
+        // A malformed escape: the raw value above is what a driver would quote.
+      }
     }
   } catch {
     // An unparsable URL never reaches here: deployMigrationPlan rejects it.
