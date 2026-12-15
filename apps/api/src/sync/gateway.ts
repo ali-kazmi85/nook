@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { MAX_MESSAGE_BYTES, normalizeBoardName, SyncCloseCode } from '@nook/shared';
+import { MAX_MESSAGE_BYTES, normalizeBoardName, SyncCloseCode, SyncMessage } from '@nook/shared';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
   createMemoryRateLimiter,
@@ -23,15 +23,18 @@ export const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 export const COMPACT_AFTER_UPDATES = 500;
 
 /**
- * Inbound budget per connection (ADR-007, amended by #19). Generous for a client
- * dragging at 120 Hz with 15 Hz cursors; it stops a single socket from flooding
- * Postgres and the shared Redis quota.
+ * Inbound budget per connection (ADR-007, amended by #19): token buckets of
+ * `burst` at once, refilled per second. All frames are generous for a client
+ * dragging at 120 Hz. Awareness has its own, tighter bucket because every
+ * awareness frame is a Redis PUBLISH; clients throttle cursors to 15 Hz (ADR-003).
  */
 export interface MessageBudget {
   messages: number;
   messagesPerSecond: number;
   bytes: number;
   bytesPerSecond: number;
+  awareness: number;
+  awarenessPerSecond: number;
 }
 
 export const DEFAULT_MESSAGE_BUDGET: MessageBudget = {
@@ -39,6 +42,8 @@ export const DEFAULT_MESSAGE_BUDGET: MessageBudget = {
   messagesPerSecond: 200,
   bytes: 8 * MAX_MESSAGE_BYTES,
   bytesPerSecond: 2 * MAX_MESSAGE_BYTES,
+  awareness: 30,
+  awarenessPerSecond: 20,
 };
 
 const SYNC_PATH = /^\/api\/sync\/([^/]+)\/?$/;
@@ -168,13 +173,19 @@ export function createSyncGateway({
     const connectedAt = Date.now();
     const messages = createTokenBucket(messageBudget.messages, messageBudget.messagesPerSecond);
     const bytes = createTokenBucket(messageBudget.bytes, messageBudget.bytesPerSecond);
+    const awareness = createTokenBucket(messageBudget.awareness, messageBudget.awarenessPerSecond);
     const base = { board: board.id, instance: instanceId };
     const rotate = setTimeout(() => ws.close(SyncCloseCode.rotate, 'rotate'), rotateAfterMs);
 
     ws.on('message', (raw: RawData) => {
       if (ws.readyState !== ws.OPEN) return;
       const data = toBytes(raw);
-      if (!messages.take(1) || !bytes.take(data.byteLength)) {
+      const isAwareness = data[0] === SyncMessage.awareness;
+      if (
+        !messages.take(1) ||
+        !bytes.take(data.byteLength) ||
+        (isAwareness && !awareness.take(1))
+      ) {
         log({ event: 'ws_rate_limited', ...base });
         ws.close(SyncCloseCode.rateLimited, 'rate limited');
         return;

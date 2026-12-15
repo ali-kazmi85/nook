@@ -9,8 +9,14 @@ import { MemoryStore } from '../test/memory-store';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { createMemoryBus, type Bus } from './bus';
-import { clientIp, createSyncGateway, parseSyncSlug, type GatewayOptions } from './gateway';
-import { decodeFrame, HEARTBEAT_FRAME, updateFrame } from './protocol';
+import {
+  clientIp,
+  createSyncGateway,
+  DEFAULT_MESSAGE_BUDGET,
+  parseSyncSlug,
+  type GatewayOptions,
+} from './gateway';
+import { awarenessFrame, decodeFrame, HEARTBEAT_FRAME, updateFrame } from './protocol';
 import { MAX_RESYNCS } from './room';
 
 const quiet = () => undefined;
@@ -192,13 +198,40 @@ describe('sync gateway', () => {
 
   it('closes with 4429 when a connection exceeds its message budget', async () => {
     const { server } = setup({
-      messageBudget: { messages: 5, messagesPerSecond: 1, bytes: 1e6, bytesPerSecond: 1e6 },
+      messageBudget: { ...DEFAULT_MESSAGE_BUDGET, messages: 5, messagesPerSecond: 1 },
     });
     const raw = await connect(`${(await server).url}/api/sync/room`);
 
     for (let i = 0; i < 10; i++) raw.ws.send(HEARTBEAT_FRAME);
 
     expect(await raw.closed).toEqual({ code: SyncCloseCode.rateLimited, reason: 'rate limited' });
+  });
+
+  it('gives awareness its own, tighter budget than other frames', async () => {
+    const { server } = setup({
+      messageBudget: { ...DEFAULT_MESSAGE_BUDGET, awareness: 3, awarenessPerSecond: 1 },
+    });
+    const url = `${(await server).url}/api/sync/room`;
+    const beats = await connect(url);
+    const cursors = await connect(url);
+    const presence = (clock: number) => {
+      const update = encoding.createEncoder();
+      encoding.writeVarUint(update, 1);
+      encoding.writeVarUint(update, 42);
+      encoding.writeVarUint(update, clock);
+      encoding.writeVarString(update, '{"cursor":[1,2]}');
+      return awarenessFrame(encoding.toUint8Array(update));
+    };
+
+    for (let i = 0; i < 10; i++) beats.ws.send(HEARTBEAT_FRAME);
+    for (let i = 1; i <= 10; i++) cursors.ws.send(presence(i));
+
+    expect(await cursors.closed).toEqual({
+      code: SyncCloseCode.rateLimited,
+      reason: 'rate limited',
+    });
+    await settle();
+    expect(beats.ws.readyState).toBe(WebSocket.OPEN);
   });
 
   it('closes with 4000 rotate after the rotation interval', async () => {
