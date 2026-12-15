@@ -17,8 +17,12 @@ export type ValidateDisplayNameResult =
 const NON_ALPHANUMERIC_RUN = /[^\p{L}\p{N}]+/gu;
 const EDGE_DASHES = /^-+|-+$/g;
 
-/** C0/C1 control characters plus bidi embeddings, overrides and isolates. */
-const UNSAFE_DISPLAY_CHARS = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu;
+/**
+ * C0/C1 controls, invisible zero-width and bidi marks (ZWJ is kept for emoji),
+ * line/paragraph separators, BOM, and bidi embeddings, overrides and isolates.
+ */
+const UNSAFE_DISPLAY_CHARS =
+  /[\p{Cc}\u061C\u200B\u200C\u200E\u200F\u2028-\u202E\u2066-\u2069\uFEFF]/gu;
 
 /** Length in Unicode code points, so astral characters count once. */
 function codePointLength(value: string): number {
