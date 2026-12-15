@@ -31,10 +31,28 @@ export async function withFreshDatabase(
     try {
       await use(url.toString());
     } finally {
-      await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);
+      await dropWhenIdle(admin, name);
     }
   } finally {
     await admin.end();
+  }
+}
+
+/**
+ * Drops a database once its sessions are gone. A closed pool's sockets can take a
+ * moment to disconnect, and `WITH (FORCE)` would kill them mid-close, surfacing
+ * as unhandled 57P01 errors on clients that no longer have listeners.
+ */
+async function dropWhenIdle(admin: pg.Client, name: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await admin.query(`DROP DATABASE ${name}`);
+      return;
+    } catch (error) {
+      // 55006 object_in_use: a session is still disconnecting.
+      if ((error as { code?: string }).code !== '55006' || attempt >= 100) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 }
 
