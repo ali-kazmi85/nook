@@ -17,6 +17,12 @@ export interface RateLimiter {
 /** ADR-007: WebSocket connections per IP. */
 export const WS_CONNECTIONS_PER_IP: RateLimit = { limit: 60, windowMs: 60_000 };
 
+/** ADR-007: board creations per IP. */
+export const BOARD_CREATIONS_PER_IP: RateLimit = { limit: 20, windowMs: 60_000 };
+
+/** ADR-007: REST requests per IP. */
+export const REST_REQUESTS_PER_IP: RateLimit = { limit: 120, windowMs: 60_000 };
+
 /** In-process sliding-window log, for local dev and tests (no `REDIS_URL`). */
 export function createMemoryRateLimiter(
   { limit, windowMs }: RateLimit,

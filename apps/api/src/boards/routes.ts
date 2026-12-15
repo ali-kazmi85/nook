@@ -1,0 +1,124 @@
+import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { z } from 'zod';
+import {
+  BOARD_NAME_INPUT_MAX_LENGTH,
+  BOARD_NAME_MAX_LENGTH,
+  boardDisplayName,
+  createBoardRequestSchema,
+  normalizeBoardName,
+  type BoardInfo,
+  type BoardNameError,
+  type CreateBoardResponse,
+} from '@nook/shared';
+import { apiError, rateLimited } from '../http/errors';
+import { BOARD_CREATIONS_PER_IP, REST_REQUESTS_PER_IP, type RateLimiter } from '../rate-limit';
+import type { BoardDirectory, BoardRecord } from './directory';
+
+/** Largest `POST /api/boards` body, in bytes. */
+export const MAX_BOARD_BODY_BYTES = 4 * 1024;
+
+export interface BoardsDeps {
+  directory: BoardDirectory;
+  /** ADR-007 REST limit, per client IP, on every boards request. */
+  requestLimiter: RateLimiter;
+  /** ADR-007 creation limit, per client IP, spent only when a board is actually created. */
+  creationLimiter: RateLimiter;
+  clientIp: (c: Context) => string;
+}
+
+const NAME_ERRORS: Record<BoardNameError, string> = {
+  empty: 'Board name is empty.',
+  'too-long': `Board names are at most ${BOARD_NAME_MAX_LENGTH} characters.`,
+  'no-letters-or-numbers': 'Board names need at least one letter or number.',
+};
+
+const slugParam = z.string().min(1).max(BOARD_NAME_INPUT_MAX_LENGTH);
+
+const JSON_CONTENT_TYPE = /^application\/json\s*(;|$)/i;
+
+/** The public view of a board: never its database id (CLAUDE.md rule 6). */
+function toBoardInfo({ slug, displayName }: BoardRecord): BoardInfo {
+  return { slug, displayName };
+}
+
+function log(event: string, fields: Record<string, unknown> = {}) {
+  console.log(JSON.stringify({ event, ...fields }));
+}
+
+/**
+ * `POST /boards` resolves a name to its board, creating it if absent (WB-01,
+ * WB-02); `GET /boards/:slug` returns its metadata or 404. `deps` returns null
+ * when there's no database, and every route then answers 503.
+ */
+export function boardsRoutes(deps: () => BoardsDeps | null) {
+  const app = new Hono<{ Variables: { deps: BoardsDeps } }>();
+
+  app.use('*', async (c, next) => {
+    c.header('Cache-Control', 'no-store');
+    const d = deps();
+    if (!d) return apiError(c, 503, 'unavailable', 'Boards are unavailable.');
+    if (!(await d.requestLimiter.hit(d.clientIp(c)))) {
+      log('rest_rate_limited');
+      return rateLimited(c, REST_REQUESTS_PER_IP);
+    }
+    c.set('deps', d);
+    await next();
+  });
+
+  app.post(
+    '/',
+    bodyLimit({
+      maxSize: MAX_BOARD_BODY_BYTES,
+      onError: (c) => apiError(c, 413, 'payload_too_large', 'Request body is too large.'),
+    }),
+    async (c) => {
+      if (!JSON_CONTENT_TYPE.test(c.req.header('content-type') ?? '')) {
+        return apiError(c, 415, 'unsupported_media_type', 'Send the body as application/json.');
+      }
+      let body: unknown;
+      try {
+        body = await c.req.json();
+      } catch {
+        return apiError(c, 400, 'invalid_request', 'Request body is not valid JSON.');
+      }
+      const request = createBoardRequestSchema.safeParse(body);
+      if (!request.success) {
+        return apiError(c, 400, 'invalid_request', 'Expected a body like { "name": "…" }.');
+      }
+      const name = normalizeBoardName(request.data.name);
+      if (!name.ok) return apiError(c, 400, 'invalid_board_name', NAME_ERRORS[name.reason]);
+
+      const { directory, creationLimiter, clientIp } = c.get('deps');
+      const existing = await directory.find(name.slug);
+      if (existing) {
+        return c.json({ ...toBoardInfo(existing), created: false } satisfies CreateBoardResponse);
+      }
+      if (!(await creationLimiter.hit(clientIp(c)))) {
+        log('board_create_rate_limited');
+        return rateLimited(c, BOARD_CREATIONS_PER_IP);
+      }
+      const { board, created } = await directory.createIfAbsent(
+        name.slug,
+        boardDisplayName(request.data.name),
+      );
+      if (created) log('board_create', { board_id: board.id });
+      return c.json(
+        { ...toBoardInfo(board), created } satisfies CreateBoardResponse,
+        created ? 201 : 200,
+      );
+    },
+  );
+
+  app.get('/:slug', async (c) => {
+    const param = slugParam.safeParse(c.req.param('slug'));
+    if (!param.success) return apiError(c, 400, 'invalid_board_name', NAME_ERRORS['too-long']);
+    const name = normalizeBoardName(param.data);
+    if (!name.ok) return apiError(c, 400, 'invalid_board_name', NAME_ERRORS[name.reason]);
+    const board = await c.get('deps').directory.find(name.slug);
+    if (!board) return apiError(c, 404, 'not_found', 'Board not found.');
+    return c.json(toBoardInfo(board) satisfies BoardInfo);
+  });
+
+  return app;
+}

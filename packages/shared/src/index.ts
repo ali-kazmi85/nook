@@ -15,6 +15,7 @@ export {
 } from './design';
 export {
   normalizeBoardName,
+  boardDisplayName,
   validateDisplayName,
   BOARD_NAME_MAX_LENGTH,
   DISPLAY_NAME_MAX_LENGTH,
@@ -24,6 +25,7 @@ export {
   type ValidateDisplayNameResult,
 } from './boardName';
 export * from './doc';
+export * from './boards';
 export { SyncMessage, SyncCloseCode, type SyncMessageType, type SyncCloseCodeValue } from './sync';
 export {
   presenceStateSchema,
