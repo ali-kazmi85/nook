@@ -14,7 +14,12 @@ export type DisplayNameError = 'empty' | 'too-long';
 export type ValidateDisplayNameResult =
   { ok: true; name: string } | { ok: false; reason: DisplayNameError };
 
-const NON_ALPHANUMERIC_RUN = /[^\p{L}\p{N}]+/gu;
+/** Runs of anything that isn't a letter, combining mark or number become `-`. */
+const SEPARATOR_RUN = /[^\p{L}\p{M}\p{N}]+/gu;
+/** Combining marks not attached to a letter or number (at the start or after a separator). */
+const ORPHAN_MARKS = /(?<![\p{L}\p{M}\p{N}])\p{M}+/gu;
+/** `İ` lowercases to `i` + U+0307 COMBINING DOT ABOVE; drop the dot so it matches `i`. */
+const DOTTED_I = /i\u0307/g;
 const EDGE_DASHES = /^-+|-+$/g;
 
 /**
@@ -30,16 +35,21 @@ function codePointLength(value: string): number {
 }
 
 /**
- * Turns a board name into its slug (ADR-006): NFKC, lowercase, trim, collapse
- * every run of non-letters/non-numbers to `-`, strip edge dashes.
- * `"  Design Sync "` → `design-sync`.
+ * Turns a board name into its slug (ADR-006): NFKC, lowercase, trim, fold
+ * `i` + U+0307 to `i`, drop orphaned combining marks, collapse every run of
+ * non-letters/non-marks/non-numbers to `-`, strip edge dashes.
+ * `"  Design Sync "` → `design-sync`, `"हिन्दी टीम"` → `हिन्दी-टीम`.
  */
 export function normalizeBoardName(input: string): NormalizeBoardNameResult {
   const trimmed = input.normalize('NFKC').toLowerCase().trim();
   if (trimmed.length === 0) return { ok: false, reason: 'empty' };
   if (codePointLength(trimmed) > BOARD_NAME_MAX_LENGTH) return { ok: false, reason: 'too-long' };
 
-  const slug = trimmed.replace(NON_ALPHANUMERIC_RUN, '-').replace(EDGE_DASHES, '');
+  const slug = trimmed
+    .replace(DOTTED_I, 'i')
+    .replace(ORPHAN_MARKS, '')
+    .replace(SEPARATOR_RUN, '-')
+    .replace(EDGE_DASHES, '');
   if (slug.length === 0) return { ok: false, reason: 'no-letters-or-numbers' };
   return { ok: true, slug };
 }

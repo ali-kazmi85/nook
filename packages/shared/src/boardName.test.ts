@@ -61,6 +61,67 @@ describe('normalizeBoardName', () => {
     expect(normalizeBoardName(input)).toEqual({ ok: false, reason });
   });
 
+  describe('combining marks (#37)', () => {
+    const ARABIC_HARAKAT = 'م\u064Eر\u0652ح\u064Eب\u064Bا';
+
+    it.each([
+      ['हिन्दी', 'हिन्दी'],
+      ['हिन्दी टीम', 'हिन्दी-टीम'],
+      ['ทีมออกแบบ', 'ทีมออกแบบ'],
+      ['ทีม ออกแบบ', 'ทีม-ออกแบบ'],
+      [ARABIC_HARAKAT, ARABIC_HARAKAT],
+      [`${ARABIC_HARAKAT} 2026`, `${ARABIC_HARAKAT}-2026`],
+      ['a\u0301\u0323b', 'ạ\u0301b'],
+    ])('keeps marks attached to letters: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it('no longer collides "हिन्दी" with "ह न द"', () => {
+      expect(normalizeBoardName('ह न द')).toEqual({ ok: true, slug: 'ह-न-द' });
+      expect(normalizeBoardName('हिन्दी')).not.toEqual(normalizeBoardName('ह न द'));
+    });
+
+    it.each([
+      ['İstanbul', 'istanbul'],
+      ['İSTANBUL', 'istanbul'],
+      ['i\u0307stanbul', 'istanbul'],
+      ['istanbul', 'istanbul'],
+    ])('folds the dotted capital I to plain i: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it.each([
+      ['\u0301abc', 'abc'],
+      ['a \u0301b', 'a-b'],
+      ['a-\u0301', 'a'],
+      ['a!\u0308\u0301!b', 'a-b'],
+      ['a🖌\uFE0Fb', 'a-b'],
+    ])('drops marks not attached to a letter or number: %j → %j', (input, slug) => {
+      expect(normalizeBoardName(input)).toEqual({ ok: true, slug });
+    });
+
+    it.each([['\u0301\u0301'], ['- \u0301 \u0308 -'], ['\u0E35\u0E48']])(
+      'rejects %j as having no letters or numbers',
+      (input) => {
+        expect(normalizeBoardName(input)).toEqual({ ok: false, reason: 'no-letters-or-numbers' });
+      },
+    );
+
+    it('is idempotent on its own output', () => {
+      for (const name of ['हिन्दी टीम', 'ทีม ออกแบบ', ARABIC_HARAKAT, 'İstanbul', 'a \u0301b']) {
+        const first = normalizeBoardName(name);
+        expect(first.ok).toBe(true);
+        if (first.ok) expect(normalizeBoardName(first.slug)).toEqual(first);
+      }
+    });
+
+    it('counts combining marks toward the 60-code-point limit', () => {
+      const name = 'हि'.repeat(BOARD_NAME_MAX_LENGTH / 2);
+      expect(normalizeBoardName(name)).toEqual({ ok: true, slug: name });
+      expect(normalizeBoardName(`${name}\u093F`)).toEqual({ ok: false, reason: 'too-long' });
+    });
+  });
+
   it('accepts exactly 60 characters, ignoring surrounding whitespace', () => {
     const name = 'a'.repeat(BOARD_NAME_MAX_LENGTH);
     expect(normalizeBoardName(`  ${name}  `)).toEqual({ ok: true, slug: name });
