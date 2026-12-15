@@ -19,6 +19,7 @@ describe('parseSyncRoom', () => {
     expect(parseSyncRoom('/api/sync/design-sync')).toBe('design-sync');
     expect(parseSyncRoom('/api/sync/caf%C3%A9-2')).toBe('café-2');
     expect(parseSyncRoom('/api/sync/room/')).toBe('room');
+    expect(parseSyncRoom(`/api/sync/${encodeURIComponent('हिन्दी-टीम')}`)).toBe('हिन्दी-टीम');
   });
 
   it('rejects anything that is not already a normalized board slug', () => {
@@ -33,6 +34,8 @@ describe('parseSyncRoom', () => {
       `/api/sync/${'a'.repeat(61)}`,
       '/api/sync/Design',
       '/api/sync/%EF%BD%84esign',
+      '/api/sync/i%CC%87stanbul',
+      '/api/sync/design%EF%B8%8Fsync',
       '/api/health',
     ]) {
       expect(parseSyncRoom(url), url).toBeNull();
