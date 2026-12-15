@@ -48,7 +48,7 @@ Label text is a darker shade of the dot so it meets WCAG AA (≥ 4.5:1 on the pi
 ## Typography
 | Role | Font | Weight | Size |
 |---|---|---|---|
-| Display (landing hero, empty-state title) | Fraunces | 500 | 40–60px, tight leading (~1.05) |
+| Display (landing hero, empty-state title) | Fraunces | 500 | 40–68px, tight leading (~1.05). The landing hero is 68px at desktop width, matching `01-landing.png` |
 | Board title (top bar, canvas headings) | Fraunces | 500 | 19–34px |
 | Body and notes | Inter | 400 | 15–18px |
 | Labels and UI | Inter | 600 | 12–14px |
@@ -67,6 +67,7 @@ Load Fraunces and Inter yourself (`@fontsource-variable/fraunces`, `@fontsource-
 - **Dark button**: ink background, white text ("Export ▾").
 - **Secondary button**: surface background, 1px line border, ink text, optional leading icon ("Copy link").
 - **Input**: surface, 1px line border, 10px radius, 16px text. Label above in Inter 600 13px. Helper text below in muted ink, with the dynamic part in ink bold ("Opens nook.app/b/**design-sync**").
+- **Input error state**: reuses the Offline status tokens: border `--status-offline-dot`, message below the input in Inter 600 13px `--status-offline-text`, `aria-invalid` set and the message linked via `aria-describedby`.
 - **Status pill**: see table above. Dot plus label.
 - **Avatar stack**: 32px circles in participant colors with white initials, overlapping by −8px, followed by "N here" / "Just you so far" in muted ink.
 - **Live cursor**: arrow pointer in the participant color, with a rounded name tag below-right (white Inter 600 12px on participant color).

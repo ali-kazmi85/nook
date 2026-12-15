@@ -203,7 +203,7 @@ test('rate limiting shows an error toast and keeps the form', async ({ page }) =
   await enter(page).click();
 
   await expect(toasts(page).getByRole('alert')).toHaveText(
-    'Too many new boards right now. Try again in 1 minute.',
+    'Too many tries right now. Try again in 1 minute.',
   );
   await expect(page).toHaveURL('/');
   await expect(enter(page)).toHaveText('Enter the nook');
@@ -227,6 +227,38 @@ test('an unavailable API shows an error toast', async ({ page }) => {
     "Couldn't reach nook. Check your connection and try again.",
   );
   await expect(page).toHaveURL('/');
+});
+
+test('a server failure shows a server-side error toast', async ({ page }) => {
+  await page.route('/api/boards', (route) =>
+    route.fulfill({
+      status: 500,
+      json: { error: { code: 'internal', message: 'Internal error' } },
+    }),
+  );
+
+  await boardName(page).fill('Broken');
+  await yourName(page).fill('Ali');
+  await enter(page).click();
+
+  await expect(toasts(page).getByRole('alert')).toHaveText(
+    'Something went wrong on our side. Try again.',
+  );
+  await expect(page).toHaveURL('/');
+});
+
+test('a pasted name over the raw input limit shows an inline error and does not submit', async ({
+  page,
+}) => {
+  const posts = trackBoardPosts(page);
+  await boardName(page).fill(`Retro${' '.repeat(240)}`);
+  await yourName(page).fill('Ali');
+  await enter(page).click();
+
+  await expect(boardName(page)).toHaveAccessibleDescription(
+    /^Board names can be up to 60 characters\./,
+  );
+  expect(posts).toEqual([]);
 });
 
 test("the server's invalid-name message shows inline", async ({ page }) => {

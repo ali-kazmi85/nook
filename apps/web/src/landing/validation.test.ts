@@ -39,13 +39,24 @@ describe('validateJoinForm', () => {
   });
 });
 
+describe('validateJoinForm raw length', () => {
+  it('rejects raw names the API would refuse even if they normalize short enough', () => {
+    const padded = `${'a'.repeat(10)}${' '.repeat(240)}`;
+    expect(validateJoinForm(padded, 'Ali')).toEqual({
+      ok: false,
+      errors: { boardName: 'Board names can be up to 60 characters.' },
+    });
+    expect(validateJoinForm(`${'a'.repeat(10)}${' '.repeat(230)}`, 'Ali').ok).toBe(true);
+  });
+});
+
 describe('rateLimitMessage', () => {
   it.each([
-    [null, 'Too many new boards right now. Try again in a minute.'],
-    [1, 'Too many new boards right now. Try again in 1 second.'],
-    [30, 'Too many new boards right now. Try again in 30 seconds.'],
-    [60, 'Too many new boards right now. Try again in 1 minute.'],
-    [61, 'Too many new boards right now. Try again in 2 minutes.'],
+    [null, 'Too many tries right now. Try again in a minute.'],
+    [1, 'Too many tries right now. Try again in 1 second.'],
+    [30, 'Too many tries right now. Try again in 30 seconds.'],
+    [60, 'Too many tries right now. Try again in 1 minute.'],
+    [61, 'Too many tries right now. Try again in 2 minutes.'],
   ])('retry after %s', (seconds, message) => {
     expect(rateLimitMessage(seconds)).toBe(message);
   });

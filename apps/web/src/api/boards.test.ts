@@ -66,14 +66,36 @@ describe('resolveBoard', () => {
 
   it.each([
     ['a 503', async () => Response.json(errorBody('unavailable', 'Down'), { status: 503 })],
-    ['a 500', async () => new Response('oops', { status: 500 })],
-    ['a 400 without the error shape', async () => new Response('bad', { status: 400 })],
-    ['a malformed success body', async () => Response.json({ slug: '' })],
     ['a network failure', async () => Promise.reject(new TypeError('Failed to fetch'))],
   ])('reports %s as unavailable', async (_label, impl) => {
     stubFetch(impl);
 
     await expect(resolveBoard('a')).resolves.toEqual({ ok: false, kind: 'unavailable' });
+  });
+
+  it.each([
+    ['a 500', async () => Response.json(errorBody('internal', 'Oops'), { status: 500 })],
+    [
+      'a 413',
+      async () => Response.json(errorBody('payload_too_large', 'Too big'), { status: 413 }),
+    ],
+    [
+      'a 415',
+      async () => Response.json(errorBody('unsupported_media_type', 'JSON'), { status: 415 }),
+    ],
+    [
+      'a 400 invalid_request',
+      async () =>
+        Response.json(errorBody('invalid_request', 'Expected a body like { "name": "…" }'), {
+          status: 400,
+        }),
+    ],
+    ['a 400 without the error shape', async () => new Response('bad', { status: 400 })],
+    ['a malformed success body', async () => Response.json({ slug: '' })],
+  ])('reports %s as a server error', async (_label, impl) => {
+    stubFetch(impl);
+
+    await expect(resolveBoard('a')).resolves.toEqual({ ok: false, kind: 'server-error' });
   });
 
   it('rethrows when aborted', async () => {

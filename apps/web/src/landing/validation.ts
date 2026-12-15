@@ -1,4 +1,5 @@
 import {
+  BOARD_NAME_INPUT_MAX_LENGTH,
   BOARD_NAME_MAX_LENGTH,
   DISPLAY_NAME_MAX_LENGTH,
   normalizeBoardName,
@@ -32,7 +33,11 @@ export type JoinFormValidation =
  * ADR-007). The server stays authoritative; this only gives instant feedback.
  */
 export function validateJoinForm(boardName: string, displayName: string): JoinFormValidation {
-  const board = normalizeBoardName(boardName);
+  // The API rejects raw names over this before normalizing (invalid_request), so mirror it.
+  const board =
+    boardName.length > BOARD_NAME_INPUT_MAX_LENGTH
+      ? ({ ok: false, reason: 'too-long' } as const)
+      : normalizeBoardName(boardName);
   const name = validateDisplayName(displayName);
   if (board.ok && name.ok) {
     return { ok: true, boardName, slug: board.slug, displayName: name.name };
@@ -45,14 +50,16 @@ export function validateJoinForm(boardName: string, displayName: string): JoinFo
 
 /** Toast copy for a 429; the wait is rounded up to whole minutes past a minute. */
 export function rateLimitMessage(retryAfterSeconds: number | null): string {
-  if (retryAfterSeconds === null) return 'Too many new boards right now. Try again in a minute.';
+  if (retryAfterSeconds === null) return 'Too many tries right now. Try again in a minute.';
   if (retryAfterSeconds < 60) {
     const unit = retryAfterSeconds === 1 ? 'second' : 'seconds';
-    return `Too many new boards right now. Try again in ${retryAfterSeconds} ${unit}.`;
+    return `Too many tries right now. Try again in ${retryAfterSeconds} ${unit}.`;
   }
   const minutes = Math.ceil(retryAfterSeconds / 60);
   const unit = minutes === 1 ? 'minute' : 'minutes';
-  return `Too many new boards right now. Try again in ${minutes} ${unit}.`;
+  return `Too many tries right now. Try again in ${minutes} ${unit}.`;
 }
 
 export const UNAVAILABLE_MESSAGE = "Couldn't reach nook. Check your connection and try again.";
+
+export const SERVER_ERROR_MESSAGE = 'Something went wrong on our side. Try again.';
