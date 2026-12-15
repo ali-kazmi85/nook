@@ -1,0 +1,184 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import * as Y from 'yjs';
+import { createDb, type DbHandle } from './client';
+import {
+  appendUpdate,
+  compact,
+  createBoardIfAbsent,
+  getBoardBySlug,
+  loadBoardState,
+} from './repository';
+import { boardSnapshots, boardUpdates, boards } from './schema';
+
+const databaseUrl = process.env.DATABASE_URL;
+
+/** Records every update a doc emits, the way the gateway receives them. */
+function recordingDoc() {
+  const doc = new Y.Doc();
+  const updates: Uint8Array[] = [];
+  doc.on('update', (u: Uint8Array) => updates.push(u));
+  return { doc, updates };
+}
+
+function editBoard(doc: Y.Doc) {
+  const objects = doc.getMap<Y.Map<unknown>>('objects');
+  for (let i = 0; i < 5; i++) {
+    doc.transact(() => {
+      const note = new Y.Map<unknown>();
+      note.set('type', 'sticky');
+      note.set('x', i * 10);
+      const text = new Y.Text();
+      text.insert(0, `note ${i}`);
+      note.set('text', text);
+      objects.set(`obj-${i}`, note);
+    });
+  }
+  doc.transact(() => objects.get('obj-1')?.set('x', 999));
+  doc.transact(() => objects.delete('obj-3'));
+  doc.getMap('meta').set('title', 'Design Sync');
+}
+
+/** Board content as plain JSON (shared types must be read through the getters). */
+function contentOf(doc: Y.Doc) {
+  return {
+    objects: doc.getMap('objects').toJSON(),
+    meta: doc.getMap('meta').toJSON(),
+    scratch: doc.getText('scratch').toString(),
+  };
+}
+
+function docFrom(update: Uint8Array): Y.Doc {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, update);
+  return doc;
+}
+
+const uniqueSlug = (prefix: string) => `${prefix}-${randomUUID()}`;
+
+describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
+  let handle: DbHandle;
+
+  beforeAll(() => {
+    handle = createDb(databaseUrl as string);
+  });
+
+  afterAll(async () => {
+    await handle.close();
+  });
+
+  it('getBoardBySlug returns undefined for an unknown slug', async () => {
+    expect(await getBoardBySlug(handle.db, uniqueSlug('missing'))).toBeUndefined();
+  });
+
+  it('createBoardIfAbsent is idempotent under 20 concurrent calls', async () => {
+    const slug = uniqueSlug('race');
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => createBoardIfAbsent(handle.db, slug, `Race ${i}`)),
+    );
+
+    const rows = await handle.db.select().from(boards).where(eq(boards.slug, slug));
+    expect(rows).toHaveLength(1);
+    expect(results.filter((r) => r.created)).toHaveLength(1);
+    expect(new Set(results.map((r) => r.board.id))).toEqual(new Set([rows[0]?.id]));
+
+    const winner = results.find((r) => r.created)?.board.displayName;
+    expect(results.every((r) => r.board.displayName === winner)).toBe(true);
+    expect((await getBoardBySlug(handle.db, slug))?.id).toBe(rows[0]?.id);
+  });
+
+  it('append + load round-trips a Yjs doc', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('roundtrip'), 'Roundtrip');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+
+    const seqs: number[] = [];
+    for (const u of updates) seqs.push(await appendUpdate(handle.db, board.id, u, 'client-a'));
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.seq).toBe(seqs.at(-1));
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
+    expect((await getBoardBySlug(handle.db, board.slug))?.lastSeq).toBe(seqs.at(-1));
+  });
+
+  it('loads an empty doc for a board with no updates', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('empty'), 'Empty');
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.seq).toBe(0);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(new Y.Doc()));
+  });
+
+  it('compaction yields an identical doc state and removes the compacted rows', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('compact'), 'Compact');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+    const before = await loadBoardState(handle.db, board.id);
+
+    expect(await compact(handle.db, board.id)).toBe(updates.length);
+
+    const after = await loadBoardState(handle.db, board.id);
+    expect(after.seq).toBe(before.seq);
+    expect(contentOf(docFrom(after.update))).toEqual(contentOf(doc));
+    expect(Y.encodeStateVector(docFrom(after.update))).toEqual(Y.encodeStateVector(doc));
+
+    const remaining = await handle.db
+      .select()
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, board.id));
+    expect(remaining).toHaveLength(0);
+    const [snapshot] = await handle.db
+      .select()
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, board.id));
+    expect(snapshot?.uptoSeq).toBe(before.seq);
+
+    expect(await compact(handle.db, board.id)).toBe(0);
+  });
+
+  it('keeps updates appended after a compaction and folds them into the next one', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('tail'), 'Tail');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+    await compact(handle.db, board.id);
+
+    const later = updates.length;
+    doc.getMap('meta').set('title', 'Renamed');
+    doc.getMap<Y.Map<unknown>>('objects').get('obj-0')?.set('color', 'mint');
+    for (const u of updates.slice(later)) await appendUpdate(handle.db, board.id, u);
+
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+    expect(await compact(handle.db, board.id)).toBe(2);
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+  });
+
+  it('loses no update when appends race with compaction', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('concurrent'), 'Busy');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const text = doc.getText('scratch');
+    for (let i = 0; i < 30; i++) text.insert(text.length, String(i % 10));
+
+    await Promise.all([
+      ...updates.map((u) => appendUpdate(handle.db, board.id, u)),
+      compact(handle.db, board.id),
+      compact(handle.db, board.id),
+    ]);
+    await compact(handle.db, board.id);
+
+    const loaded = docFrom((await loadBoardState(handle.db, board.id)).update);
+    expect(contentOf(loaded)).toEqual(contentOf(doc));
+    expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(doc));
+  });
+
+  it('appendUpdate rejects an unknown board', async () => {
+    await expect(appendUpdate(handle.db, randomUUID(), new Uint8Array([0, 0]))).rejects.toThrow();
+  });
+});
