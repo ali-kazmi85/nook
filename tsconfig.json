@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "types": ["node"]
+  },
+  "include": [
+    "vitest.config.ts",
+    "eslint.config.js",
+    "scripts/**/*.mjs",
+    "apps/api/vitest.config.ts",
+    "packages/shared/vitest.config.ts"
+  ]
+}

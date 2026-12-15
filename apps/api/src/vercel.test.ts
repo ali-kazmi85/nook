@@ -6,8 +6,14 @@ import handler from './vercel';
 describe('Vercel function handler', () => {
   let server: Server | undefined;
 
-  afterEach(() => {
-    server?.close();
+  afterEach(async () => {
+    const running = server;
+    server = undefined;
+    if (!running) return;
+    running.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      running.close((error) => (error ? reject(error) : resolve())),
+    );
   });
 
   it('serves /api/health as a Node request listener', async () => {

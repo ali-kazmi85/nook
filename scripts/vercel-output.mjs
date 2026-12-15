@@ -7,6 +7,7 @@ const root = new URL('../', import.meta.url);
 const out = new URL('.vercel/output/', root);
 const apiFunc = new URL('functions/api.func/', out);
 
+/** @type {(url: URL, data: unknown) => Promise<void>} */
 const writeJson = (url, data) => writeFile(url, `${JSON.stringify(data, null, 2)}\n`);
 
 await rm(out, { recursive: true, force: true });
