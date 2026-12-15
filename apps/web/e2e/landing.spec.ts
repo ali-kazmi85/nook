@@ -80,7 +80,7 @@ test.describe('with the real API', () => {
     await enter(page).click();
 
     await expect(page).toHaveURL(`/b/design-sync-${id}`);
-    await expect(page.getByRole('heading', { name: `design-sync-${id}` })).toBeVisible();
+    await expect(page.getByRole('heading', { name: `Design Sync ${id}` })).toBeVisible();
     const stored = await page.evaluate(() => [
       sessionStorage.getItem('nook:display-name'),
       localStorage.getItem('nook:display-name'),

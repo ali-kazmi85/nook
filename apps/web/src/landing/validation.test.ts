@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { rateLimitMessage, validateJoinForm } from './validation';
+import {
+  rateLimitMessage,
+  requestFailureMessage,
+  SERVER_ERROR_MESSAGE,
+  UNAVAILABLE_MESSAGE,
+  validateJoinForm,
+} from './validation';
 
 describe('validateJoinForm', () => {
   it('accepts a valid form and returns the slug and cleaned name', () => {
@@ -59,5 +65,15 @@ describe('rateLimitMessage', () => {
     [61, 'Too many tries right now. Try again in 2 minutes.'],
   ])('retry after %s', (seconds, message) => {
     expect(rateLimitMessage(seconds)).toBe(message);
+  });
+});
+
+describe('requestFailureMessage', () => {
+  it('maps each failure to its toast copy', () => {
+    expect(requestFailureMessage({ ok: false, kind: 'rate-limited', retryAfterSeconds: 5 })).toBe(
+      rateLimitMessage(5),
+    );
+    expect(requestFailureMessage({ ok: false, kind: 'unavailable' })).toBe(UNAVAILABLE_MESSAGE);
+    expect(requestFailureMessage({ ok: false, kind: 'server-error' })).toBe(SERVER_ERROR_MESSAGE);
   });
 });
