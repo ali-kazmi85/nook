@@ -19,9 +19,7 @@ export type ResolveBoardResult =
   | BoardsRequestFailure;
 
 export type LookupBoardResult =
-  | { ok: true; board: BoardInfo }
-  | { ok: false; kind: 'not-found' }
-  | BoardsRequestFailure;
+  { ok: true; board: BoardInfo } | { ok: false; kind: 'not-found' } | BoardsRequestFailure;
 
 function retryAfterSeconds(res: Response): number | null {
   const value = Number(res.headers.get('Retry-After'));

@@ -37,7 +37,10 @@ export function resolveLocation(pathname: string): ResolvedLocation {
     const name = normalizeBoardName(route.slug);
     if (name.ok) {
       const path = boardPath(name.slug);
-      return { route: { name: 'board', slug: name.slug }, redirect: path === pathname ? null : path };
+      return {
+        route: { name: 'board', slug: name.slug },
+        redirect: path === pathname ? null : path,
+      };
     }
   }
   return { route: { name: 'landing' }, redirect: pathname === '/' ? null : '/' };

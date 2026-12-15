@@ -121,7 +121,9 @@ describe('lookupBoard', () => {
   });
 
   it('reports a missing board as not found', async () => {
-    stubFetch(async () => Response.json(errorBody('not_found', 'Board not found.'), { status: 404 }));
+    stubFetch(async () =>
+      Response.json(errorBody('not_found', 'Board not found.'), { status: 404 }),
+    );
 
     await expect(lookupBoard('nope')).resolves.toEqual({ ok: false, kind: 'not-found' });
   });
