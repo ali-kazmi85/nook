@@ -223,6 +223,40 @@ describe('getObjectsSorted', () => {
   });
 
   it.each([
+    ['a Y.XmlText', () => new Y.XmlText('hello')],
+    [
+      'an embed',
+      () => {
+        const text = new Y.Text('hello');
+        text.insertEmbed(5, { image: 'x'.repeat(20_000) });
+        return text;
+      },
+    ],
+    [
+      'formatted text',
+      () => {
+        const text = new Y.Text();
+        text.insert(0, 'hello', { bold: true });
+        return text;
+      },
+    ],
+  ])('skips a note whose text is %s', (_, makeText) => {
+    const doc = new Y.Doc();
+    const id = createObject(doc, newObjects.sticky);
+    getObjectsMap(doc).get(id)?.set('text', makeText());
+    expect(getObject(doc, id)).toBeNull();
+    expect(getObjectText(doc, id)).toBeNull();
+    expect(getObjectsSorted(doc)).toEqual([]);
+  });
+
+  it('skips a note once someone formats its text', () => {
+    const doc = new Y.Doc();
+    const id = createObject(doc, newObjects.sticky);
+    getObjectText(doc, id)?.format(0, 4, { bold: true });
+    expect(getObject(doc, id)).toBeNull();
+  });
+
+  it.each([
     ['color as a Y.Text', 'color', () => new Y.Text('ink')],
     ['points as a Y.Array', 'points', () => Y.Array.from([0, 0, 10, 10])],
     ['x as a Y.Map', 'x', () => new Y.Map()],

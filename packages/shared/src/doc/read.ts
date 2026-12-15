@@ -13,6 +13,13 @@ export function getObjectsMap(doc: Y.Doc): Y.Map<ObjectMap> {
   return doc.getMap<ObjectMap>(OBJECTS_KEY);
 }
 
+/** A Y.Text holding only unformatted characters: no subclass, embeds or attributes. */
+function isPlainYText(value: unknown): value is Y.Text {
+  if (!(value instanceof Y.Text) || value.constructor !== Y.Text) return false;
+  const delta: { insert: unknown; attributes?: unknown }[] = value.toDelta();
+  return delta.every((op) => typeof op.insert === 'string' && op.attributes === undefined);
+}
+
 /** Parses one stored object. Returns null for anything that does not match the schema. */
 export function parseObjectMap(id: string, map: unknown): BoardObject | null {
   if (!(map instanceof Y.Map)) return null;
@@ -20,7 +27,7 @@ export function parseObjectMap(id: string, map: unknown): BoardObject | null {
   for (const [key, value] of map.entries()) {
     if (key !== 'text' && value instanceof Y.AbstractType) return null;
   }
-  const hasYText = map.get('text') instanceof Y.Text;
+  const hasYText = isPlainYText(map.get('text'));
   if (typeof type === 'string' && TEXT_OBJECT_TYPES.has(type as BoardObject['type']) !== hasYText) {
     return null;
   }
@@ -35,7 +42,7 @@ export function getObject(doc: Y.Doc, id: string): BoardObject | null {
 /** The live Y.Text of a sticky, text or shape label, for binding to an editor. */
 export function getObjectText(doc: Y.Doc, id: string): Y.Text | null {
   const text = getObjectsMap(doc).get(id)?.get('text');
-  return text instanceof Y.Text ? text : null;
+  return isPlainYText(text) ? text : null;
 }
 
 /** Back-to-front order: by z key, then by id so equal keys still sort the same everywhere. */

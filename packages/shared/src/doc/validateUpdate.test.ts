@@ -131,4 +131,12 @@ describe('validateDocUpdate', () => {
     const update = updateFrom(doc, (d) => deleteObjects(d, ids));
     expect(validateDocUpdate(update)).toEqual({ ok: false, reason: 'missing-deps' });
   });
+
+  it('rejects an embed hidden in note text', () => {
+    const { doc, ids, state } = boardWith('sticky');
+    const update = updateFrom(doc, (d) =>
+      getObjectText(d, ids[0] ?? '')?.insertEmbed(0, { blob: 'x'.repeat(20_000) }),
+    );
+    expect(validateDocUpdate(update, state)).toEqual({ ok: false, reason: 'invalid-object' });
+  });
 });
