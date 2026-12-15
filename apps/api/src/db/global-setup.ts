@@ -1,9 +1,10 @@
 import { createDb } from './client';
 import { migrateDb } from './migrate';
+import { testDatabaseUrl } from './test-database';
 
-/** Applies migrations once before the DB integration tests (only when DATABASE_URL is set). */
+/** Applies migrations once before the DB integration tests, against a localhost DB only. */
 export default async function setup(): Promise<void> {
-  const url = process.env.DATABASE_URL;
+  const url = testDatabaseUrl();
   if (!url) return;
   const handle = createDb(url);
   try {
