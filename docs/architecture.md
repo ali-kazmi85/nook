@@ -51,6 +51,7 @@ Tables (Drizzle, Neon):
 - `board_updates(seq bigserial pk, board_id uuid fk, update bytea, origin text, created_at)`, index `(board_id, seq)`
 - `board_snapshots(board_id uuid pk, state bytea, upto_seq bigint, updated_at)`
 Compaction: when a board has more than 500 updates since its last snapshot, the gateway (or a Vercel Schedule) merges them into a new snapshot and deletes the compacted rows **in one transaction**. Snapshot and tail are both durable, so a server restart loses nothing (AC-09). Incremental writes satisfy PRD 4.5.
+Concurrency (T03): appends and compaction both take `SELECT … FOR UPDATE` on the board row. `bigserial` assigns a seq before commit, so without the lock an append could take seq N, a compaction could snapshot `upto_seq > N`, and N would then commit below the snapshot and never be loaded. The trade-off is accepted: appends to one board are serialized (different boards are not). Don't remove the lock for throughput. Loads read the snapshot and the tail in one `REPEATABLE READ` transaction, so a compaction committing mid-load can't hide rows.
 
 ### ADR-005: Undo is per participant. *Accepted* (PRD open decision 4)
 `Y.UndoManager` tracks only `LOCAL_ORIGIN` transactions. Undo never reverts someone else's work. Capture timeout: 500 ms, so a drag is one undo step.

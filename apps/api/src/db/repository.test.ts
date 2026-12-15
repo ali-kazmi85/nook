@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
+import pg from 'pg';
 import * as Y from 'yjs';
 import {
   createObject,
@@ -18,8 +19,9 @@ import {
   loadBoardState,
 } from './repository';
 import { boardSnapshots, boardUpdates, boards } from './schema';
+import { testDatabaseUrl } from './test-database';
 
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = testDatabaseUrl();
 
 /** Records every update a doc emits, the way the gateway receives them. */
 function recordingDoc() {
@@ -63,6 +65,19 @@ function docFrom(update: Uint8Array): Y.Doc {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, update);
   return doc;
+}
+
+/** Resolves once another session is waiting on a lock involving board_updates. */
+async function waitForLockWaiter(client: pg.Client): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    const { rows } = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_stat_activity
+       WHERE wait_event_type = 'Lock' AND query ILIKE '%board_updates%' AND pid <> pg_backend_pid()`,
+    );
+    if ((rows[0]?.n ?? 0) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('loader never blocked on board_updates');
 }
 
 const uniqueSlug = (prefix: string) => `${prefix}-${randomUUID()}`;
@@ -186,6 +201,38 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     const loaded = docFrom((await loadBoardState(handle.db, board.id)).update);
     expect(contentOf(loaded)).toEqual(contentOf(doc));
     expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(doc));
+  });
+
+  it('loads complete state when a compaction commits between its reads', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('load-race'), 'Load race');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const half = Math.floor(updates.length / 2);
+    for (const u of updates.slice(0, half)) await appendUpdate(handle.db, board.id, u);
+    await compact(handle.db, board.id);
+    for (const u of updates.slice(half)) await appendUpdate(handle.db, board.id, u);
+
+    // A second connection holds board_updates locked, so the loader reads the old
+    // snapshot and then blocks on the tail; meanwhile that connection compacts and commits.
+    const compactor = new pg.Client({ connectionString: databaseUrl });
+    await compactor.connect();
+    try {
+      await compactor.query('BEGIN');
+      await compactor.query('LOCK TABLE board_updates IN ACCESS EXCLUSIVE MODE');
+      const loading = loadBoardState(handle.db, board.id);
+      await waitForLockWaiter(compactor);
+      await compactor.query(
+        `UPDATE board_snapshots SET state = $2, upto_seq = (SELECT last_seq FROM boards WHERE id = $1)
+         WHERE board_id = $1`,
+        [board.id, Buffer.from(Y.encodeStateAsUpdate(doc))],
+      );
+      await compactor.query('DELETE FROM board_updates WHERE board_id = $1', [board.id]);
+      await compactor.query('COMMIT');
+
+      expect(contentOf(docFrom((await loading).update))).toEqual(contentOf(doc));
+    } finally {
+      await compactor.end();
+    }
   });
 
   it('appendUpdate rejects an unknown board', async () => {

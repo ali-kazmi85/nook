@@ -38,8 +38,13 @@ export async function createBoardIfAbsent(
 }
 
 /**
- * Appends one Yjs update and returns its seq. The board row lock serializes
- * appends with compaction, so an update can never commit below a snapshot's upto_seq.
+ * Appends one Yjs update and returns its seq.
+ *
+ * The board row lock is required, not an optimization target (ADR-004): bigserial
+ * hands out seqs before commit, so without it an append could take seq N, a
+ * compaction could snapshot upto_seq > N, and then N would commit below the
+ * snapshot and never be loaded. The cost is that appends to one board are
+ * serialized; appends to different boards are not.
  */
 export async function appendUpdate(
   db: Db,
@@ -86,9 +91,16 @@ async function readState(db: Db, boardId: string): Promise<BoardState & { tail: 
   };
 }
 
-/** Latest snapshot plus every update after it, merged into one Yjs update. */
+/**
+ * Latest snapshot plus every update after it, merged into one Yjs update. Both reads
+ * share one REPEATABLE READ snapshot: otherwise a compaction committing between them
+ * could pair an old snapshot with a tail whose rows were already deleted.
+ */
 export async function loadBoardState(db: Db, boardId: string): Promise<BoardState> {
-  const { update, seq } = await readState(db, boardId);
+  const { update, seq } = await db.transaction((tx) => readState(tx, boardId), {
+    isolationLevel: 'repeatable read',
+    accessMode: 'read only',
+  });
   return { update, seq };
 }
 
