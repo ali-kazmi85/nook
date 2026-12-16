@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
-import * as Y from 'yjs';
-import type { Tool, ToolContext, ToolPointerEvent } from '@/tools/tools';
+import { describe, expect, it } from 'vitest';
+import { testToolContext } from '@/test/toolContext';
+import type { Tool, ToolPointerEvent } from '@/tools/tools';
 import { ToolGesture } from './toolGesture';
 
-const context: ToolContext = { doc: new Y.Doc(), objects: [], edit: vi.fn(), setTool: vi.fn() };
+const { ctx: context } = testToolContext();
 
 const at = (pointerId = 1): ToolPointerEvent => ({
   pointerId,
@@ -60,6 +60,18 @@ describe('ToolGesture', () => {
     expect(tool.calls).toEqual(['down:1', 'cancel:1']);
     // And the next press starts a new gesture.
     expect(gesture.down(at(2), tool, false, context)).toBe(true);
+  });
+
+  it('abort cancels an open gesture once, and does nothing without one', () => {
+    const tool = recordingTool();
+    const gesture = new ToolGesture();
+    gesture.abort(context);
+    gesture.down(at(3), tool, false, context);
+    gesture.move(at(3), context);
+    gesture.abort(context);
+    gesture.abort(context);
+    expect(tool.calls).toEqual(['down:3', 'move:3', 'cancel:3']);
+    expect(gesture.isActive(3)).toBe(false);
   });
 
   it('ignores other pointers and presses that are not the tool’s', () => {

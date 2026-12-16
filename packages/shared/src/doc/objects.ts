@@ -56,21 +56,14 @@ export function createObject(
   return object.id;
 }
 
+type PropChange = [key: string, value: unknown];
+
 /**
- * Sets the given props on one object. Only changed props are written, so concurrent
- * edits to other props survive. Returns false if the object does not exist.
- * Throws for keys outside `PatchableKey` (id, type, z, text) and for stroke points,
- * which are immutable once committed (ADR-002).
+ * Checks a patch against the stored object and returns the props it changes. Throws
+ * for keys outside `PatchableKey` (id, type, z, text), for stroke points (immutable
+ * once committed, ADR-002) and for a result that doesn't fit the schema.
  */
-export function updateObject(
-  doc: Y.Doc,
-  id: string,
-  patch: ObjectPatch,
-  origin: unknown = LOCAL_ORIGIN,
-): boolean {
-  const current = getObject(doc, id);
-  const map = getObjectsMap(doc).get(id);
-  if (!current || !map) return false;
+function changesFor(current: BoardObject, patch: ObjectPatch): PropChange[] {
   const keys = Object.keys(patch);
   if (!keys.every(isPatchableKey) || (current.type === 'stroke' && keys.includes('points'))) {
     throw new BoardDocError('invalid-object');
@@ -79,9 +72,53 @@ export function updateObject(
     ([key, value]) => value !== undefined && value !== current[key as keyof BoardObject],
   );
   validate({ ...current, ...Object.fromEntries(changes) });
-  if (changes.length === 0) return true;
-  doc.transact(() => changes.forEach(([key, value]) => map.set(key, value)), origin);
-  return true;
+  return changes;
+}
+
+/**
+ * Sets the given props on one object. Only changed props are written, so concurrent
+ * edits to other props survive. Returns false if the object does not exist.
+ * Throws like `updateObjects`.
+ */
+export function updateObject(
+  doc: Y.Doc,
+  id: string,
+  patch: ObjectPatch,
+  origin: unknown = LOCAL_ORIGIN,
+): boolean {
+  return updateObjects(doc, [{ id, patch }], origin) === 1;
+}
+
+export interface ObjectUpdate {
+  id: string;
+  patch: ObjectPatch;
+}
+
+/**
+ * Applies patches to several objects in one transaction (a move or transform of a
+ * selection). Every patch is checked before anything is written, so a rejected call
+ * leaves the doc untouched. Missing objects are skipped; returns how many existed.
+ * Throws for keys outside `PatchableKey` (id, type, z, text) and for stroke points,
+ * which are immutable once committed (ADR-002).
+ */
+export function updateObjects(
+  doc: Y.Doc,
+  updates: readonly ObjectUpdate[],
+  origin: unknown = LOCAL_ORIGIN,
+): number {
+  const objects = getObjectsMap(doc);
+  const writes: [ObjectMap, PropChange[]][] = [];
+  for (const { id, patch } of updates) {
+    const current = getObject(doc, id);
+    const map = objects.get(id);
+    if (current && map) writes.push([map, changesFor(current, patch)]);
+  }
+  if (writes.some(([, changes]) => changes.length > 0)) {
+    doc.transact(() => {
+      for (const [map, changes] of writes) changes.forEach(([key, value]) => map.set(key, value));
+    }, origin);
+  }
+  return writes.length;
 }
 
 /** Removes the objects and returns how many existed. */

@@ -1,7 +1,7 @@
 import { BoardDocError } from '@nook/shared';
 import { useEffect, useRef } from 'react';
 import { toolById, type ToolContext, type ToolId, type ToolPointerEvent } from '@/tools/tools';
-import { screenToWorld, type Camera } from './camera';
+import { screenToWorld, type Camera, type Point } from './camera';
 import { localPoint } from './gestures';
 import { ToolGesture } from './toolGesture';
 
@@ -13,6 +13,11 @@ export interface ToolPointerState {
   context: ToolContext;
   /** A tool's change was refused by the doc helpers (e.g. the board is full). */
   onError(error: BoardDocError): void;
+  /**
+   * Whether a Konva control on the canvas (the selection's transform handles) is under
+   * this screen point. Such a press is the control's own, so no tool gesture starts.
+   */
+  claimedByCanvas(screen: Point): boolean;
 }
 
 /** Events from controls and editors over the canvas are theirs, not the tool's. */
@@ -56,8 +61,14 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
     }
 
     function reachesTool(event: MouseEvent): boolean {
-      const { spaceHeld, tool } = latest.current;
-      return event.button === 0 && !spaceHeld && tool !== 'hand' && !isOverlayTarget(event.target);
+      const { spaceHeld, tool, claimedByCanvas } = latest.current;
+      return (
+        event.button === 0 &&
+        !spaceHeld &&
+        tool !== 'hand' &&
+        !isOverlayTarget(event.target) &&
+        !claimedByCanvas(localPoint(el, event))
+      );
     }
 
     function onPointerDown(event: PointerEvent) {
@@ -116,6 +127,8 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
       for (const [type, listener] of listeners) {
         el.removeEventListener(type, listener as EventListener);
       }
+      // A drag cut short by unmounting ends here, not at some later press.
+      gesture.abort(latest.current.context);
     };
   }, [element]);
 }
