@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 import { MAX_MESSAGE_BYTES, MAX_OBJECTS, MAX_SNAPSHOT_BYTES } from './limits';
 import { createObject, deleteObjects, updateObject } from './objects';
 import { getObjectsMap, getObjectText } from './read';
+import { setShapeKind } from './shapeKind';
 import { newObjects } from './testFixtures';
 import { applyValidatedUpdate, validateDocUpdate } from './validateUpdate';
 
@@ -34,6 +35,19 @@ describe('validateDocUpdate', () => {
     ];
     for (const update of updates) expect(validateDocUpdate(update, state)).toEqual({ ok: true });
     expect(validateDocUpdate(state)).toEqual({ ok: true });
+  });
+
+  it('accepts a shape switched between rect and ellipse in place by setShapeKind (#16)', () => {
+    const { doc, ids, state } = boardWith('rect');
+    const update = updateFrom(doc, (d) => setShapeKind(d, ids, 'ellipse'));
+    expect(validateDocUpdate(update, state)).toEqual({ ok: true });
+  });
+
+  it('rejects a raw type flip to a type whose props do not fit', () => {
+    const { doc, ids, state } = boardWith('rect');
+    const [rect = ''] = ids;
+    const update = updateFrom(doc, (d) => getObjectsMap(d).get(rect)?.set('type', 'arrow'));
+    expect(validateDocUpdate(update, state)).toEqual({ ok: false, reason: 'invalid-object' });
   });
 
   it('rejects a message over 1 MB', () => {
