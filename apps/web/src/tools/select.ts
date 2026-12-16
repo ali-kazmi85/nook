@@ -33,7 +33,9 @@ function startMove(ids: readonly string[], context: ToolContext): LiveEdit {
 /**
  * The select tool's pointer gestures (CAN-02, CAN-03, CAN-05): click selects, shift-click
  * toggles, a press on empty canvas deselects and drags out a marquee, and a drag on a
- * selected object moves the whole selection. One instance serves one canvas.
+ * selected object moves the whole selection. `TOOLS` holds a single module-level
+ * instance; that is safe because only one canvas is mounted at a time and its open
+ * gesture is aborted on unmount (`useToolPointer`).
  */
 export function createSelectHandlers() {
   let gesture: SelectGesture | null = null;
