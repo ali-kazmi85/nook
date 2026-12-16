@@ -8,8 +8,28 @@ import type { NewBoardObject } from '@nook/shared';
 
 const OBJECT_COUNT = 1000;
 const FRAMES = 180;
-/** Headless Chromium on shared CI runners renders in software, so CI gets headroom. */
-const MIN_FPS = process.env.CI ? 30 : 55;
+/**
+ * Headless Chromium on shared CI runners renders in software and lands around 38-59 FPS,
+ * so the floor has headroom. A local GPU always hits 60 FPS, which would hide a
+ * regression CI catches, so local runs throttle the CPU through CDP to approximate CI
+ * and are judged against the same floor. CI runs unthrottled: the runners are slow
+ * already. `PERF_CPU_THROTTLE` overrides the local rate; 1 disables throttling.
+ * Calibrated on an M-series Mac: at 3x today's code pans all on screen at ~43-47 FPS;
+ * drawing every object twice drops it to ~28 FPS and fails. 4x is already at the floor.
+ */
+const MIN_FPS = 30;
+const DEFAULT_LOCAL_THROTTLE = 3;
+
+function cpuThrottleRate(): number {
+  if (process.env.CI) return 1;
+  const raw = process.env.PERF_CPU_THROTTLE;
+  if (raw === undefined || raw === '') return DEFAULT_LOCAL_THROTTLE;
+  const rate = Number(raw);
+  if (!Number.isFinite(rate) || rate < 1) {
+    throw new Error(`PERF_CPU_THROTTLE must be a number >= 1, got "${raw}"`);
+  }
+  return rate;
+}
 
 const NOTE_COLORS = ['butter', 'peach', 'sage', 'sky'] as const;
 
@@ -126,6 +146,12 @@ test('pans at 60 FPS with 1,000 objects', async ({ page }, testInfo) => {
   );
   expect(ids).toHaveLength(OBJECT_COUNT);
 
+  const throttle = cpuThrottleRate();
+  if (throttle > 1) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
+  }
+
   const scenarios: [string, () => Promise<void>][] = [
     // Fit-to-content puts all 1,000 objects on screen.
     ['all on screen', () => zoom.getByRole('button', { name: 'Fit to content' }).click()],
@@ -145,7 +171,7 @@ test('pans at 60 FPS with 1,000 objects', async ({ page }, testInfo) => {
     const sample = await measurePan(page);
     const fps = Math.round(sample.fps * 10) / 10;
     const p95 = Math.round(sample.p95FrameMs * 10) / 10;
-    const description = `${name}: ${fps} FPS, p95 frame ${p95} ms (${OBJECT_COUNT} objects)`;
+    const description = `${name}: ${fps} FPS, p95 frame ${p95} ms (${OBJECT_COUNT} objects, CPU throttle ${throttle}x)`;
     testInfo.annotations.push({ type: 'perf', description });
     console.log(`canvas pan, ${description}`);
     expect(sample.fps, description).toBeGreaterThanOrEqual(MIN_FPS);
