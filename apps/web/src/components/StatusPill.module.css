@@ -43,3 +43,19 @@
 .offline .dot {
   background: var(--status-offline-dot);
 }
+
+/* The dot alone (StatusDot): a 24 px target around the 10 px dot, no pill background. */
+.compact {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  background: none;
+}
+
+.compact .dot {
+  width: 10px;
+  height: 10px;
+}

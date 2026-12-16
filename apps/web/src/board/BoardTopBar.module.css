@@ -84,6 +84,10 @@
   white-space: nowrap;
 }
 
+.start .phoneStatus {
+  display: none;
+}
+
 .export {
   height: 46px;
   font-size: 16px;
@@ -136,8 +140,13 @@
   }
 }
 
+/* Phones (#62): the right group is hidden, so the status shows as a dot by the title. */
 @media (max-width: 480px) {
   .end {
     display: none;
+  }
+
+  .start .phoneStatus {
+    display: inline-flex;
   }
 }

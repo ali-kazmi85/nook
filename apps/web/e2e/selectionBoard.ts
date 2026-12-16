@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
+import { stubGateway } from './syncStub';
 
 /** Helpers for the selection and transform tests (#13), shared by Chromium and WebKit. */
 
@@ -32,6 +33,7 @@ export async function objectById(page: Page, id: string): Promise<BoardObject> {
 }
 
 export async function openBoard(page: Page, slug = 'selection') {
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug, displayName: 'Selection' } }),
   );

@@ -3,7 +3,7 @@ import { ChevronDown, Link, LockOpen } from 'lucide-react';
 import { AvatarStack, type Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { Logo } from '@/components/Logo';
-import { StatusPill } from '@/components/StatusPill';
+import { StatusDot, StatusPill } from '@/components/StatusPill';
 import { useToast } from '@/components/toaster';
 import { boardPath } from '@/router';
 import styles from './BoardTopBar.module.css';
@@ -13,8 +13,8 @@ const ICON = { size: 18, strokeWidth: 1.75 } as const;
 export interface BoardTopBarProps {
   slug: string;
   title: string;
-  /** The connection status, once the sync client provides one (#20). */
-  status?: ConnectionStatus;
+  /** The connection status, when the board syncs (RT-10). */
+  status?: ConnectionStatus | null;
   participants: readonly Participant[];
 }
 
@@ -44,6 +44,7 @@ export function BoardTopBar({ slug, title, status, participants }: BoardTopBarPr
         <h1 className={styles.title} title={title}>
           {title}
         </h1>
+        {status && <StatusDot status={status} className={styles.phoneStatus} />}
         <Button
           variant="secondary"
           className={styles.copy}
