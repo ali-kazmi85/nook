@@ -1,8 +1,10 @@
-import type { BoardDocError, BoardObject } from '@nook/shared';
+import type { BoardDocError, BoardObject, Drawing } from '@nook/shared';
 import type * as Y from 'yjs';
 import type { Bounds, Point } from '@/canvas/camera';
 import { objectAt } from '@/canvas/hitTest';
 import type { PreviewObjects } from '@/canvas/liveEdit';
+import { createEraserHandlers } from './eraser';
+import { createPenHandlers } from './pen';
 import { createSelectHandlers } from './select';
 import { createNote } from './sticky';
 
@@ -16,6 +18,10 @@ export interface ToolPointerEvent {
   screen: Point;
   world: Point;
   shiftKey: boolean;
+  /** The camera zoom, to turn on-screen distances into world units. */
+  zoom: number;
+  /** Pen pressure from 0 to 1, or null for input without it (mouse, touch, trackpad). */
+  pressure: number | null;
 }
 
 /** What a tool can read and do while handling a canvas event. */
@@ -35,6 +41,8 @@ export interface ToolContext {
   preview: PreviewObjects;
   /** A change made outside a handler (a throttled live edit) was refused by the doc. */
   fail(error: BoardDocError): void;
+  /** Draws the stroke being drawn and shows it to others (AC-04), or removes it. */
+  showDraft(drawing: Drawing | null): void;
 }
 
 /**
@@ -53,11 +61,11 @@ export interface Tool {
   onPointerMove?(event: ToolPointerEvent, context: ToolContext): void;
   onPointerUp?(event: ToolPointerEvent, context: ToolContext): void;
   /**
-   * The gesture ended without a release on the canvas: released over the rail, top
-   * bar or a control, outside the window, cancelled by the browser, or turned into a
-   * pinch. Tools drop any half-made state here.
+   * The gesture ended without a release on the canvas: `released` over the rail, top
+   * bar or a control, or outside the window; otherwise cancelled by the browser,
+   * turned into a pinch or cut short by unmounting. Tools drop any half-made state here.
    */
-  onPointerCancel?(event: ToolPointerEvent, context: ToolContext): void;
+  onPointerCancel?(event: ToolPointerEvent, context: ToolContext, released: boolean): void;
   onDoubleClick?(event: ToolPointerEvent, context: ToolContext): void;
 }
 
@@ -87,8 +95,8 @@ export const TOOLS: readonly Tool[] = [
     onDoubleClick: selectDoubleClick,
   },
   { id: 'hand', label: 'Hand', shortcut: 'H', cursor: 'grab' },
-  { id: 'pen', label: 'Pen', shortcut: 'P', cursor: 'crosshair' },
-  { id: 'eraser', label: 'Eraser', shortcut: 'E', cursor: 'cell' },
+  { id: 'pen', label: 'Pen', shortcut: 'P', cursor: 'crosshair', ...createPenHandlers() },
+  { id: 'eraser', label: 'Eraser', shortcut: 'E', cursor: 'cell', ...createEraserHandlers() },
   { id: 'text', label: 'Text', shortcut: 'T', cursor: 'text' },
   {
     id: 'sticky',

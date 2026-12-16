@@ -29,7 +29,7 @@ describe('objectBounds', () => {
     expect(b.maxY).toBeCloseTo(250, 9);
   });
 
-  it('uses the points of a stroke, padded by half its width', () => {
+  it('uses the points of a stroke, padded by its outline at full pen pressure', () => {
     const stroke: BoardObject = {
       ...base,
       type: 'stroke',
@@ -39,7 +39,8 @@ describe('objectBounds', () => {
       color: 'ink',
       width: 4,
     };
-    expect(objectBounds(stroke)).toEqual({ minX: 8, minY: 8, maxX: 62, maxY: 62 });
+    // perfect-freehand reaches 0.75 × width from the centre line at full pressure.
+    expect(objectBounds(stroke)).toEqual({ minX: 7, minY: 7, maxX: 63, maxY: 63 });
   });
 
   it('leaves room for arrowheads', () => {

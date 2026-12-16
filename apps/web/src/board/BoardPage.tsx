@@ -26,7 +26,7 @@ export function BoardPage({ slug }: { slug: string }) {
   const [displayName, setDisplayName] = useState(loadSessionDisplayName);
   const [selfId] = useState(() => participantId());
   const { state, retry, create } = useBoardInfo(slug);
-  const doc = useBoardDoc(slug);
+  const { doc, awareness } = useBoardDoc(slug);
   const canvas = useRef<HTMLElement>(null);
   const [tool, setTool] = useState<ToolId>(DEFAULT_TOOL);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -64,6 +64,7 @@ export function BoardPage({ slug }: { slug: string }) {
         >
           <BoardCanvas
             doc={doc}
+            awareness={awareness}
             interactive={interactive}
             tool={tool}
             onToolChange={setTool}

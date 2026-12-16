@@ -54,12 +54,17 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
 
     function toolEvent(event: PointerEvent | MouseEvent, pointerId: number): ToolPointerEvent {
       const screen = localPoint(el, event);
+      const { camera } = latest.current;
+      // Mice and touch report a made-up pressure (0.5 while pressed); only pens measure it.
+      const pen = event instanceof PointerEvent && event.pointerType === 'pen';
       return {
         pointerId,
         button: event.button,
         screen,
-        world: screenToWorld(latest.current.camera, screen),
+        world: screenToWorld(camera, screen),
         shiftKey: event.shiftKey,
+        zoom: camera.zoom,
+        pressure: pen ? event.pressure : null,
       };
     }
 

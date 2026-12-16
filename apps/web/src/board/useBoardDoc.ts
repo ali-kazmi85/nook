@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import type * as Y from 'yjs';
-import { exposeDocForTests, exposePersistenceForTests } from '@/canvas/testHooks';
-import { BoardDocSession, type DocAttachment } from './boardDocSession';
+import { exposeBoardForTests, exposePersistenceForTests } from '@/canvas/testHooks';
+import { BoardDocSession, type BoardDoc, type DocAttachment } from './boardDocSession';
 
 /** IndexedDB database holding this browser's copy of a board. */
 export function boardCacheName(slug: string): string {
@@ -65,14 +65,15 @@ async function attachCache(slug: string, doc: Y.Doc): Promise<DocAttachment | nu
 
 /**
  * The board's Y.Doc, cached in IndexedDB (y-indexeddb) so it survives a reload and
- * works offline. Until the sync client (#20) connects it, this local copy is the
- * whole board. The doc and its cache are destroyed together when the board closes.
+ * works offline, and its Awareness. Until the sync client (#20) connects them, this
+ * local copy is the whole board and presence reaches no one. The doc, its awareness
+ * and its cache are destroyed together when the board closes.
  */
-export function useBoardDoc(slug: string): Y.Doc {
+export function useBoardDoc(slug: string): BoardDoc {
   const [session] = useState(() => new BoardDocSession((doc) => attachCache(slug, doc)));
-  const doc = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const board = useSyncExternalStore(session.subscribe, session.getSnapshot);
 
-  useEffect(() => exposeDocForTests(doc), [doc]);
+  useEffect(() => exposeBoardForTests(board), [board]);
 
-  return doc;
+  return board;
 }

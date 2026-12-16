@@ -2,6 +2,7 @@ import type { BoardDocError, BoardObject } from '@nook/shared';
 import type Konva from 'konva';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Layer, Stage } from 'react-konva';
+import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
 import { cachedObjectBounds, contentBounds, intersects } from './bounds';
 import {
@@ -20,6 +21,7 @@ import { useToast } from '@/components/toaster';
 import { boardDocErrorMessage } from '@/messages';
 import { DEFAULT_TOOL, toolById, type ToolContext, type ToolId } from '@/tools/tools';
 import { DotGrid } from './DotGrid';
+import { DraftLayer } from './DraftLayer';
 import { isTypingTarget, zoomShortcut } from './gestures';
 import { NoteEditor, type StopEditingReason } from './NoteEditor';
 import { NOTE_FONT, ObjectShape } from './ObjectShape';
@@ -31,6 +33,7 @@ import { useFontsVersion } from './useFontsVersion';
 import { usePanZoom } from './usePanZoom';
 import { useSelection } from './useSelection';
 import { useToolPointer } from './useToolPointer';
+import { useDrawings } from './useDrawings';
 import { useYObjects } from './useYObjects';
 import { ZoomControls } from './ZoomControls';
 import styles from './BoardCanvas.module.css';
@@ -57,6 +60,8 @@ function useElementSize(element: HTMLElement | null): Size | null {
 
 export interface BoardCanvasProps {
   doc: Y.Doc;
+  /** This participant's presence on the board: strokes in progress go through it. */
+  awareness: Awareness;
   /** Show the zoom controls and take zoom shortcuts (the board is open and joined). */
   interactive: boolean;
   /** The active tool: sets the canvas cursor and gets the canvas's pointer events. */
@@ -104,6 +109,7 @@ const ObjectList = memo(function ObjectList({
  */
 export function BoardCanvas({
   doc,
+  awareness,
   interactive,
   tool = DEFAULT_TOOL,
   onToolChange = ignore,
@@ -132,6 +138,7 @@ export function BoardCanvas({
   const [marquee, setMarquee] = useState<Bounds | null>(null);
   const [preview, setPreview] = useState<ReadonlyMap<string, BoardObject> | null>(null);
   const transformer = useRef<Konva.Transformer>(null);
+  const { draft, showDraft, remote } = useDrawings(awareness);
   const context = useMemo<ToolContext>(
     () => ({
       doc,
@@ -143,8 +150,9 @@ export function BoardCanvas({
       showMarquee: setMarquee,
       preview: setPreview,
       fail: showError,
+      showDraft,
     }),
-    [doc, objects, onEdit, onToolChange, selection, select, showError],
+    [doc, objects, onEdit, onToolChange, selection, select, showError, showDraft],
   );
   const claimedByCanvas = useCallback((screen: Point) => {
     const handles = transformer.current;
@@ -249,6 +257,7 @@ export function BoardCanvas({
               textKey={fontsVersion}
             />
           </Layer>
+          <DraftLayer camera={camera} draft={draft} remote={remote} />
           {interactive && (
             <SelectionLayer
               doc={doc}

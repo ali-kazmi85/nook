@@ -48,7 +48,7 @@ export class ToolGesture {
     this.run(() =>
       onCanvas
         ? active.tool.onPointerUp?.(event, context)
-        : active.tool.onPointerCancel?.(event, context),
+        : active.tool.onPointerCancel?.(event, context, true),
     );
   }
 
@@ -57,7 +57,7 @@ export class ToolGesture {
     const active = this.active;
     if (active?.pointerId !== pointerId) return;
     this.active = null;
-    this.run(() => active.tool.onPointerCancel?.({ ...event, pointerId }, context));
+    this.run(() => active.tool.onPointerCancel?.({ ...event, pointerId }, context, false));
   }
 
   /** The canvas is going away: cancel any open gesture where its pointer last was. */

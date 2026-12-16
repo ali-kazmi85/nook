@@ -46,6 +46,8 @@ describe('tool handlers', () => {
     screen: { x, y },
     world: { x, y },
     shiftKey: false,
+    zoom: 1,
+    pressure: null,
   });
 
   it('sticky: a click adds a note there, opens it for editing and returns to select', () => {

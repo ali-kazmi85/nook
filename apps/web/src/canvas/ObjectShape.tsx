@@ -1,22 +1,8 @@
-import {
-  coreColors,
-  noteColors,
-  participantColors,
-  type BoardObject,
-  type BoardObjectOf,
-  type InkColor,
-} from '@nook/shared';
+import { coreColors, noteColors, type BoardObject, type BoardObjectOf } from '@nook/shared';
 import { memo } from 'react';
 import { Arrow, Ellipse, Group, Line, Rect, Text } from 'react-konva';
 import { coarsePoints } from './lod';
-
-/** Ink colors from the design tokens (sage and blue are the participant greens and blues). */
-const inkHex: Record<InkColor, string> = {
-  ink: coreColors.ink,
-  clay: coreColors.clay,
-  sage: participantColors[1],
-  blue: participantColors[2],
-};
+import { fast, inkHex, StrokeShape } from './StrokeShape';
 
 const UI_FONT = 'Inter Variable, system-ui, sans-serif';
 /** The font notes are drawn in, as a CSS font shorthand for `document.fonts`. */
@@ -25,9 +11,6 @@ const NOTE_PADDING = 20;
 const SHAPE_STROKE = 2;
 const DASH = [8, 6];
 const SOLID: number[] = [];
-
-/** Shared by every node: no hit graph or extra stroke pass until selection (T13) needs them. */
-const fast = { listening: false, perfectDrawEnabled: false } as const;
 
 interface StickyProps {
   object: BoardObjectOf<'sticky'>;
@@ -188,8 +171,9 @@ export interface ObjectShapeProps {
   object: BoardObject;
   /**
    * False when zoomed out so far that text is unreadable. Objects then draw flat: one
-   * node each, with no text, shadows or sub-pixel note corners, and strokes thinned
-   * (`coarsePoints`), which keeps panning smooth with many objects on screen.
+   * node each, with no text, shadows or sub-pixel note corners, and strokes as plain
+   * lines through thinned points (`coarsePoints`), which keeps panning smooth with many
+   * objects on screen.
    */
   detail: boolean;
   /** The object's text is being edited in place, so the canvas leaves it out. */
@@ -230,12 +214,26 @@ function ObjectShapeImpl({ object, detail, editing = false, textKey = 0 }: Objec
     case 'arrow':
       return <Segment object={object} />;
     case 'stroke':
+      if (detail) {
+        return (
+          <StrokeShape
+            points={object.points}
+            pressure={object.pressure}
+            color={object.color}
+            width={object.width}
+            x={object.x}
+            y={object.y}
+            rotation={object.rotation}
+          />
+        );
+      }
+      // Zoomed out, an even-width line through thinned points looks the same and is cheaper.
       return (
         <Line
           x={object.x}
           y={object.y}
           rotation={object.rotation}
-          points={detail ? object.points : (coarsePoints(object.points) as number[])}
+          points={coarsePoints(object.points) as number[]}
           stroke={inkHex[object.color]}
           strokeWidth={object.width}
           lineCap="round"
