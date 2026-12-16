@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { panBy, zoomAt, type Camera, type Point } from './camera';
-import { applyPinch, applyWheel, isTypingTarget, startsPan } from './gestures';
+import { panBy, type Camera, type Point } from './camera';
+import { isTypingTarget, startsPan } from './gestures';
+import { ZoomInputs, type CameraTransform } from './zoomInputs';
 
-/** Safari's trackpad pinch events (not in the DOM typings). */
+/** Safari's pinch events (not in the DOM typings). `ZoomInputs` arbitrates them. */
 interface GestureEvent extends UIEvent {
   scale: number;
   clientX: number;
@@ -31,7 +32,8 @@ function isSpaceForPanning(event: KeyboardEvent): boolean {
 /**
  * Pointer, wheel and key handling for the canvas element: wheel and two-finger scroll
  * pan, ctrl/⌘+wheel and pinch zoom around the pointer, and dragging pans with the
- * middle button, with space held, or with the hand tool.
+ * middle button, with space held, or with the hand tool. `ZoomInputs` makes sure a
+ * pinch that Safari reports through several event types zooms only once.
  */
 export function usePanZoom(
   element: HTMLElement | null,
@@ -50,51 +52,41 @@ export function usePanZoom(
   useEffect(() => {
     if (!element) return;
     const el = element;
+    const inputs = new ZoomInputs();
+    let drag: { pointerId: number; last: Point } | null = null;
+
+    function apply(transform: CameraTransform | null) {
+      if (transform) setCamera(transform);
+    }
 
     function onWheel(event: WheelEvent) {
       event.preventDefault();
-      const pointer = localPoint(el, event);
-      setCamera((current) => applyWheel(current, event, pointer));
+      apply(inputs.wheel(event, localPoint(el, event)));
     }
 
-    let gesture: { zoom: number; anchor: Point } | null = null;
     function onGestureStart(event: Event) {
       event.preventDefault();
-      gesture = { zoom: latest.current.camera.zoom, anchor: localPoint(el, event as GestureEvent) };
+      inputs.gestureStart(latest.current.camera.zoom, localPoint(el, event as GestureEvent));
     }
     function onGestureChange(event: Event) {
       event.preventDefault();
-      const { scale } = event as GestureEvent;
-      const start = gesture;
-      if (start) setCamera((current) => zoomAt(current, start.anchor, start.zoom * scale));
+      apply(inputs.gestureChange((event as GestureEvent).scale));
     }
-
-    el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('gesturestart', onGestureStart);
-    el.addEventListener('gesturechange', onGestureChange);
-    return () => {
-      el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('gesturestart', onGestureStart);
-      el.removeEventListener('gesturechange', onGestureChange);
-    };
-  }, [element, setCamera]);
-
-  useEffect(() => {
-    if (!element) return;
-    const el = element;
-    const touches = new Map<number, Point>();
-    let drag: { pointerId: number; last: Point } | null = null;
+    function onGestureEnd(event: Event) {
+      event.preventDefault();
+      inputs.gestureEnd();
+    }
 
     function onPointerDown(event: PointerEvent) {
       if (event.target instanceof Element && event.target.closest('button')) return;
       if (event.pointerType === 'touch') {
-        touches.set(event.pointerId, localPoint(el, event));
-        if (touches.size === 2) {
+        inputs.touchDown(event.pointerId, localPoint(el, event));
+        if (inputs.touchCount === 2) {
           drag = null;
           setPanning(false);
         }
       }
-      if (touches.size >= 2 || drag) return;
+      if (inputs.touchCount >= 2 || drag) return;
       const { spaceHeld: space, handTool: hand } = latest.current;
       if (!startsPan({ button: event.button, spaceHeld: space, handTool: hand })) return;
       event.preventDefault();
@@ -105,17 +97,11 @@ export function usePanZoom(
 
     function onPointerMove(event: PointerEvent) {
       const point = localPoint(el, event);
-      const previous = touches.get(event.pointerId);
-      if (previous && touches.size === 2) {
-        const [other] = [...touches].filter(([id]) => id !== event.pointerId);
-        if (other) {
-          const otherPoint = other[1];
-          setCamera((current) => applyPinch(current, [previous, otherPoint], [point, otherPoint]));
-        }
-        touches.set(event.pointerId, point);
+      if (event.pointerType === 'touch' && inputs.touchCount === 2) {
+        apply(inputs.touchMove(event.pointerId, point));
         return;
       }
-      if (previous) touches.set(event.pointerId, point);
+      if (event.pointerType === 'touch') inputs.touchMove(event.pointerId, point);
       if (!drag || drag.pointerId !== event.pointerId) return;
       const dx = point.x - drag.last.x;
       const dy = point.y - drag.last.y;
@@ -124,7 +110,7 @@ export function usePanZoom(
     }
 
     function onPointerEnd(event: PointerEvent) {
-      touches.delete(event.pointerId);
+      inputs.touchUp(event.pointerId);
       if (drag?.pointerId !== event.pointerId) return;
       drag = null;
       setPanning(false);
@@ -135,17 +121,24 @@ export function usePanZoom(
       if (event.button === 1) event.preventDefault();
     }
 
-    el.addEventListener('pointerdown', onPointerDown);
-    el.addEventListener('pointermove', onPointerMove);
-    el.addEventListener('pointerup', onPointerEnd);
-    el.addEventListener('pointercancel', onPointerEnd);
-    el.addEventListener('mousedown', onAuxDown);
+    const listeners: [string, (event: never) => void, AddEventListenerOptions?][] = [
+      ['wheel', onWheel, { passive: false }],
+      ['gesturestart', onGestureStart],
+      ['gesturechange', onGestureChange],
+      ['gestureend', onGestureEnd],
+      ['pointerdown', onPointerDown],
+      ['pointermove', onPointerMove],
+      ['pointerup', onPointerEnd],
+      ['pointercancel', onPointerEnd],
+      ['mousedown', onAuxDown],
+    ];
+    for (const [type, listener, options] of listeners) {
+      el.addEventListener(type, listener as EventListener, options);
+    }
     return () => {
-      el.removeEventListener('pointerdown', onPointerDown);
-      el.removeEventListener('pointermove', onPointerMove);
-      el.removeEventListener('pointerup', onPointerEnd);
-      el.removeEventListener('pointercancel', onPointerEnd);
-      el.removeEventListener('mousedown', onAuxDown);
+      for (const [type, listener] of listeners) {
+        el.removeEventListener(type, listener as EventListener);
+      }
     };
   }, [element, setCamera]);
 

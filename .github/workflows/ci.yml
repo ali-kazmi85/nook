@@ -47,7 +47,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - name: Install Playwright browsers
-        run: pnpm --filter @nook/web exec playwright install --with-deps chromium
+        run: pnpm --filter @nook/web exec playwright install --with-deps chromium webkit
       - run: pnpm test:e2e
       - name: Upload Playwright report
         if: failure()

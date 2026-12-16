@@ -21,7 +21,23 @@ export default defineConfig({
     baseURL: `http://localhost:${webPort}`,
     trace: 'retain-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+      testIgnore: /\.(perf|webkit)\.spec\.ts$/,
+    },
+    // Safari's own pinch events (gesture*), which only WebKit has.
+    { name: 'webkit', use: { ...devices['Desktop Safari'] }, testMatch: /\.webkit\.spec\.ts$/ },
+    // Frame-rate tests run alone, after everything else, so other tests can't steal CPU.
+    {
+      name: 'perf',
+      use: { ...devices['Desktop Chrome'] },
+      testMatch: /\.perf\.spec\.ts$/,
+      dependencies: ['chromium'],
+      workers: 1,
+    },
+  ],
   webServer: [
     {
       command: 'pnpm --filter @nook/api start',
