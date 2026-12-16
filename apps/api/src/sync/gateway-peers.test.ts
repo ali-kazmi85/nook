@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addNote, noteTexts } from '../test/board';
 import { MemoryStore } from '../test/memory-store';
-import { serveGateway, settle, type TestServer } from '../test/ws';
+import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { createMemoryBus, type Bus, type BusHandler } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
@@ -26,8 +26,17 @@ function recording(bus: Bus, published: Published): Bus {
   };
 }
 
-/** An in-process bus that delivers each message `ms` late, like a slow Redis link. */
-function laggingBus(ms: number): Bus {
+/**
+ * An in-process bus with a slow link: each message is delivered `deliverMs` late,
+ * and each PUBLISH reports its receivers `replyMs(frame)` late.
+ */
+function laggingBus({
+  deliverMs = 0,
+  replyMs = (): number => 0,
+}: {
+  deliverMs?: number;
+  replyMs?: (frame: Uint8Array) => number;
+}): Bus {
   const emitter = new EventEmitter();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   return {
@@ -39,9 +48,11 @@ function laggingBus(ms: number): Bus {
       const timer = setTimeout(() => {
         timers.delete(timer);
         emitter.emit(channel, message);
-      }, ms);
+      }, deliverMs);
       timers.add(timer);
-      return emitter.listenerCount(channel);
+      const receivers = emitter.listenerCount(channel);
+      await new Promise((resolve) => setTimeout(resolve, replyMs(message.data)));
+      return receivers;
     },
     async close() {
       for (const timer of timers) clearTimeout(timer);
@@ -162,7 +173,7 @@ describe('gateway with no other instance on the board (#36)', () => {
 
   it('loads only after the lone instance has answered, so an edit it skipped is not lost', async () => {
     const store = board();
-    const bus = laggingBus(150);
+    const bus = laggingBus({ deliverMs: 150 });
     const first = await instance(store, { bus });
     const second = await instance(store, { bus });
     const a = await joined(first);
@@ -175,5 +186,24 @@ describe('gateway with no other instance on the board (#36)', () => {
     const b = await late;
 
     await b.until(() => noteTexts(b.doc).includes('in the gap'));
+  });
+
+  it('publishes again as soon as it hears a hello, before its welcome PUBLISH returns', async () => {
+    const store = board();
+    const isWelcome = (frame: Uint8Array) => decodeControlFrame(frame)?.type === 'welcome';
+    const bus = laggingBus({ replyMs: (frame) => (isWelcome(frame) ? 300 : 0) });
+    const first = await instance(store, { bus });
+    const second = await instance(store, { bus });
+    const a = await joined(first);
+    await settle(200);
+
+    // A silent socket: no presence of its own that would tell the first instance anything.
+    // The second instance got its welcome and loaded; the first awaits the welcome's reply.
+    const silent = await connect(second);
+    addNote(a.doc, 'right after the welcome');
+
+    await vi.waitFor(() =>
+      expect(silent.received.some((f) => decodeFrame(f)?.type === 'doc-update')).toBe(true),
+    );
   });
 });

@@ -103,7 +103,9 @@ export class Room {
     this.channel = boardChannel(ctx.board.id);
     this.awareness.setLocalState(null);
     this.awareness.on('update', this.onAwarenessUpdate);
-    this.peers = new BoardPeers(ctx.aloneProbeMs, (alone) => this.log({ event: 'bus_alone', alone }));
+    this.peers = new BoardPeers(ctx.aloneProbeMs, (alone) =>
+      this.log({ event: 'bus_alone', alone }),
+    );
     this.subscription = this.subscribe();
   }
 
