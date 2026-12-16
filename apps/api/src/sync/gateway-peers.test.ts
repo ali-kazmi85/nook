@@ -333,7 +333,12 @@ describe('gateway with no other instance on the board (#36)', () => {
       },
     };
     const events: Record<string, unknown>[] = [];
-    const url = await instance(store, { bus, log: (event) => events.push(event) });
+    // No reload spacing, so a load would start at once.
+    const url = await instance(store, {
+      bus,
+      log: (event) => events.push(event),
+      reloadIntervalMs: 0,
+    });
     const a = await joined(url);
     addNote(a.doc, 'skipped while alone');
     await vi.waitFor(() => expect(noteTexts(store.docOf(id))).toHaveLength(1));
