@@ -29,7 +29,9 @@ export * from './boards';
 export { SyncMessage, SyncCloseCode, type SyncMessageType, type SyncCloseCodeValue } from './sync';
 export {
   presenceStateSchema,
+  drawingSchema,
   parsePresenceState,
   MAX_PRESENCE_STATE_BYTES,
   type PresenceState,
+  type Drawing,
 } from './presence';

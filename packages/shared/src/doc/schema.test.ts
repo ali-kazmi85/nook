@@ -24,8 +24,15 @@ describe('boardObjectSchema', () => {
     ['a line with one point', { ...newObjects.line, points: [0, 0] }],
     ['a stroke with no points', { ...newObjects.stroke, points: [] }],
     ['a zero stroke width', { ...newObjects.stroke, width: 0 }],
+    ['pressure for fewer points than the stroke has', { ...newObjects.stroke, pressure: [0.5] }],
+    ['pressure above 1', { ...newObjects.stroke, pressure: [0.5, 1.5, 0.5] }],
   ])('rejects %s', (_, object) => {
     expect(boardObjectSchema.safeParse(withIds(object)).success).toBe(false);
+  });
+
+  it('accepts a stroke with one pen pressure value per point', () => {
+    const stroke = withIds({ ...newObjects.stroke, pressure: [0, 0.4, 1] });
+    expect(boardObjectSchema.safeParse(stroke).success).toBe(true);
   });
 
   it(`allows ${MAX_STROKE_POINTS} stroke points and no more (ADR-007)`, () => {

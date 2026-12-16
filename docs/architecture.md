@@ -28,7 +28,7 @@ tldraw needs a paid license for production and fights the bespoke "warm paper" d
 
 ### ADR-002: Yjs CRDT is the board document. *Accepted*
 - One `Y.Doc` per board. `doc.getMap('objects')`: `id -> Y.Map` of props. `doc.getMap('meta')`: title and similar.
-- Each object is a `Y.Map` (`type, x, y, w, h, rotation, z, color, ...`). Text content is a `Y.Text`. Stroke points are a flat number array (immutable once the stroke is committed).
+- Each object is a `Y.Map` (`type, x, y, w, h, rotation, z, color, ...`). Text content is a `Y.Text`. Stroke points are a flat number array (immutable once the stroke is committed). **Amended by #15:** a stroke drawn with a pressure-sensing pen also has `pressure`, one 0–1 value per point, which is just as immutable; strokes from a mouse, finger or trackpad have none.
 - Concurrent edits to **different** properties of the same object both survive. Concurrent edits to the **same** property resolve deterministically: Yjs orders by client id, every client converges, and nothing is silently dropped mid-sync. Concurrent text edits merge per character. This satisfies RT-09. The UI also shows "X is editing" on objects others have selected (RT-05), which reduces same-property collisions.
 - Z-order uses a fractional index string (`fractional-indexing`), so two concurrent "bring to front" operations never collide.
 - Object ids are client-generated `nanoid`s. Yjs updates are idempotent, so a re-sent update cannot duplicate an object (PRD 5.3, AC-07).
@@ -129,6 +129,7 @@ Why not a GitHub Actions job: it would need Neon credentials as GitHub secrets, 
 - `BoardSession`: owns the `Y.Doc`, `IndexeddbPersistence`, `SyncProvider` (WS + reconnect + status), `Awareness`, and `UndoManager`.
 - The canvas renders from a selector layer over Yjs (`useYObjects()`), and React re-renders only the objects that changed.
 - Layers: grid (cached), objects, remote presence (cursors, remote selections), local interaction (selection, transformer, marquee, in-progress stroke).
+- Strokes in progress (#15): the pen draws its draft locally on every move and publishes it as the awareness field `drawing` (world points, color, width, optional pressure; at most 2,000 points) at 15 Hz. Everyone draws others' drafts and their own on a `drafts` layer, so redrawing a stroke never touches the object layer. On pen-up the draft becomes one `stroke` object (RDP-simplified to 2,000 points if longer) and `drawing` goes back to null.
 - Tools are small state machines behind one interface: `onPointerDown/Move/Up`, `cursor`, `shortcut`.
 
 ## Observability (PRD §10)

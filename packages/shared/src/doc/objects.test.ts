@@ -128,6 +128,9 @@ describe('updateObject', () => {
     const stroke = createObject(doc, newObjects.stroke);
     const arrow = createObject(doc, newObjects.arrow);
     expect(() => updateObject(doc, stroke, { points: [0, 0, 9, 9] })).toThrow(BoardDocError);
+    expect(() => updateObject(doc, stroke, { pressure: [1, 1, 1] } as ObjectPatch)).toThrow(
+      BoardDocError,
+    );
     expect(getObject(doc, stroke)).toMatchObject({ points: newObjects.stroke.points });
     expect(updateObject(doc, stroke, { color: 'ink', x: 50 })).toBe(true);
     expect(updateObject(doc, arrow, { points: [0, 0, 9, 9] })).toBe(true);

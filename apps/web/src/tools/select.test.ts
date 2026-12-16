@@ -24,6 +24,8 @@ const at = (x: number, y: number, shiftKey = false): ToolPointerEvent => ({
   screen: { x, y },
   world: { x, y },
   shiftKey,
+  zoom: 1,
+  pressure: null,
 });
 
 function setup() {

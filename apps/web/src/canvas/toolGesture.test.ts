@@ -11,6 +11,8 @@ const at = (pointerId = 1): ToolPointerEvent => ({
   screen: { x: 10, y: 20 },
   world: { x: 10, y: 20 },
   shiftKey: false,
+  zoom: 1,
+  pressure: null,
 });
 
 function recordingTool(): Tool & { calls: string[] } {
@@ -24,7 +26,8 @@ function recordingTool(): Tool & { calls: string[] } {
     onPointerDown: (event) => calls.push(`down:${event.pointerId}`),
     onPointerMove: (event) => calls.push(`move:${event.pointerId}`),
     onPointerUp: (event) => calls.push(`up:${event.pointerId}`),
-    onPointerCancel: (event) => calls.push(`cancel:${event.pointerId}`),
+    onPointerCancel: (event, _context, released) =>
+      calls.push(`${released ? 'released' : 'cancel'}:${event.pointerId}`),
   };
 }
 
@@ -44,7 +47,7 @@ describe('ToolGesture', () => {
     const gesture = new ToolGesture();
     gesture.down(at(), tool, false, context);
     gesture.up(at(), false, context);
-    expect(tool.calls).toEqual(['down:1', 'cancel:1']);
+    expect(tool.calls).toEqual(['down:1', 'released:1']);
     expect(gesture.isActive(1)).toBe(false);
   });
 

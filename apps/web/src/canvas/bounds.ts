@@ -1,5 +1,6 @@
 import type { BoardObject } from '@nook/shared';
 import type { Bounds } from './camera';
+import { strokeMaxRadius } from './strokeOutline';
 
 /** How far a line or arrow (stroke and arrowhead) reaches past its points, in world units. */
 const SEGMENT_MARGIN = 10;
@@ -45,7 +46,7 @@ export function objectBounds(object: BoardObject): Bounds {
     const py = points[i + 1] ?? 0;
     include(bounds, object.x + px * cos - py * sin, object.y + px * sin + py * cos);
   }
-  if (object.type === 'stroke') return grow(bounds, object.width / 2);
+  if (object.type === 'stroke') return grow(bounds, strokeMaxRadius(object.width));
   if ('points' in object) return grow(bounds, SEGMENT_MARGIN);
   return bounds;
 }

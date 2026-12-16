@@ -1,4 +1,4 @@
-import { getObjectsSorted, type BoardObject } from '@nook/shared';
+import { getObjectsSorted, type BoardObject, type Drawing } from '@nook/shared';
 import * as Y from 'yjs';
 import type { Bounds } from '@/canvas/camera';
 import type { ToolContext, ToolId } from '@/tools/tools';
@@ -6,7 +6,7 @@ import type { ToolContext, ToolId } from '@/tools/tools';
 /**
  * A `ToolContext` over a real doc for handler tests. Objects are read from the doc
  * (with any preview on top, like the canvas), and selection, marquee, preview,
- * edits, tool changes and errors are recorded.
+ * draft stroke, edits, tool changes and errors are recorded.
  */
 export function testToolContext(doc = new Y.Doc()) {
   const state = {
@@ -16,6 +16,7 @@ export function testToolContext(doc = new Y.Doc()) {
     marquee: null as Bounds | null,
     preview: null as ReadonlyMap<string, BoardObject> | null,
     errors: [] as unknown[],
+    draft: null as Drawing | null,
   };
   const ctx: ToolContext = {
     doc,
@@ -37,6 +38,9 @@ export function testToolContext(doc = new Y.Doc()) {
       state.preview = objects;
     },
     fail: (error) => state.errors.push(error),
+    showDraft: (drawing) => {
+      state.draft = drawing;
+    },
   };
   return { doc, ctx, state };
 }

@@ -6,13 +6,15 @@ import {
   type NewBoardObject,
 } from '@nook/shared';
 import type { IndexeddbPersistence } from 'y-indexeddb';
+import { applyAwarenessUpdate, type Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
+import type { BoardDoc } from '@/board/boardDocSession';
 import type { Camera } from './camera';
 
 /**
  * Handles for Playwright, only in builds made with `VITE_TEST_HOOKS=true` (the e2e
  * build). Until the sync client (#20) exists there is no other way to put objects
- * on a board or to read the camera from outside.
+ * on a board, to read the camera from outside, or to receive others' presence.
  */
 export interface NookTestHooks {
   createObjects(objects: readonly NewBoardObject[]): string[];
@@ -23,6 +25,10 @@ export interface NookTestHooks {
   selection(): readonly string[];
   /** Resolves once every doc change so far is written to IndexedDB. */
   persisted(): Promise<void>;
+  /** This participant's presence (awareness) state, as it would be broadcast. */
+  presence(): Record<string, unknown> | null;
+  /** Applies a y-protocols awareness update, as if it came from another participant. */
+  receivePresence(update: number[]): void;
 }
 
 declare global {
@@ -33,6 +39,7 @@ declare global {
 
 const enabled = import.meta.env.VITE_TEST_HOOKS === 'true';
 let doc: Y.Doc | null = null;
+let awareness: Awareness | null = null;
 let camera: Camera | null = null;
 let selection: readonly string[] = [];
 let persistence: IndexeddbPersistence | null = null;
@@ -73,12 +80,21 @@ function install(): void {
       if (!persistence) return Promise.reject(new Error('No board is open'));
       return flush(persistence);
     },
+    presence() {
+      if (!awareness) throw new Error('No board is open');
+      return awareness.getLocalState();
+    },
+    receivePresence(update) {
+      if (!awareness) throw new Error('No board is open');
+      applyAwarenessUpdate(awareness, Uint8Array.from(update), 'remote');
+    },
   };
 }
 
-export function exposeDocForTests(current: Y.Doc): void {
+export function exposeBoardForTests(current: BoardDoc): void {
   if (!enabled) return;
-  doc = current;
+  doc = current.doc;
+  awareness = current.awareness;
   install();
 }
 
