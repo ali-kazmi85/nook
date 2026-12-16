@@ -39,6 +39,11 @@ describe('toolShortcut', () => {
     expect(toolShortcut(key('м', { code: 'KeyV' }), onCanvas)).toBe('select');
   });
 
+  it('does not fall back for punctuation on remapped Latin layouts (Dvorak, Colemak)', () => {
+    expect(toolShortcut(key('.', { code: 'KeyE' }), onCanvas)).toBeNull();
+    expect(toolShortcut(key(';', { code: 'KeyP' }), onCanvas)).toBeNull();
+  });
+
   it('ignores keys that are not tool shortcuts', () => {
     expect(toolShortcut(key('x'), onCanvas)).toBeNull();
     expect(toolShortcut(key('1', { code: 'Digit1' }), onCanvas)).toBeNull();

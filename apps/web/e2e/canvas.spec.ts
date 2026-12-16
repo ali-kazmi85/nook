@@ -113,7 +113,7 @@ test('dragging pans with the middle button and with space held', async ({ page }
 
   await board(page).focus();
   await page.keyboard.down('Space');
-  await expect(page.locator('[style*="cursor: grab"]')).toHaveCount(1);
+  await expect(page.locator('[style*="cursor: grab;"]')).toHaveCount(1);
   await page.mouse.down();
   await pointAt(page, 400, 400);
   await page.mouse.up();

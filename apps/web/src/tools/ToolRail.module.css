@@ -1,8 +1,13 @@
 /* Left tool rail (design system: vertical surface card, 16px radius; active tool in clay). */
 .rail {
   position: absolute;
-  top: 50%;
+  /* Centred in the board area, and never taller than it minus a margin. */
+  top: var(--space-5);
+  bottom: var(--space-5);
   left: var(--space-5);
+  height: fit-content;
+  max-height: calc(100% - 2 * var(--space-5));
+  margin-block: auto;
   z-index: 1;
   display: flex;
   flex-direction: column;
@@ -13,7 +18,6 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-toolbar);
   box-shadow: var(--shadow-card);
-  transform: translateY(-50%);
 }
 
 .button {
@@ -108,4 +112,40 @@
   font-family: var(--font-ui);
   font-size: 12px;
   text-align: center;
+}
+
+/* Short viewports (laptops at 657px, phones in landscape): compact items like the zoom card. */
+@media (max-height: 720px) {
+  .rail {
+    gap: var(--space-1);
+  }
+
+  .button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .divider {
+    width: 28px;
+    margin: var(--space-1) 0;
+  }
+}
+
+@media (max-height: 600px) {
+  .rail {
+    gap: 2px;
+    padding: var(--space-1);
+  }
+
+  .button {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+/* Last resort: scroll inside the rail; focusing an item scrolls it into view. */
+@media (max-height: 520px) {
+  .rail {
+    overflow-y: auto;
+  }
 }

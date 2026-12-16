@@ -202,3 +202,54 @@ test('the board with the rail has no axe violations', async ({ page }) => {
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 });
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+async function boxOf(locator: ReturnType<Page['locator']>): Promise<Box> {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('not visible');
+  return box;
+}
+
+const inside = (inner: Box, outer: Box) =>
+  inner.x >= outer.x - 0.5 &&
+  inner.y >= outer.y - 0.5 &&
+  inner.x + inner.width <= outer.x + outer.width + 0.5 &&
+  inner.y + inner.height <= outer.y + outer.height + 0.5;
+
+const overlaps = (a: Box, b: Box) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+for (const viewport of [
+  { width: 1366, height: 657 },
+  { width: 1280, height: 600 },
+  { width: 375, height: 560 },
+  { width: 800, height: 480 },
+]) {
+  test(`the rail fits the board area at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await openBoard(page);
+    await expect(rail(page)).toBeVisible();
+
+    const railBox = await boxOf(rail(page));
+    const mainBox = await boxOf(board(page));
+    const topBar = await boxOf(page.getByRole('banner'));
+    const zoomCard = await boxOf(page.getByRole('group', { name: 'Zoom' }));
+    expect(inside(railBox, mainBox)).toBe(true);
+    expect(railBox.y).toBeGreaterThanOrEqual(topBar.y + topBar.height);
+    expect(overlaps(railBox, zoomCard)).toBe(false);
+
+    const buttons = rail(page).getByRole('button');
+    for (let index = 0; index < (await buttons.count()); index++) {
+      const button = buttons.nth(index);
+      await button.focus();
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect(inside(await boxOf(button), railBox)).toBe(true);
+    }
+  });
+}

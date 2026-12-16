@@ -10,9 +10,14 @@ export interface ShortcutContext {
 
 const BY_KEY = new Map(TOOLS.map((tool) => [tool.shortcut.toLowerCase(), tool.id]));
 
-/** `KeyV` → `v`, so shortcuts still work on layouts whose letters aren't Latin. */
+/**
+ * The Latin letter a key types, or, for a non-Latin letter (Cyrillic, Greek…), the
+ * letter on that physical key (`KeyV` → `v`). Punctuation never falls back, so `.` on
+ * Dvorak's KeyE doesn't pick the eraser.
+ */
 function letterOf({ key, code }: KeyInput): string {
   if (/^[a-z]$/i.test(key)) return key.toLowerCase();
+  if (!/^\p{L}$/u.test(key)) return '';
   const match = /^Key([A-Z])$/.exec(code);
   return match?.[1]?.toLowerCase() ?? '';
 }
