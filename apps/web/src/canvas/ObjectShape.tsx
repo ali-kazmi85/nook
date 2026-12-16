@@ -78,10 +78,9 @@ function Sticky({ object, detail, editing, textKey }: StickyProps) {
  * like the "Reconnect" box in 02-board-active.png, which reads as tentative.
  */
 function shapeColors(object: BoardObjectOf<'rect' | 'ellipse'>) {
-  const muted = object.dashed;
   return {
-    outline: muted && object.color === 'ink' ? coreColors.mutedInk : inkHex[object.color],
-    label: muted ? coreColors.mutedInk : coreColors.ink,
+    outline: object.dashed && object.color === 'ink' ? coreColors.mutedInk : inkHex[object.color],
+    label: object.dashed ? coreColors.mutedInk : coreColors.ink,
   };
 }
 
