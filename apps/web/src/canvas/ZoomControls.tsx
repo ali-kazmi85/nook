@@ -59,7 +59,7 @@ export function ZoomControls({ zoom, onZoomIn, onZoomOut, onReset, onFit }: Zoom
   const announced = useSettled(label, ANNOUNCE_DELAY_MS);
   const command = commandKey();
   return (
-    <div role="group" aria-label="Zoom" className={styles.controls}>
+    <div role="group" aria-label="Zoom" className={styles.controls} data-canvas-obstacle>
       <Control label="Zoom out" title="Zoom out" disabled={zoom <= MIN_ZOOM} onClick={onZoomOut}>
         <Minus {...ICON} />
       </Control>

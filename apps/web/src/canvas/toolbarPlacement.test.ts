@@ -86,6 +86,32 @@ describe('placeToolbar', () => {
       });
     });
 
+    it('never lands under the zoom controls below the rail', () => {
+      // The zoom card at 390x844: bottom right, x 146-366, y 690-748.
+      const zoom = { minX: 146, minY: 690, maxX: 366, maxY: 748 };
+      expect(placeToolbar(box(100, 600, 300, 640), wide, phone, [rail, zoom])).toEqual({
+        left: 39,
+        top: 96 - TOOLBAR_MARGIN - 50,
+        side: 'above',
+      });
+    });
+
+    it('prefers a spot that leaves the selection and its handles uncovered', () => {
+      // Wanted below the selection at 152, inside the rail. Above the rail (38) is nearer
+      // but would cover the selection and its rotate handle, so it goes below the rail.
+      expect(placeToolbar(box(100, 60, 300, 140), wide, phone, [rail])).toEqual({
+        left: 39,
+        top: 676 + TOOLBAR_MARGIN,
+        side: 'below',
+      });
+      // When covering it is the only clear spot, it still takes it rather than the rail.
+      const lowRail = { ...rail, maxY: 772 };
+      expect(placeToolbar(box(100, 60, 300, 140), wide, phone, [lowRail])).toMatchObject({
+        top: 96 - TOOLBAR_MARGIN - 50,
+        side: 'pinned',
+      });
+    });
+
     it('stays put when there is no clear spot', () => {
       const tall = { minX: 24, minY: 0, maxX: 90, maxY: 772 };
       expect(placeToolbar(box(100, 300, 300, 380), wide, phone, [tall])).toEqual(

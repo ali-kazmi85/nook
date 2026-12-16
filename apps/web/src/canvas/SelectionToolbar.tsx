@@ -124,19 +124,20 @@ function screenBounds(objects: readonly BoardObject[], camera: Camera): Bounds {
 
 /**
  * Bounds of the controls floating over the board (`data-canvas-obstacle`, the tool rail),
- * relative to the toolbar's positioning parent. They move only when the board resizes,
- * so they are measured when it first lays out and on every resize.
+ * relative to the toolbar's positioning parent. Measured when they first lay out and
+ * whenever the board or one of them resizes.
  */
 function useObstacles(element: HTMLElement | null): readonly Bounds[] {
   const [obstacles, setObstacles] = useState<readonly Bounds[]>([]);
   useEffect(() => {
     const board = element?.closest('main');
     if (!element || !board) return;
-    const observer = new ResizeObserver(() => {
+    const elements = () => [...board.querySelectorAll('[data-canvas-obstacle]')];
+    const measure = () => {
       const parent = element.offsetParent;
       if (!parent) return;
       const origin = parent.getBoundingClientRect();
-      const found = [...board.querySelectorAll('[data-canvas-obstacle]')].map((obstacle) => {
+      const found = elements().map((obstacle) => {
         const rect = obstacle.getBoundingClientRect();
         return {
           minX: rect.left - origin.left,
@@ -146,8 +147,10 @@ function useObstacles(element: HTMLElement | null): readonly Bounds[] {
         };
       });
       setObstacles(found);
-    });
+    };
+    const observer = new ResizeObserver(measure);
     observer.observe(board);
+    for (const obstacle of elements()) observer.observe(obstacle);
     return () => observer.disconnect();
   }, [element]);
   return obstacles;

@@ -422,40 +422,53 @@ async function expectToolbarButtonsTappable(page: Page) {
     );
   expect(hits.length).toBeGreaterThan(4);
   for (const hit of hits) expect(hit).toEqual({ name: hit.name, hits: true });
-  // And no part of the toolbar sits under the rail.
+  // And no part of the toolbar sits under the rail or the zoom controls.
   const bar = await toolbar(page).boundingBox();
-  const railBox = await rail(page).boundingBox();
-  if (!bar || !railBox) throw new Error('toolbar or rail not visible');
-  const apart =
-    bar.x >= railBox.x + railBox.width ||
-    bar.y >= railBox.y + railBox.height ||
-    bar.y + bar.height <= railBox.y;
-  expect(apart).toBe(true);
+  if (!bar) throw new Error('toolbar not visible');
+  for (const control of [rail(page), page.getByRole('group', { name: 'Zoom' })]) {
+    const other = await control.boundingBox();
+    if (!other) throw new Error('control not visible');
+    const apart =
+      bar.x >= other.x + other.width ||
+      bar.x + bar.width <= other.x ||
+      bar.y >= other.y + other.height ||
+      bar.y + bar.height <= other.y;
+    expect(apart).toBe(true);
+  }
 }
 
 test.describe('at 390x844', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test('a shape near the rail gets a toolbar whose every button can be tapped (#83)', async ({
-    page,
-  }) => {
-    await openBoard(page, 'shapes');
-    await page.keyboard.press('r');
-    await drag(page, [100, 300], [300, 380]);
-    await expectToolbarButtonsTappable(page);
-    await toolbarButton(page, 'Ink').click();
-    await toolbarButton(page, 'Dashed').click();
-    await expect.poll(() => only(page, 'rect')).toMatchObject({ dashed: true });
-  });
+  // Near the top, middle and bottom of the rail's height (board y 96-676 at this size).
+  for (const [where, y] of [
+    ['top', 60],
+    ['middle', 300],
+    ['bottom', 600],
+  ] as const) {
+    test(`a shape by the ${where} of the rail gets a toolbar whose every button can be tapped (#83)`, async ({
+      page,
+    }) => {
+      await openBoard(page, 'shapes');
+      await page.keyboard.press('r');
+      await drag(page, [100, y], [300, y + 40]);
+      await expectToolbarButtonsTappable(page);
+      await toolbarButton(page, 'Clay').click();
+      await toolbarButton(page, 'Dashed').click();
+      await expect.poll(() => only(page, 'rect')).toMatchObject({ color: 'clay', dashed: true });
+    });
 
-  test('an arrow near the rail gets a toolbar whose every button can be tapped (#83)', async ({
-    page,
-  }) => {
-    await openBoard(page, 'shapes');
-    await page.keyboard.press('a');
-    await drag(page, [100, 450], [300, 450]);
-    await expectToolbarButtonsTappable(page);
-  });
+    test(`an arrow by the ${where} of the rail gets a toolbar whose every button can be tapped (#83)`, async ({
+      page,
+    }) => {
+      await openBoard(page, 'shapes');
+      await page.keyboard.press('a');
+      await drag(page, [100, y + 40], [300, y + 40]);
+      await expectToolbarButtonsTappable(page);
+      await toolbarButton(page, 'Arrowhead').click();
+      await expect.poll(() => only(page, 'arrow')).toMatchObject({ endArrowhead: false });
+    });
+  }
 
   test('a note near the rail keeps its toolbar clear of it too', async ({ page }) => {
     await openBoard(page, 'shapes');

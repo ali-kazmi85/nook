@@ -34,7 +34,8 @@ function overlaps(left: number, top: number, toolbar: Size, obstacle: Bounds): b
  *
  * `obstacles` are controls drawn over the canvas (the tool rail) that the toolbar must
  * not slide under (#83): it moves right past them if it fits, otherwise to the nearest
- * spot above or below them.
+ * spot above or below them that is clear of every obstacle, preferring spots that
+ * leave the selection and its handles uncovered.
  */
 export function placeToolbar(
   selection: Bounds,
@@ -57,13 +58,25 @@ export function placeToolbar(
   }
 
   const maxTop = canvas.height - toolbar.height - TOOLBAR_MARGIN;
+  const handles = {
+    minX: selection.minX,
+    minY: selection.minY - GAP_ABOVE,
+    maxX: selection.maxX,
+    maxY: selection.maxY + GAP_BELOW,
+  };
+  const coversSelection = (top: number) => overlaps(base.left, top, toolbar, handles);
   const tops = obstacles
     .flatMap((obstacle) => [
       obstacle.minY - TOOLBAR_MARGIN - toolbar.height,
       obstacle.maxY + TOOLBAR_MARGIN,
     ])
     .filter((top) => top >= TOOLBAR_MARGIN && top <= maxTop && !blocked(base.left, top))
-    .sort((a, b) => Math.abs(a - base.top) - Math.abs(b - base.top));
+    // Nearest first, but never over the selection and its handles while another spot fits.
+    .sort(
+      (a, b) =>
+        Number(coversSelection(a)) - Number(coversSelection(b)) ||
+        Math.abs(a - base.top) - Math.abs(b - base.top),
+    );
   const [top] = tops;
   if (top === undefined) return base;
   const side =
