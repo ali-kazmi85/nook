@@ -39,6 +39,8 @@ pnpm db:migrate     # apply Drizzle migrations to $DATABASE_URL
 vercel env pull apps/api/.env.local   # get Neon/Redis env vars for local dev
 ```
 
+**Agents never run `pnpm dev`, `pnpm start` or `pnpm db:migrate`:** they load `apps/api/.env.local`, which points at hosted Neon and Upstash. Use the local-only recipes in `.claude/agents/*.md`.
+
 If `REDIS_URL` is unset, the gateway falls back to an in-process pub/sub. That is fine for local dev and single-instance tests.
 
 ## Engineering rules
