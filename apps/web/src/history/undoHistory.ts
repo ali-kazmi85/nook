@@ -34,7 +34,7 @@ export class UndoHistory {
 
   constructor(
     doc: Y.Doc,
-    /** Shorter in tests: Yjs reads the clock through a saved `Date.now`, so fake timers can't. */
+    /** Shorter in tests: Yjs keeps its own reference to `Date.now`, which fake timers can’t replace. */
     private readonly captureTimeout = CAPTURE_TIMEOUT,
   ) {
     this.manager = new Y.UndoManager(getObjectsMap(doc), {
