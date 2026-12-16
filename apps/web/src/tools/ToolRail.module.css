@@ -154,6 +154,8 @@
     overflow-x: hidden;
     overflow-y: auto;
     scrollbar-width: none;
+    /* Room for the focus ring (2px + 2px offset) at the scroll edges. */
+    scroll-padding-block: var(--space-1);
   }
 
   .tooltip {

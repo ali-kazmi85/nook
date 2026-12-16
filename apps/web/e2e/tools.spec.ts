@@ -273,6 +273,25 @@ for (const { width, height, fits, centred } of VIEWPORTS) {
     expect(scroll.scrolls).toBe(!fits);
     expect(scroll.sideways).toBe(false);
     if (!fits) expect(scroll.overflowX).toBe('hidden');
+    if (!fits) {
+      // Scrolled to the end, Redo's focus ring (2px + 2px offset) isn't clipped.
+      await toolButton(page, 'Select').focus();
+      await page.keyboard.press('End');
+      await expect(toolButton(page, 'Redo')).toBeFocused();
+      const ring = await toolButton(page, 'Redo').evaluate((button) => {
+        const scroller = button.closest('[role="toolbar"]');
+        if (!scroller) throw new Error('no toolbar');
+        const box = scroller.getBoundingClientRect();
+        const item = button.getBoundingClientRect();
+        const top = box.top + scroller.clientTop;
+        return {
+          above: item.top - 4 - top,
+          below: top + scroller.clientHeight - (item.bottom + 4),
+        };
+      });
+      expect(ring.above).toBeGreaterThanOrEqual(-0.5);
+      expect(ring.below).toBeGreaterThanOrEqual(-0.5);
+    }
 
     const buttons = rail(page).getByRole('button');
     for (let index = 0; index < (await buttons.count()); index++) {
