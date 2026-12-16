@@ -5,13 +5,13 @@ import { Layer, Stage } from 'react-konva';
 import type * as Y from 'yjs';
 import { cachedObjectBounds, contentBounds, intersects } from './bounds';
 import {
-  type Bounds,
   fitBounds,
   INITIAL_CAMERA,
   steppedZoom,
   viewportCenter,
   visibleWorldBounds,
   zoomAt,
+  type Bounds,
   type Camera,
   type Point,
   type Size,

@@ -14,9 +14,6 @@ const HANDLE_SIZE = 10;
 const CORNERS = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
 /** Smallest selection box a resize may leave, in CSS pixels. */
 const MIN_BOX = 8;
-/** Rotation snaps to the right angles within this many degrees. */
-const ROTATION_SNAPS = [0, 90, 180, 270];
-const ROTATION_SNAP_TOLERANCE = 4;
 const MARQUEE_FILL_OPACITY = 0.08;
 
 export interface SelectionLayerProps {
@@ -112,13 +109,24 @@ export function SelectionLayer({
   }
 
   const resizable = selected.every(canResize);
+  const multiple = selected.length > 1;
   const scale = { x: camera.x, y: camera.y, scaleX: camera.zoom, scaleY: camera.zoom };
 
   return (
     <Layer>
       <Group ref={proxies} {...scale} listening={false}>
         {selected.map((object) => (
-          <Rect key={object.id} id={object.id} {...proxyBox(object)} listening={false} />
+          <Rect
+            key={object.id}
+            id={object.id}
+            {...proxyBox(object)}
+            // In a multi-selection the box wraps them all, so each also gets an outline.
+            stroke={coreColors.clay}
+            strokeEnabled={multiple}
+            strokeWidth={1}
+            strokeScaleEnabled={false}
+            listening={false}
+          />
         ))}
       </Group>
       <Transformer
@@ -137,8 +145,6 @@ export function SelectionLayer({
         anchorSize={HANDLE_SIZE}
         anchorCornerRadius={0}
         rotateAnchorOffset={24}
-        rotationSnaps={ROTATION_SNAPS}
-        rotationSnapTolerance={ROTATION_SNAP_TOLERANCE}
         boundBoxFunc={keepBoxBigEnough}
         onTransformStart={onTransformStart}
         onTransform={onTransform}
