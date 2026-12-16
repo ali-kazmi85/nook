@@ -1,14 +1,9 @@
 import { BoardDocError } from '@nook/shared';
 import { useEffect, useRef } from 'react';
-import {
-  toolById,
-  type Tool,
-  type ToolContext,
-  type ToolId,
-  type ToolPointerEvent,
-} from '@/tools/tools';
+import { toolById, type ToolContext, type ToolId, type ToolPointerEvent } from '@/tools/tools';
 import { screenToWorld, type Camera } from './camera';
 import { localPoint } from './gestures';
+import { ToolGesture } from './toolGesture';
 
 export interface ToolPointerState {
   camera: Camera;
@@ -39,7 +34,15 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
   useEffect(() => {
     if (!element) return;
     const el = element;
-    let active: { pointerId: number; tool: Tool } | null = null;
+    function run(handle: () => void) {
+      try {
+        handle();
+      } catch (error) {
+        if (!(error instanceof BoardDocError)) throw error;
+        latest.current.onError(error);
+      }
+    }
+    const gesture = new ToolGesture(run);
 
     function toolEvent(event: PointerEvent | MouseEvent, pointerId: number): ToolPointerEvent {
       const screen = localPoint(el, event);
@@ -52,29 +55,20 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
       };
     }
 
-    function run(handle: () => void) {
-      try {
-        handle();
-      } catch (error) {
-        if (!(error instanceof BoardDocError)) throw error;
-        latest.current.onError(error);
-      }
-    }
-
     function reachesTool(event: MouseEvent): boolean {
       const { spaceHeld, tool } = latest.current;
       return event.button === 0 && !spaceHeld && tool !== 'hand' && !isOverlayTarget(event.target);
     }
 
     function onPointerDown(event: PointerEvent) {
-      if (active) {
-        // A second finger turns the gesture into a pinch.
-        if (event.pointerType === 'touch') active = null;
-        return;
-      }
-      if (!reachesTool(event)) return;
-      const tool = toolById(latest.current.tool);
-      active = { pointerId: event.pointerId, tool };
+      const tool = reachesTool(event) ? toolById(latest.current.tool) : null;
+      const started = gesture.down(
+        toolEvent(event, event.pointerId),
+        tool,
+        event.pointerType === 'touch',
+        latest.current.context,
+      );
+      if (!started) return;
       // The gesture's move and up events reach the canvas even off it (rail, top bar,
       // outside the window); otherwise a release elsewhere would leave it open.
       try {
@@ -82,32 +76,25 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
       } catch {
         // Not an active pointer (a synthetic event): nothing to capture.
       }
-      run(() => tool.onPointerDown?.(toolEvent(event, event.pointerId), latest.current.context));
     }
 
     function onPointerMove(event: PointerEvent) {
-      if (active?.pointerId !== event.pointerId) return;
-      const { tool } = active;
-      run(() => tool.onPointerMove?.(toolEvent(event, event.pointerId), latest.current.context));
+      if (!gesture.isActive(event.pointerId)) return;
+      gesture.move(toolEvent(event, event.pointerId), latest.current.context);
     }
 
     function onPointerUp(event: PointerEvent) {
-      if (active?.pointerId !== event.pointerId) return;
-      const { tool } = active;
-      active = null;
+      if (!gesture.isActive(event.pointerId)) return;
       // Captured, so the target is the canvas: check what is really under the pointer.
-      if (!releasedOnCanvas(event)) return;
-      run(() => tool.onPointerUp?.(toolEvent(event, event.pointerId), latest.current.context));
-    }
-
-    function releasedOnCanvas(event: PointerEvent): boolean {
       const under = document.elementFromPoint(event.clientX, event.clientY);
-      return under !== null && el.contains(under) && !isOverlayTarget(under);
+      const onCanvas = under !== null && el.contains(under) && !isOverlayTarget(under);
+      gesture.up(toolEvent(event, event.pointerId), onCanvas, latest.current.context);
     }
 
-    /** pointercancel and lostpointercapture end a gesture without reaching the tool. */
+    /** pointercancel and lostpointercapture end a gesture without a release. */
     function onPointerLost(event: PointerEvent) {
-      if (active?.pointerId === event.pointerId) active = null;
+      if (!gesture.isActive(event.pointerId)) return;
+      gesture.cancel(event.pointerId, toolEvent(event, event.pointerId), latest.current.context);
     }
 
     function onDoubleClick(event: MouseEvent) {

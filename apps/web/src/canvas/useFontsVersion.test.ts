@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fontFamilyOf, loadsFamily } from './useFontsVersion';
+import { FamilyLoads, fontFamilyOf, loadsFamily } from './useFontsVersion';
 
 describe('fontFamilyOf', () => {
   it('reads the first family of a font shorthand without quotes', () => {
@@ -18,5 +18,24 @@ describe('loadsFamily', () => {
   it('ignores other fonts and empty loads', () => {
     expect(loadsFamily([{ family: 'Fraunces Variable' }], 'Inter Variable')).toBe(false);
     expect(loadsFamily([], 'Inter Variable')).toBe(false);
+  });
+});
+
+describe('FamilyLoads', () => {
+  it('counts each face of the family once, however often it is reported', () => {
+    const latin = { family: '"Inter Variable"' };
+    const latinExt = { family: 'Inter Variable' };
+    const loads = new FamilyLoads<{ family: string }>('Inter Variable');
+    // The load() promise, then the loadingdone event, for the same face.
+    expect(loads.add([latin])).toBe(true);
+    expect(loads.add([latin])).toBe(false);
+    // A later subset of the same family is a new load.
+    expect(loads.add([latin, latinExt])).toBe(true);
+  });
+
+  it('ignores faces of other families', () => {
+    const loads = new FamilyLoads<{ family: string }>('Inter Variable');
+    expect(loads.add([{ family: 'Fraunces Variable' }])).toBe(false);
+    expect(loads.add([])).toBe(false);
   });
 });

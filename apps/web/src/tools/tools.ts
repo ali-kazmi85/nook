@@ -41,6 +41,12 @@ export interface Tool {
   onPointerDown?(event: ToolPointerEvent, context: ToolContext): void;
   onPointerMove?(event: ToolPointerEvent, context: ToolContext): void;
   onPointerUp?(event: ToolPointerEvent, context: ToolContext): void;
+  /**
+   * The gesture ended without a release on the canvas: released over the rail, top
+   * bar or a control, outside the window, cancelled by the browser, or turned into a
+   * pinch. Tools drop any half-made state here.
+   */
+  onPointerCancel?(event: ToolPointerEvent, context: ToolContext): void;
   onDoubleClick?(event: ToolPointerEvent, context: ToolContext): void;
 }
 

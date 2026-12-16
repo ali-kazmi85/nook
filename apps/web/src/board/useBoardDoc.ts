@@ -9,18 +9,25 @@ export function boardCacheName(slug: string): string {
   return `nook:board:${slug}`;
 }
 
-/** A throwaway database, so probing never creates a board's database without its stores. */
-const PROBE_DB = 'nook:probe';
-
 /**
- * Whether IndexedDB can be opened here. y-indexeddb doesn't handle a failed open (its
- * promises reject unhandled and `whenSynced` never resolves), so it is only used
- * after this succeeds. Private modes, disabled storage and quota errors all fail here.
+ * Opens (creating if needed) the board's own database and closes it again; true if
+ * that worked. y-indexeddb doesn't handle a failed open: its internal promises reject
+ * unhandled and `whenSynced` never resolves. So it only gets a database that has just
+ * opened, which rules out private modes, disabled storage, quota, corruption and
+ * version errors on this database. A new database gets y-indexeddb's own stores
+ * (`updates` with auto-increment keys, `custom`), as its first open would create them.
  */
-export function indexedDbAvailable(): Promise<boolean> {
+export function openBoardCache(name: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      const request = indexedDB.open(PROBE_DB);
+      const request = indexedDB.open(name);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('updates')) {
+          db.createObjectStore('updates', { autoIncrement: true });
+        }
+        if (!db.objectStoreNames.contains('custom')) db.createObjectStore('custom');
+      };
       request.onsuccess = () => {
         request.result.close();
         resolve(true);
@@ -36,15 +43,21 @@ export function indexedDbAvailable(): Promise<boolean> {
   });
 }
 
+const ignore = () => undefined;
+
 /** Caches the doc in IndexedDB, or resolves to null (in memory only) when it can't. */
 async function attachCache(slug: string, doc: Y.Doc): Promise<DocAttachment | null> {
-  if (typeof indexedDB === 'undefined' || !(await indexedDbAvailable()) || doc.isDestroyed) {
+  const name = boardCacheName(slug);
+  if (typeof indexedDB === 'undefined' || !(await openBoardCache(name)) || doc.isDestroyed) {
     return null;
   }
-  const persistence = new IndexeddbPersistence(boardCacheName(slug), doc);
+  const persistence = new IndexeddbPersistence(name, doc);
+  // Should opening fail anyway (storage cleared in between), stay quietly in memory.
+  persistence._db.catch(ignore);
+  persistence.whenSynced.catch(ignore);
   exposePersistenceForTests(persistence);
   return {
-    destroy: () => persistence.destroy().catch(() => undefined),
+    destroy: () => persistence.destroy().catch(ignore),
   };
 }
 

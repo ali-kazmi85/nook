@@ -20,30 +20,58 @@ export function loadsFamily(faces: Iterable<{ family: string }>, family: string)
 }
 
 /**
+ * Remembers which faces of one family have loaded, so a load reported twice (by a
+ * `loadingdone` event and by the `document.fonts.load()` promise) counts once.
+ */
+export class FamilyLoads<Face extends { family: string }> {
+  private readonly seen = new Set<Face>();
+
+  constructor(private readonly family: string) {}
+
+  /** Records the faces; true if any of them is a newly loaded face of the family. */
+  add(faces: Iterable<Face>): boolean {
+    let added = false;
+    for (const face of faces) {
+      if (this.seen.has(face) || !loadsFamily([face], this.family)) continue;
+      this.seen.add(face);
+      added = true;
+    }
+    return added;
+  }
+}
+
+/**
  * Counts loads of the note font's faces, starting at 0. Konva measures and wraps text
  * with whatever font is loaded when a node is drawn, so text drawn before Inter arrives
  * keeps the fallback's line breaks; keying text nodes on this redraws them. Loads of
  * other fonts (Fraunces in the top bar) don't count.
+ *
+ * Loads are seen two ways because neither is enough alone: WebKit fires no
+ * `loadingdone` events, and only `loadingdone` reports faces pulled in later by the
+ * DOM (another unicode-range subset). Each face counts once.
  */
 export function useFontsVersion(font: string): number {
   const [version, setVersion] = useState(0);
   const [loadedAtFirstRender] = useState(() => document.fonts.check(font));
   useEffect(() => {
     const fonts = document.fonts;
-    const family = fontFamilyOf(font);
+    const loads = new FamilyLoads<FontFace>(fontFamilyOf(font));
     let active = true;
-    const bump = () => {
-      if (active) setVersion((current) => current + 1);
+    const record = (faces: Iterable<FontFace>) => {
+      if (active && loads.add(faces)) setVersion((current) => current + 1);
     };
     function onLoadingDone(event: FontFaceSetLoadEvent) {
-      if (loadsFamily(event.fontfaces, family)) bump();
+      record(event.fontfaces);
     }
     fonts.addEventListener('loadingdone', onLoadingDone);
-    // Makes sure the font is requested even if nothing in the DOM uses it yet; the
-    // `loadingdone` above reports when it arrives.
-    if (!fonts.check(font)) fonts.load(font).catch(() => undefined);
-    // It arrived between the first render and now, before anyone was listening.
-    else if (!loadedAtFirstRender) queueMicrotask(bump);
+    if (!fonts.check(font)) {
+      fonts.load(font).then(record, () => undefined);
+    } else if (!loadedAtFirstRender) {
+      // It arrived between the first render and now, before anyone was listening.
+      queueMicrotask(() => {
+        if (active) setVersion((current) => current + 1);
+      });
+    }
     return () => {
       active = false;
       fonts.removeEventListener('loadingdone', onLoadingDone);

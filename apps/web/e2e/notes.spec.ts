@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
+import { expectNoteTextRemeasuredAfterFontLoad } from './fontRemeasure';
 
 /** Sticky notes (#12): creating, editing in place, persistence and how they look. */
 
@@ -123,22 +124,29 @@ test('the sticky tool adds a note where you click and opens it for typing', asyn
     });
 });
 
-for (const [where, target] of [
-  ['the tool rail', (page: Page) => toolButton(page, 'Eraser')],
-  ['the top bar', (page: Page) => page.getByRole('banner')],
-  ['a zoom button', (page: Page) => page.getByRole('button', { name: 'Zoom in' })],
+/** Where a release lands, in page coordinates. */
+async function centreOf(locator: ReturnType<Page['locator']>) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('not visible');
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+for (const [where, releaseAt] of [
+  ['over the tool rail', (page: Page) => centreOf(toolButton(page, 'Eraser'))],
+  ['over the top bar', (page: Page) => centreOf(page.getByRole('banner'))],
+  ['over a zoom button', (page: Page) => centreOf(page.getByRole('button', { name: 'Zoom in' }))],
+  ['outside the window', async () => ({ x: -40, y: -40 })],
 ] as const) {
-  test(`a sticky press released over ${where} adds no note and leaves no gesture behind`, async ({
+  test(`a sticky press released ${where} adds no note and leaves no gesture behind`, async ({
     page,
   }) => {
     await openBoard(page);
     await toolButton(page, 'Sticky note').click();
     const start = await onBoard(page, 600, 400);
-    const end = await target(page).boundingBox();
-    if (!end) throw new Error(`${where} not visible`);
+    const end = await releaseAt(page);
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
-    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 5 });
+    await page.mouse.move(end.x, end.y, { steps: 5 });
     await page.mouse.up();
     expect(await stickies(page)).toHaveLength(0);
 
@@ -297,60 +305,25 @@ test('a new note is butter with a soft shadow, like the design', async ({ page }
 });
 
 test('note text is measured again once Inter has loaded', async ({ page }) => {
-  let release = () => {};
-  const fontGate = new Promise<void>((resolve) => (release = resolve));
-  await page.route('**/inter-latin-opsz-normal-*.woff2', async (route) => {
-    await fontGate;
-    await route.continue();
-  });
-  // Waiting for `load` could wait for the held font.
-  await openBoard(page, 'notes', { waitUntil: 'domcontentloaded' });
-  await seed(page, [note({ text: 'Skip the sign-up. The board name is the invite.' })]);
-
-  const lines = () =>
-    page.evaluate(() => {
-      const { Konva } = window as unknown as KonvaWindow;
-      const text = Konva.stages[0]?.getLayers()[1]?.find('Text')[0];
-      if (!text) return null;
-      const fresh = new Konva.Text(text.getAttrs());
-      const widths = (node: KonvaNode) => node.textArr.map((line) => Math.round(line.width));
-      return { drawn: widths(text), fresh: widths(fresh) };
-    });
-  await expect.poll(lines).not.toBeNull();
-  const inter = () => page.evaluate(() => document.fonts.check("16px 'Inter Variable'"));
-  expect(await inter()).toBe(false);
-  const before = await lines();
-  // Remember the note's paper node: only its text should be rebuilt.
-  await page.evaluate(() => {
-    const layer = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers()[1];
-    (window as unknown as { paper?: KonvaNode | undefined }).paper = layer?.find('Rect')[0];
-  });
-
-  release();
-  await expect.poll(inter).toBe(true);
-  // The drawn text matches a node measured now, with Inter, not the fallback.
-  await expect
-    .poll(async () => {
-      const now = await lines();
-      return now !== null && JSON.stringify(now.drawn) === JSON.stringify(now.fresh);
-    })
-    .toBe(true);
-  expect((await lines())?.drawn).not.toEqual(before?.drawn);
-  const samePaper = await page.evaluate(() => {
-    const layer = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers()[1];
-    return (
-      layer?.find('Rect')[0] === (window as unknown as { paper?: KonvaNode | undefined }).paper
-    );
-  });
-  expect(samePaper).toBe(true);
+  await expectNoteTextRemeasuredAfterFontLoad(page);
 });
 
-for (const failure of ['throws', 'errors'] as const) {
-  test(`the board still works in memory when IndexedDB ${failure} on open`, async ({ page }) => {
+const IDB_FAILURES = {
+  throws: 'throws on open',
+  errors: 'errors on open',
+  'board-only': "can't open the board's own database",
+} as const;
+
+for (const [failure, label] of Object.entries(IDB_FAILURES)) {
+  test(`the board still works in memory when IndexedDB ${label}`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript((mode) => {
-      IDBFactory.prototype.open = function open() {
+      const realOpen = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function open(this: IDBFactory, name: string, version?: number) {
+        if (mode === 'board-only' && !name.startsWith('nook:board:')) {
+          return realOpen.call(this, name, version);
+        }
         if (mode === 'throws') throw new DOMException('Storage is disabled', 'SecurityError');
         const request = { error: new DOMException('Quota exceeded', 'QuotaExceededError') } as {
           error: DOMException;
