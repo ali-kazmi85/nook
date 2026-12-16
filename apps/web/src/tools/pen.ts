@@ -6,6 +6,7 @@ import {
   type InkColor,
   type NewBoardObject,
 } from '@nook/shared';
+import { roundHundredths as round } from '@/canvas/precision';
 import { simplifyIndices } from './simplify';
 import type { ToolContext, ToolPointerEvent } from './tools';
 
@@ -14,12 +15,6 @@ export const PEN_COLOR: InkColor = 'clay';
 export const PEN_WIDTH = 3;
 /** Pointer moves shorter than this (CSS pixels) add no point. */
 const MIN_STEP = 1;
-
-/**
- * Coordinates are stored to a hundredth of a world unit, which no zoom level shows.
- * Adding 0 turns a rounded -0 into 0.
- */
-const round = (value: number) => Math.round(value * 100) / 100 + 0;
 
 /**
  * The board object for a finished drawing (world coordinates): its points relative to

@@ -1,24 +1,29 @@
 import { drawingSchema, MAX_STROKE_POINTS, type Drawing } from '@nook/shared';
 import type { Awareness } from 'y-protocols/awareness';
 import { simplifyIndices } from '@/tools/simplify';
+import { roundHundredths as round } from './precision';
 
 /** A stroke in progress is broadcast at most this often (15 Hz, ADR-003). */
 export const DRAWING_BROADCAST_INTERVAL = 1000 / 15;
 
 /**
  * A copy of a stroke in progress to publish as presence. A copy, because the pen keeps
- * appending to its own arrays; simplified if it has outgrown the stroke point limit,
- * which presence enforces too.
+ * appending to its own arrays; rounded to hundredths like a committed stroke, because
+ * the whole stroke goes out on every tick; and simplified if it has outgrown the stroke
+ * point limit, which presence enforces too.
  */
 export function drawingForPresence(drawing: Drawing): Drawing {
   const keep = simplifyIndices(drawing.points, MAX_STROKE_POINTS);
   const copy: Drawing = {
-    points: keep.flatMap((i) => [drawing.points[i * 2] ?? 0, drawing.points[i * 2 + 1] ?? 0]),
+    points: keep.flatMap((i) => [
+      round(drawing.points[i * 2] ?? 0),
+      round(drawing.points[i * 2 + 1] ?? 0),
+    ]),
     color: drawing.color,
     width: drawing.width,
   };
   const { pressure } = drawing;
-  if (pressure) copy.pressure = keep.map((i) => pressure[i] ?? 0.5);
+  if (pressure) copy.pressure = keep.map((i) => round(pressure[i] ?? 0.5));
   return copy;
 }
 

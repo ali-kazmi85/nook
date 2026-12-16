@@ -44,9 +44,17 @@ describe('parsePresenceState', () => {
     expect(parsePresenceState(JSON.stringify({ drawing: null }))).toEqual({ drawing: null });
   });
 
-  it(`fits a full ${MAX_STROKE_POINTS}-point stroke in progress under the byte cap`, () => {
-    const points = Array.from({ length: MAX_STROKE_POINTS * 2 }, (_, i) => -12345.67 - i);
-    const pressure = Array.from({ length: MAX_STROKE_POINTS }, () => 0.123);
+  it(`fits a full ${MAX_STROKE_POINTS}-point stroke under the byte cap, even unrounded`, () => {
+    // Full-precision floats, as raw pointer coordinates and float32 pen pressure come.
+    // Clients round to hundredths before publishing (`drawingForPresence`); this is the
+    // worst case a client that doesn't could send.
+    const points = Array.from(
+      { length: MAX_STROKE_POINTS * 2 },
+      (_, i) => -12345.678901234567 - i * 0.1234567891,
+    );
+    const pressure = Array.from({ length: MAX_STROKE_POINTS }, (_, i) =>
+      Math.fround(0.123456789 + (i % 7) * 0.1),
+    );
     const drawing = { points, pressure, color: 'ink', width: 3 };
     expect(parsePresenceState(JSON.stringify({ drawing }))).toEqual({ drawing });
     const over = { ...drawing, points: [...points, 1, 2], pressure: [...pressure, 0.5] };

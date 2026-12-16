@@ -1,4 +1,9 @@
-import { MAX_STROKE_POINTS, type Drawing } from '@nook/shared';
+import {
+  MAX_PRESENCE_STATE_BYTES,
+  MAX_STROKE_POINTS,
+  participantColors,
+  type Drawing,
+} from '@nook/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applyAwarenessUpdate,
@@ -33,6 +38,41 @@ describe('drawingForPresence', () => {
     live.points.push(20, 20);
     live.pressure?.push(0.3);
     expect(published).toEqual({ ...drawing, pressure: [0.1, 0.2] });
+  });
+
+  it('rounds points and pressure to hundredths', () => {
+    const raw: Drawing = {
+      ...drawing,
+      points: [10.123456, -20.987654, 0.004, -0.004],
+      pressure: [Math.fround(0.123456), Math.fround(0.98765)],
+    };
+    expect(drawingForPresence(raw)).toEqual({
+      ...drawing,
+      points: [10.12, -20.99, 0, 0],
+      pressure: [0.12, 0.99],
+    });
+  });
+
+  it('keeps a full stroke of raw pointer floats well under the presence byte cap', () => {
+    // Every tick resends the whole stroke, so its size times 15 Hz is the bandwidth.
+    const full: Drawing = {
+      ...drawing,
+      points: Array.from(
+        { length: MAX_STROKE_POINTS * 2 },
+        (_, i) => -12345.678901234567 - i * 0.1234567891,
+      ),
+      pressure: Array.from({ length: MAX_STROKE_POINTS }, (_, i) =>
+        Math.fround(0.123456789 + (i % 7) * 0.1),
+      ),
+    };
+    const state = {
+      name: 'Ada Lovelace',
+      color: participantColors[0],
+      cursor: { x: -12345.678901234567, y: 9876.54321 },
+      drawing: drawingForPresence(full),
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(state)).byteLength;
+    expect(bytes).toBeLessThan(MAX_PRESENCE_STATE_BYTES / 2);
   });
 
   it(`keeps a long stroke within ${MAX_STROKE_POINTS} points, pressure in step`, () => {
