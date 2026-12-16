@@ -135,6 +135,21 @@ describe('select tool', () => {
       vi.useRealTimers();
     });
 
+    it('a drag that comes back to where it began puts the object back', () => {
+      const { doc, state, a, select, ctx } = setup();
+      select.onPointerDown(at(50, 50), ctx);
+      select.onPointerMove(at(100, 50), ctx);
+      // The first move is written live at once, so others saw it at x = 50.
+      expect(getObject(doc, a)).toMatchObject({ x: 50 });
+      vi.advanceTimersByTime(LIVE_EDIT_INTERVAL * 2);
+      select.onPointerMove(at(50, 50), ctx);
+      select.onPointerUp(at(50, 50), ctx);
+      expect(getObject(doc, a)).toMatchObject({ x: 0, y: 0 });
+      expect(state.preview).toBeNull();
+      vi.advanceTimersByTime(200);
+      expect(getObject(doc, a)).toMatchObject({ x: 0, y: 0 });
+    });
+
     it('previews every move locally and writes the doc at most ~20 times a second', () => {
       const { doc, state, a, select, ctx } = setup();
       let updates = 0;

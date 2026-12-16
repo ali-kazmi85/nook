@@ -1,4 +1,4 @@
-import { BoardDocError, updateObjects, type BoardObject } from '@nook/shared';
+import { BoardDocError, getObject, updateObjects, type BoardObject } from '@nook/shared';
 import type * as Y from 'yjs';
 import { createThrottle, type Throttle } from './throttle';
 import { geometryPatch } from './transform';
@@ -52,9 +52,12 @@ export class LiveEdit {
   }
 
   private write(objects: ReadonlyMap<string, BoardObject>): void {
+    // Diffed against the doc as it is now, not as the gesture started: a live write may
+    // have moved the object, and a gesture that comes back to where it began must move
+    // it back.
     const updates = [...objects.values()].flatMap((after) => {
-      const before = this.base.get(after.id);
-      return before ? [{ id: after.id, patch: geometryPatch(before, after) }] : [];
+      const now = getObject(this.doc, after.id);
+      return now ? [{ id: after.id, patch: geometryPatch(now, after) }] : [];
     });
     try {
       updateObjects(this.doc, updates);
