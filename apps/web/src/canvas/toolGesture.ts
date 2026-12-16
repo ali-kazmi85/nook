@@ -9,7 +9,7 @@ export type RunHandler = (handle: () => void) => void;
  * tool's `onPointerUp` (released on the canvas) or `onPointerCancel` (anything else).
  */
 export class ToolGesture {
-  private active: { pointerId: number; tool: Tool } | null = null;
+  private active: { pointerId: number; tool: Tool; last: ToolPointerEvent } | null = null;
 
   constructor(private readonly run: RunHandler = (handle) => handle()) {}
 
@@ -28,7 +28,7 @@ export class ToolGesture {
       return false;
     }
     if (!tool) return false;
-    this.active = { pointerId: event.pointerId, tool };
+    this.active = { pointerId: event.pointerId, tool, last: event };
     this.run(() => tool.onPointerDown?.(event, context));
     return true;
   }
@@ -36,6 +36,7 @@ export class ToolGesture {
   move(event: ToolPointerEvent, context: ToolContext): void {
     const active = this.active;
     if (active?.pointerId !== event.pointerId) return;
+    active.last = event;
     this.run(() => active.tool.onPointerMove?.(event, context));
   }
 
@@ -57,5 +58,10 @@ export class ToolGesture {
     if (active?.pointerId !== pointerId) return;
     this.active = null;
     this.run(() => active.tool.onPointerCancel?.({ ...event, pointerId }, context));
+  }
+
+  /** The canvas is going away: cancel any open gesture where its pointer last was. */
+  abort(context: ToolContext): void {
+    if (this.active) this.cancel(this.active.pointerId, this.active.last, context);
   }
 }

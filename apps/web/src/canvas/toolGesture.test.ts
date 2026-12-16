@@ -62,6 +62,18 @@ describe('ToolGesture', () => {
     expect(gesture.down(at(2), tool, false, context)).toBe(true);
   });
 
+  it('abort cancels an open gesture once, and does nothing without one', () => {
+    const tool = recordingTool();
+    const gesture = new ToolGesture();
+    gesture.abort(context);
+    gesture.down(at(3), tool, false, context);
+    gesture.move(at(3), context);
+    gesture.abort(context);
+    gesture.abort(context);
+    expect(tool.calls).toEqual(['down:3', 'move:3', 'cancel:3']);
+    expect(gesture.isActive(3)).toBe(false);
+  });
+
   it('ignores other pointers and presses that are not the tool’s', () => {
     const tool = recordingTool();
     const gesture = new ToolGesture();

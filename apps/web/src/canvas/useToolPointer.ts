@@ -127,6 +127,8 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
       for (const [type, listener] of listeners) {
         el.removeEventListener(type, listener as EventListener);
       }
+      // A drag cut short by unmounting ends here, not at some later press.
+      gesture.abort(latest.current.context);
     };
   }, [element]);
 }
