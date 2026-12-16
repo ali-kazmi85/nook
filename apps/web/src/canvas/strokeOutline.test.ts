@@ -16,6 +16,21 @@ describe('strokeOutline', () => {
     expect(outline.every(Number.isFinite)).toBe(true);
   });
 
+  it('draws a stroke without pressure (mouse) evenly at its width', () => {
+    // A mouse moving fast, as in a quick scribble: the width must not thin with speed.
+    const fast = Array.from({ length: 30 }, (_, i) => [i * 25, 0]).flat();
+    for (const points of [line, fast]) {
+      const outline = strokeOutline(points, undefined, 3, true);
+      expect(reach(outline)).toBeCloseTo(1.5, 1);
+      // Along the middle of the stroke both edges sit at half the width.
+      const middle = outline.filter(
+        (value, i) =>
+          i % 2 === 1 && Math.abs((outline[i - 1] ?? 0) - (points.at(-2) ?? 0) / 2) < 20,
+      );
+      for (const y of middle) expect(Math.abs(y)).toBeCloseTo(1.5, 1);
+    }
+  });
+
   it('follows pen pressure, never past strokeMaxRadius', () => {
     const pressure = (value: number) => new Array<number>(line.length / 2).fill(value);
     const light = strokeOutline(line, pressure(0), 10, true);
