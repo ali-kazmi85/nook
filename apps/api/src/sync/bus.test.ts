@@ -56,6 +56,18 @@ function busContract(name: string, makeBuses: () => [Bus, Bus]) {
       expect(other).toHaveLength(0);
     });
 
+    it('reports how many subscriptions received a message, its own included', async () => {
+      const [a, b] = make();
+      const channel = `test:${randomUUID()}`;
+      const message = { origin: 'a', data: new Uint8Array([1]) };
+
+      expect(await a.publish(channel, message)).toBe(0);
+      await b.subscribe(channel, () => undefined);
+      expect(await a.publish(channel, message)).toBe(1);
+      await a.subscribe(channel, () => undefined);
+      expect(await a.publish(channel, message)).toBe(2);
+    });
+
     it('stops delivering after unsubscribe', async () => {
       const [a, b] = make();
       const channel = `test:${randomUUID()}`;
@@ -145,6 +157,26 @@ describe('redis bus when SUBSCRIBE fails', () => {
 
     expect(subscribeCalls).toEqual(['board:1', 'board:1']);
     expect(received).toHaveLength(1);
+  });
+});
+
+describe('redis bus while its subscriber reconnects', () => {
+  it('counts its own subscription, which Redis misses until it resubscribes', async () => {
+    const subscriber = Object.assign(new EventEmitter(), {
+      status: 'ready',
+      subscribe: async () => 1,
+      unsubscribe: async () => 0,
+      quit: async () => 'OK' as const,
+    });
+    const publisher = { publish: async () => 1, quit: async () => 'OK' as const };
+    const bus = createRedisBusFromClients(publisher as never, subscriber as never);
+    const message = { origin: 'a', data: new Uint8Array([1]) };
+    await bus.subscribe('board:1', () => undefined);
+
+    expect(await bus.publish('board:1', message)).toBe(1);
+    subscriber.status = 'reconnecting';
+    expect(await bus.publish('board:1', message)).toBe(2);
+    expect(await bus.publish('board:2', message)).toBe(1);
   });
 });
 

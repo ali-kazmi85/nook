@@ -122,6 +122,35 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     expect(noteTexts(late.doc)).toEqual(['one', 'three', 'two']);
   });
 
+  it('a lone instance skips Redis PUBLISH until a second instance joins the board (#36)', async () => {
+    const { slug } = await board();
+    let published = 0;
+    const events: Record<string, unknown>[] = [];
+    const first = await instance({ log: (event) => events.push(event) });
+    const bus = buses[0];
+    if (!bus) throw new Error('no bus');
+    const publish = bus.publish.bind(bus);
+    bus.publish = (channel, message) => {
+      published += 1;
+      return publish(channel, message);
+    };
+    const a = await joined(first, slug);
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ alone: true })));
+    const before = published;
+
+    addNote(a.doc, 'while alone');
+    a.awareness.setLocalState({ name: 'Ada' });
+    await vi.waitFor(() => expect(events.some((e) => e.event === 'doc_update')).toBe(true));
+    expect(published).toBe(before);
+
+    const b = await joined(await instance(), slug);
+    await b.until(() => noteTexts(b.doc).includes('while alone'));
+    await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada');
+    addNote(a.doc, 'after join');
+    await b.until(() => noteTexts(b.doc).includes('after join'));
+    expect(published).toBeGreaterThan(before);
+  });
+
   it('a client offline during edits catches up on reconnect, with no duplicates (RT-08)', async () => {
     const { id, slug } = await board();
     const [first, second] = [await instance(), await instance()];

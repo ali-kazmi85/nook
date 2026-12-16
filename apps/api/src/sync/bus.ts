@@ -14,7 +14,11 @@ export type Unsubscribe = () => Promise<void>;
 /** Cross-instance fan-out (ADR-003). Redis in deployments, in-process otherwise. */
 export interface Bus {
   subscribe(channel: string, handler: BusHandler): Promise<Unsubscribe>;
-  publish(channel: string, message: BusMessage): Promise<void>;
+  /**
+   * Resolves to how many subscriptions received the message, counting this bus's
+   * own subscription to the channel if it has one (Redis PUBLISH semantics, #36).
+   */
+  publish(channel: string, message: BusMessage): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -31,7 +35,9 @@ export function createMemoryBus(): Bus {
       };
     },
     async publish(channel, message) {
+      const receivers = emitter.listenerCount(channel);
       emitter.emit(channel, message);
+      return receivers;
     },
     async close() {
       emitter.removeAllListeners();
@@ -57,7 +63,7 @@ export function decodeBusMessage(frame: Buffer): BusMessage {
 
 /** The ioredis calls the bus makes; tests substitute fakes. */
 export type RedisPublisher = Pick<Redis, 'publish' | 'quit'>;
-export type RedisSubscriber = Pick<Redis, 'subscribe' | 'unsubscribe' | 'on' | 'quit'>;
+export type RedisSubscriber = Pick<Redis, 'subscribe' | 'unsubscribe' | 'on' | 'quit' | 'status'>;
 
 const logInvalidFrame = (error: unknown) =>
   console.log(JSON.stringify({ event: 'bus_frame_invalid', ...errorSummary(error) }));
@@ -127,7 +133,11 @@ export function createRedisBusFromClients(
       };
     },
     async publish(channel, message) {
-      await publisher.publish(channel, encodeBusMessage(message));
+      const receivers = await publisher.publish(channel, encodeBusMessage(message));
+      // While the subscriber reconnects, Redis doesn't count it. Count it anyway: it
+      // resubscribes, and undercounting would let a peer look like no one (#36).
+      const reconnecting = handlers.has(channel) && subscriber.status !== 'ready';
+      return reconnecting ? receivers + 1 : receivers;
     },
     async close() {
       handlers.clear();

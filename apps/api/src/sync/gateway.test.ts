@@ -197,13 +197,21 @@ describe('sync gateway', () => {
   it('answers a heartbeat on the same socket only and never publishes it', async () => {
     const bus = createMemoryBus();
     const published: unknown[] = [];
-    const spy: Bus = { ...bus, publish: async (c, m) => void published.push(m) };
-    const { server } = setup({ bus: spy });
+    // Reports a second receiver, so the room publishes as if another instance listened.
+    const spy: Bus = {
+      ...bus,
+      publish: async (c, m) => {
+        published.push(m);
+        return 2;
+      },
+    };
+    const { server } = setup({ bus: spy, peerReplyTimeoutMs: 10 });
     const url = `${(await server).url}/api/sync/room`;
     const a = await connect(url);
     const b = await connect(url);
     await settle();
     const [aBefore, bBefore] = [a.received.length, b.received.length];
+    published.length = 0;
 
     a.ws.send(HEARTBEAT_FRAME);
 
