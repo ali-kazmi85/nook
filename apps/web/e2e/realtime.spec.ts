@@ -22,6 +22,7 @@ test.describe.configure({ mode: 'default' });
 
 interface TestHooks {
   objects(): BoardObject[];
+  persisted(): Promise<void>;
 }
 type HookedWindow = Window & { __nookTest: TestHooks; __statusLog: string[] };
 
@@ -35,6 +36,8 @@ const dot = (page: Page) =>
 
 const objects = (page: Page) =>
   page.evaluate(() => (window as unknown as HookedWindow).__nookTest.objects());
+const persisted = (page: Page) =>
+  page.evaluate(() => (window as unknown as HookedWindow).__nookTest.persisted());
 const texts = async (page: Page) =>
   (await objects(page)).map((o) => ('text' in o ? o.text : o.type)).sort();
 /** The statuses the top bar has shown since it first said Live (how fast that was varies). */
@@ -188,5 +191,35 @@ test('a planned server close (4000) reconnects without any status change', async
   // Well past the 1 s after which a real disconnect would show.
   await alice.waitForTimeout(1_500);
   expect(await statusesSinceLive(alice)).toEqual(['live']);
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('edits cached while the gateway is out of reach survive a reload and sync once it is back', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  let reachable = false;
+  const alice = await joinBoard(browser, slug, {
+    setup: (context) =>
+      context.routeWebSocket(/\/api\/sync\//, (socket) => {
+        if (reachable) socket.connectToServer();
+        else void socket.close();
+      }),
+  });
+  await addNote(alice, 400, 300, 'kept in the cache');
+  await persisted(alice);
+  await alice.reload();
+  await expect(alice.getByRole('toolbar', { name: 'Tools' })).toBeVisible();
+  await expect.poll(() => texts(alice)).toEqual(['kept in the cache']);
+  await expect(pill(alice)).not.toHaveText('Live');
+
+  const bob = await joinBoard(browser, slug);
+  await expect(pill(bob)).toHaveText('Live');
+  expect(await texts(bob)).toEqual([]);
+
+  reachable = true;
+  await expect(pill(alice)).toHaveText('Live', { timeout: 15_000 });
+  await expect.poll(() => texts(bob)).toEqual(['kept in the cache']);
+  expect(await objects(bob)).toEqual(await objects(alice));
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
