@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 import { addNote, noteTexts } from '../test/board';
 import { MemoryStore } from '../test/memory-store';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
@@ -7,7 +8,7 @@ import { busHub, laggingBus, recording, type Published } from '../test/buses';
 import { createMemoryBus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { decodeControlFrame } from './peers';
-import { decodeFrame } from './protocol';
+import { decodeFrame, updateFrame } from './protocol';
 
 const quiet = () => undefined;
 
@@ -58,7 +59,9 @@ describe('gateway with no other instance on the board (#36)', () => {
     await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada');
     await settle();
     expect(published).toEqual(['hello']);
-    expect(events).toContainEqual(expect.objectContaining({ event: 'bus_alone', alone: true }));
+    expect(events).toContainEqual(
+      expect.objectContaining({ event: 'bus_alone', alone: true, receivers: 1 }),
+    );
   });
 
   it('still publishes one probe per interval while alone', async () => {
@@ -249,5 +252,32 @@ describe('gateway with no other instance on the board (#36)', () => {
 
     expect(performance.now() - started).toBeLessThan(2_000);
     await pending;
+  });
+
+  it('counts only new content from the bus towards compaction, so a catch-up repeat is free', async () => {
+    const store = new MemoryStore();
+    const { id } = store.addBoard('room');
+    const bus = createMemoryBus();
+    const background: Promise<unknown>[] = [];
+    const url = await instance(store, {
+      bus,
+      compactAfter: 3,
+      waitUntil: (p) => void background.push(p),
+    });
+    const watcher = await joined(url);
+    const source = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    source.on('update', (u: Uint8Array) => updates.push(u));
+    addNote(source, 'once');
+    const [update] = updates;
+    if (!update) throw new Error('no update');
+
+    for (let i = 0; i < 5; i++) {
+      await bus.publish(`board:${id}`, { origin: 'elsewhere', data: updateFrame(update) });
+    }
+    await watcher.until(() => noteTexts(watcher.doc).includes('once'));
+    await settle();
+
+    expect(background).toHaveLength(0);
   });
 });

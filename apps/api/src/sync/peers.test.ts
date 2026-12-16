@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import { addNote, noteTexts } from '../test/board';
 import { awarenessFrame, updateFrame } from './protocol';
-import { BoardPeers, decodeControlFrame, HELLO_FRAME, welcomeFrame } from './peers';
+import { BoardPeers, decodeControlFrame, HELLO_FRAME, SkippedUpdates, welcomeFrame } from './peers';
 
 const LONG = 60_000;
 
@@ -26,8 +28,8 @@ describe('bus control frames', () => {
 
 describe('BoardPeers', () => {
   it('assumes peers until a PUBLISH reaches only this instance, then skips', async () => {
-    const changes: boolean[] = [];
-    const peers = new BoardPeers(LONG, (alone) => changes.push(alone));
+    const changes: [boolean, number | null][] = [];
+    const peers = new BoardPeers(LONG, (alone, receivers) => changes.push([alone, receivers]));
     expect(peers.alone).toBe(false);
     expect(peers.skip()).toBe(false);
 
@@ -35,7 +37,12 @@ describe('BoardPeers', () => {
 
     expect(peers.alone).toBe(true);
     expect(peers.skip()).toBe(true);
-    expect(changes).toEqual([true]);
+    expect(changes).toEqual([[true, 1]]);
+    peers.seen();
+    expect(changes).toEqual([
+      [true, 1],
+      [false, null],
+    ]);
   });
 
   it('publishes again once another instance shows up', async () => {
@@ -133,5 +140,54 @@ describe('BoardPeers', () => {
     reply(2);
 
     await announced;
+  });
+});
+
+describe('SkippedUpdates', () => {
+  /** A doc whose updates are captured, like the ones a room stores. */
+  function capturing() {
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on('update', (update: Uint8Array) => updates.push(update));
+    return { doc, updates };
+  }
+
+  it('has nothing to send when nothing was skipped', () => {
+    expect(new SkippedUpdates().take(new Y.Doc())).toBeNull();
+  });
+
+  it('sends what was skipped, not what peers already got, then forgets it', () => {
+    const { doc, updates } = capturing();
+    const peer = new Y.Doc();
+    addNote(doc, 'published');
+    for (const update of updates.splice(0)) Y.applyUpdate(peer, update);
+    const skipped = new SkippedUpdates();
+    addNote(doc, 'skipped one');
+    addNote(doc, 'skipped two');
+    for (const update of updates.splice(0)) skipped.note(update);
+
+    const catchUp = skipped.take(doc);
+
+    expect(catchUp).not.toBeNull();
+    Y.applyUpdate(peer, catchUp ?? new Uint8Array());
+    expect(noteTexts(peer)).toEqual(['published', 'skipped one', 'skipped two']);
+    const fresh = new Y.Doc();
+    Y.applyUpdate(fresh, catchUp ?? new Uint8Array());
+    expect(noteTexts(fresh)).not.toContain('published');
+    expect(skipped.take(doc)).toBeNull();
+  });
+
+  it('carries a skipped deletion', () => {
+    const { doc, updates } = capturing();
+    const peer = new Y.Doc();
+    addNote(doc, 'doomed');
+    for (const update of updates.splice(0)) Y.applyUpdate(peer, update);
+    const skipped = new SkippedUpdates();
+    doc.getMap('objects').clear();
+    for (const update of updates.splice(0)) skipped.note(update);
+
+    Y.applyUpdate(peer, skipped.take(doc) ?? new Uint8Array());
+
+    expect(noteTexts(peer)).toEqual([]);
   });
 });
