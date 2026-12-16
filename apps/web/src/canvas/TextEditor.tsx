@@ -75,7 +75,8 @@ export function TextEditor({ doc, object, camera, onStop, onError }: TextEditorP
     latest.current = { doc, object, onError };
   });
 
-  useEffect(() => {
+  // A layout effect, so the field holds the text before it is sized below.
+  useLayoutEffect(() => {
     const element = field.current;
     if (!element) return;
     const bound = new TextBinding(doc, object.id, element);
