@@ -23,7 +23,8 @@ export type SyncMessageType = (typeof SyncMessage)[keyof typeof SyncMessage];
 export const HEARTBEAT_FRAME = Uint8Array.of(SyncMessage.heartbeat);
 
 /**
- * Close codes of sync sockets. All but `deadSocket` are sent by the gateway.
+ * Close codes of sync sockets. The gateway sends all but `deadSocket`; the client
+ * sends `deadSocket`, and `invalidMessage` for a frame it can't read.
  * The client reconnects immediately on `rotate`, and with backoff on everything else. The close reason carries detail, e.g. the
  * `DocUpdateError` for `updateRejected`.
  */

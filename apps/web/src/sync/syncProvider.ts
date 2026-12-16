@@ -1,0 +1,291 @@
+import { SyncCloseCode, SyncMessage, type ConnectionStatus } from '@nook/shared';
+import * as decoding from 'lib0/decoding';
+import * as encoding from 'lib0/encoding';
+import {
+  applyAwarenessUpdate,
+  encodeAwarenessUpdate,
+  removeAwarenessStates,
+  type Awareness,
+} from 'y-protocols/awareness';
+import * as syncProtocol from 'y-protocols/sync';
+import type * as Y from 'yjs';
+import { reconnectDelay } from './backoff';
+import { startHeartbeat, type HeartbeatSocket } from './heartbeat';
+
+/** How long a dropped connection may take to come back before the status says so (RT-10). */
+export const RECONNECTING_AFTER_MS = 1_000;
+/** Attempts in a row that may fail before the status turns Offline (RT-10). */
+export const MAX_QUIET_FAILURES = 3;
+
+const OPEN = 1;
+
+/** The parts of a browser `WebSocket` the provider uses. */
+export interface SyncSocket extends HeartbeatSocket {
+  binaryType: BinaryType;
+}
+
+/** The browser's connectivity signals, behind an interface so tests can drive them. */
+export interface SyncEnvironment {
+  /** False when the browser knows it has no network (`navigator.onLine`). */
+  isOnline(): boolean;
+  /** Calls back when the network comes and goes and when the tab becomes visible. */
+  watch(handlers: { online(): void; offline(): void; visible(): void }): () => void;
+}
+
+export interface SyncProviderOptions {
+  url: string;
+  doc: Y.Doc;
+  awareness: Awareness;
+  environment: SyncEnvironment;
+  createSocket: (url: string) => SyncSocket;
+  random?: () => number;
+}
+
+function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8Array<ArrayBuffer> {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, type);
+  write(encoder);
+  return encoding.toUint8Array(encoder);
+}
+
+/**
+ * Keeps a board's Y.Doc and Awareness in sync with the gateway (`/api/sync/:slug`,
+ * ADR-003) over one WebSocket at a time, and reports the connection status (RT-10).
+ *
+ * - Every open socket runs the y-protocols handshake, so whatever either side missed
+ *   while apart (offline edits included) is exchanged on reconnect (RT-08).
+ * - Every doc change not applied by this provider is sent: local edits, undo and
+ *   redo (whose origin is the `Y.UndoManager`), and updates loaded from the cache.
+ * - Drops reconnect with exponential backoff and jitter; a planned rotation
+ *   (`close(4000)`) of a synced socket reconnects at once (RT-07).
+ * - While the browser is offline it doesn't try at all, and it tries again as soon
+ *   as the network is back or the tab becomes visible (RT-06).
+ * - A heartbeat (ADR-003 point 7) catches sockets that die silently.
+ *
+ * Status: Live while synced; Reconnecting once disconnected for 1 s; Offline when
+ * the browser is offline or more than 3 attempts in a row failed. Null until the
+ * first connection has had 1 s to succeed.
+ */
+export class SyncProvider {
+  private socket: SyncSocket | null = null;
+  /** Removes the current socket's listeners and stops its heartbeat. */
+  private detach: () => void = () => undefined;
+  private synced = false;
+  /** Connection attempts in a row that ended without syncing. */
+  private failures = 0;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  /** Runs out 1 s after the connection was lost (or first tried). */
+  private grace: ReturnType<typeof setTimeout> | undefined;
+  private graceOver = false;
+  private status: ConnectionStatus | null = null;
+  private readonly listeners = new Set<() => void>();
+  private readonly unwatch: () => void;
+  private destroyed = false;
+
+  constructor(private readonly options: SyncProviderOptions) {
+    options.doc.on('update', this.onDocUpdate);
+    options.awareness.on('update', this.onAwarenessUpdate);
+    this.unwatch = options.environment.watch({
+      online: this.onOnline,
+      offline: this.onOffline,
+      visible: this.onVisible,
+    });
+    this.startGrace();
+    this.refreshStatus();
+    if (options.environment.isOnline()) this.connect();
+  }
+
+  readonly getStatus = (): ConnectionStatus | null => this.status;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.unwatch();
+    this.options.doc.off('update', this.onDocUpdate);
+    this.options.awareness.off('update', this.onAwarenessUpdate);
+    clearTimeout(this.retry);
+    clearTimeout(this.grace);
+    const socket = this.socket;
+    this.detach();
+    this.socket = null;
+    socket?.close(1000, 'board closed');
+    this.listeners.clear();
+  }
+
+  private connect(): void {
+    if (this.destroyed || this.socket) return;
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    const socket = this.options.createSocket(this.options.url);
+    socket.binaryType = 'arraybuffer';
+    this.socket = socket;
+
+    let stopHeartbeat: () => void = () => undefined;
+    const onOpen = () => {
+      // A dead socket may never fire `close`, so its death counts as the disconnect.
+      stopHeartbeat = startHeartbeat(socket, { onDead: () => this.drop(socket, false) });
+      socket.send(frame(SyncMessage.sync, (e) => syncProtocol.writeSyncStep1(e, this.options.doc)));
+      if (this.options.awareness.getLocalState() !== null) this.sendAwareness(socket);
+    };
+    const onMessage = (event: Event) => this.receive(socket, (event as MessageEvent).data);
+    const onClose = (event: Event) =>
+      this.drop(socket, (event as CloseEvent).code === SyncCloseCode.rotate);
+
+    socket.addEventListener('open', onOpen);
+    socket.addEventListener('message', onMessage);
+    socket.addEventListener('close', onClose);
+    this.detach = () => {
+      stopHeartbeat();
+      socket.removeEventListener('open', onOpen);
+      socket.removeEventListener('message', onMessage);
+      socket.removeEventListener('close', onClose);
+      this.detach = () => undefined;
+    };
+  }
+
+  /**
+   * Forgets `socket` and plans the next attempt. Only the current socket counts: once
+   * a socket is dropped, a late `close` from it (after a heartbeat timeout, say) is
+   * ignored, so one disconnect never schedules two reconnects.
+   */
+  private drop(socket: SyncSocket, rotated: boolean): void {
+    if (this.socket !== socket) return;
+    this.detach();
+    this.socket = null;
+    const wasSynced = this.synced;
+    this.synced = false;
+    if (wasSynced) this.startGrace();
+    else this.failures += 1;
+    // Others' presence can't be kept current while apart; the gateway resends it.
+    const { awareness } = this.options;
+    const others = [...awareness.getStates().keys()].filter((id) => id !== awareness.clientID);
+    removeAwarenessStates(awareness, others, this);
+    this.refreshStatus();
+    this.scheduleReconnect(rotated && wasSynced);
+  }
+
+  private scheduleReconnect(now: boolean): void {
+    if (this.destroyed || !this.options.environment.isOnline()) return;
+    if (now) {
+      this.connect();
+      return;
+    }
+    clearTimeout(this.retry);
+    this.retry = setTimeout(
+      () => this.connect(),
+      reconnectDelay(this.failures, this.options.random),
+    );
+  }
+
+  private receive(socket: SyncSocket, data: unknown): void {
+    if (!(data instanceof ArrayBuffer)) return;
+    try {
+      const decoder = decoding.createDecoder(new Uint8Array(data));
+      const type = decoding.readVarUint(decoder);
+      if (type === SyncMessage.sync) {
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, SyncMessage.sync);
+        const kind = syncProtocol.readSyncMessage(decoder, encoder, this.options.doc, this);
+        if (encoding.length(encoder) > 1) {
+          socket.send(encoding.toUint8Array(encoder));
+        }
+        if (kind === syncProtocol.messageYjsSyncStep2) this.onSynced();
+      } else if (type === SyncMessage.awareness) {
+        applyAwarenessUpdate(this.options.awareness, decoding.readVarUint8Array(decoder), this);
+      } else if (type === SyncMessage.queryAwareness) {
+        this.sendAwareness(socket);
+      }
+      // Heartbeat replies need no handling: any frame is a sign of life to the heartbeat.
+    } catch (error) {
+      console.warn('Dropped a sync connection after an unreadable frame', error);
+      socket.close(SyncCloseCode.invalidMessage, 'invalid message');
+      this.drop(socket, false);
+    }
+  }
+
+  private onSynced(): void {
+    if (this.synced) return;
+    this.synced = true;
+    this.failures = 0;
+    clearTimeout(this.grace);
+    this.graceOver = false;
+    this.refreshStatus();
+  }
+
+  private startGrace(): void {
+    clearTimeout(this.grace);
+    this.graceOver = false;
+    this.grace = setTimeout(() => {
+      this.graceOver = true;
+      this.refreshStatus();
+    }, RECONNECTING_AFTER_MS);
+  }
+
+  private refreshStatus(): void {
+    let next = this.status;
+    if (!this.options.environment.isOnline()) next = 'offline';
+    else if (this.synced) next = 'live';
+    else if (this.failures > MAX_QUIET_FAILURES) next = 'offline';
+    else if (this.graceOver) next = 'reconnecting';
+    if (next === this.status) return;
+    this.status = next;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  private sendAwareness(socket: SyncSocket): void {
+    const { awareness } = this.options;
+    const update = encodeAwarenessUpdate(awareness, [awareness.clientID]);
+    socket.send(frame(SyncMessage.awareness, (e) => encoding.writeVarUint8Array(e, update)));
+  }
+
+  private openSocket(): SyncSocket | null {
+    return this.socket?.readyState === OPEN ? this.socket : null;
+  }
+
+  /** Changes made while no socket is open are not lost: the next handshake sends them. */
+  private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
+    if (origin === this) return;
+    this.openSocket()?.send(frame(SyncMessage.sync, (e) => syncProtocol.writeUpdate(e, update)));
+  };
+
+  /** Only this participant's own presence is ever sent; others' comes from the gateway. */
+  private readonly onAwarenessUpdate = (
+    changes: { added: number[]; updated: number[]; removed: number[] },
+    origin: unknown,
+  ) => {
+    const socket = this.openSocket();
+    if (origin === this || !socket) return;
+    const { clientID } = this.options.awareness;
+    const { added, updated, removed } = changes;
+    if ([...added, ...updated, ...removed].includes(clientID)) this.sendAwareness(socket);
+  };
+
+  private readonly onOnline = () => {
+    this.failures = 0;
+    // Keep showing Offline until the connection is back, or for at most 1 s.
+    this.startGrace();
+    this.refreshStatus();
+    this.connect();
+  };
+
+  private readonly onOffline = () => {
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    const socket = this.socket;
+    if (socket) {
+      socket.close(1000, 'offline');
+      this.drop(socket, false);
+    }
+    this.refreshStatus();
+  };
+
+  private readonly onVisible = () => {
+    if (this.retry === undefined || !this.options.environment.isOnline()) return;
+    this.connect();
+  };
+}
