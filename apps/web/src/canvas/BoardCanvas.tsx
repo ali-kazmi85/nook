@@ -264,7 +264,6 @@ export function BoardCanvas({
       )}
       {interactive && size && selected.length > 0 && !marquee && !preview && (
         <SelectionToolbar
-          key={selection.join(' ')}
           doc={doc}
           camera={camera}
           canvas={size}

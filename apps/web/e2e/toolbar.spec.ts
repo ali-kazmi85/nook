@@ -205,3 +205,63 @@ test('is hidden while dragging the selection', async ({ page }) => {
   await expect(toolbar(page)).toBeVisible();
   await expect(board(page)).toBeVisible();
 });
+
+test('arrow keys still walk the toolbar after the sizes open and close', async ({ page }) => {
+  await openBoard(page);
+  await seed(page, [note(200, 250)]);
+  await click(page, 300, 350);
+  const bar = toolbar(page);
+  const aa = bar.getByRole('button', { name: 'Font size' });
+  const focused = (name: string) => expect(bar.getByRole('button', { name })).toBeFocused();
+  const tabStop = () =>
+    bar.locator('[tabindex="0"]').evaluateAll((items) => items.map((item) => item.ariaLabel));
+
+  await aa.focus();
+  await page.keyboard.press('Enter');
+  await expect(aa).toHaveAttribute('aria-expanded', 'true');
+  await expect(aa).toBeFocused();
+  expect(await tabStop()).toEqual(['Font size']);
+  await page.keyboard.press('ArrowLeft');
+  await focused('Large');
+  await page.keyboard.press('ArrowRight');
+  await focused('Font size');
+  await page.keyboard.press('ArrowRight');
+  await focused('Duplicate');
+
+  // Escape closes the sizes; focus and the tab stop stay on Aa.
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Escape');
+  await expect(aa).toHaveAttribute('aria-expanded', 'false');
+  expect(await tabStop()).toEqual(['Font size']);
+  await page.keyboard.press('ArrowLeft');
+  await focused('Sky');
+
+  // Choosing a size closes them the same way.
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowLeft');
+  await focused('Large');
+  await page.keyboard.press('Enter');
+  await expect(aa).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await focused('Duplicate');
+});
+
+test('keyboard duplicate keeps focus in the toolbar; delete hands it to the board', async ({
+  page,
+}) => {
+  await openBoard(page);
+  const [id] = await seed(page, [note(200, 250)]);
+  await click(page, 300, 350);
+  const bar = toolbar(page);
+  await bar.getByRole('button', { name: 'Duplicate' }).focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await objects(page)).length).toBe(2);
+  expect(await selection(page)).not.toEqual([id]);
+  await expect(bar.getByRole('button', { name: 'Duplicate' })).toBeFocused();
+
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await objects(page)).map((object) => object.id)).toEqual([id]);
+  await expect(board(page)).toBeFocused();
+});

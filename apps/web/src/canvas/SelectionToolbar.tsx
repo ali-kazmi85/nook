@@ -16,6 +16,7 @@ import {
   sharedColor,
   sharedFontSizeStep,
   type FontSizeStep,
+  type Palette,
 } from './selectionStyle';
 import { placeToolbar } from './toolbarPlacement';
 import styles from './SelectionToolbar.module.css';
@@ -33,16 +34,30 @@ const COLOR_NAMES: Record<NoteColor | InkColor, string> = {
 };
 
 /** Swatch fills from the design tokens (sage and blue inks are the participant green and blue). */
-const SWATCH_FILLS: Record<string, string> = {
-  'note-butter': 'var(--note-butter)',
-  'note-peach': 'var(--note-peach)',
-  'note-sage': 'var(--note-sage)',
-  'note-sky': 'var(--note-sky)',
-  'ink-ink': 'var(--ink)',
-  'ink-clay': 'var(--clay)',
-  'ink-sage': 'var(--participant-2)',
-  'ink-blue': 'var(--participant-3)',
+const NOTE_FILLS: Record<NoteColor, string> = {
+  butter: 'var(--note-butter)',
+  peach: 'var(--note-peach)',
+  sage: 'var(--note-sage)',
+  sky: 'var(--note-sky)',
 };
+const INK_FILLS: Record<InkColor, string> = {
+  ink: 'var(--ink)',
+  clay: 'var(--clay)',
+  sage: 'var(--participant-2)',
+  blue: 'var(--participant-3)',
+};
+
+interface Swatch {
+  color: NoteColor | InkColor;
+  fill: string;
+}
+
+function swatchesFor(palette: Palette | null): Swatch[] {
+  if (!palette) return [];
+  return palette.kind === 'note'
+    ? palette.colors.map((color) => ({ color, fill: NOTE_FILLS[color] }))
+    : palette.colors.map((color) => ({ color, fill: INK_FILLS[color] }));
+}
 
 const SIZE_NAMES: Record<FontSizeStep, string> = { s: 'Small', m: 'Medium', l: 'Large' };
 
@@ -99,7 +114,7 @@ function useSize(element: HTMLElement | null): Size | null {
  * suit the selected objects, "Aa" font sizes for notes and text, duplicate and delete.
  * It follows the selection through pan and zoom and flips below it near the top. A
  * horizontal toolbar with one tab stop; arrow keys, Home and End move between items.
- * Remount it per selection, so the size picker starts closed.
+ * It stays mounted while the selection changes, so focus survives a duplicate.
  */
 export function SelectionToolbar({
   doc,
@@ -112,9 +127,17 @@ export function SelectionToolbar({
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const size = useSize(element);
   const [sizesOpen, setSizesOpen] = useState(false);
-  const [focusIndex, setFocusIndex] = useState(0);
+  /** The item holding the toolbar's one tab stop, by key: indices shift as the sizes open. */
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   const sizeButton = useRef<HTMLButtonElement>(null);
   const ids = selected.map((object) => object.id);
+  // A new selection starts with the sizes closed.
+  const selectionKey = ids.join(' ');
+  const [sizesFor, setSizesFor] = useState(selectionKey);
+  if (sizesFor !== selectionKey) {
+    setSizesFor(selectionKey);
+    setSizesOpen(false);
+  }
 
   function run(change: () => void) {
     try {
@@ -144,7 +167,7 @@ export function SelectionToolbar({
         },
         content: option.toUpperCase(),
       }))
-    : (palette?.colors ?? []).map((option: NoteColor | InkColor) => ({
+    : swatchesFor(palette).map(({ color: option, fill }) => ({
         key: `color-${option}`,
         label: COLOR_NAMES[option],
         className: styles.swatchButton,
@@ -155,7 +178,7 @@ export function SelectionToolbar({
             className={
               palette?.kind === 'ink' ? `${styles.swatch} ${styles.inkSwatch}` : styles.swatch
             }
-            style={{ background: SWATCH_FILLS[`${palette?.kind}-${option}`] }}
+            style={{ background: fill }}
           />
         ),
       }));
@@ -186,13 +209,20 @@ export function SelectionToolbar({
       label: 'Delete',
       title: 'Delete (⌫)',
       className: styles.button,
-      onClick: () =>
-        run(() => select(runSelectionShortcut(doc, selected, ids, { kind: 'delete' }))),
+      onClick: () => {
+        // The toolbar goes with the selection: hand the keyboard back to the board.
+        const board = element?.contains(document.activeElement) ? element.closest('main') : null;
+        run(() => select(runSelectionShortcut(doc, selected, ids, { kind: 'delete' })));
+        board?.focus({ preventScroll: true });
+      },
       content: <Trash2 {...ICON} />,
     },
   ];
   const items = [...styleItems, ...actions];
-  const tabStop = Math.min(focusIndex, items.length - 1);
+  const tabStop = Math.max(
+    0,
+    items.findIndex((item) => item.key === focusKey),
+  );
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape' && sizesOpen) {
@@ -201,11 +231,13 @@ export function SelectionToolbar({
       sizeButton.current?.focus();
       return;
     }
-    const next = rovingTarget(event.key, tabStop, items.length);
+    const buttons = [...event.currentTarget.querySelectorAll('button')];
+    const current = buttons.indexOf(event.target as HTMLButtonElement);
+    const next = rovingTarget(event.key, current === -1 ? tabStop : current, buttons.length);
     if (next === null) return;
     // Handled here, so the arrows move focus instead of nudging the selection.
     event.preventDefault();
-    event.currentTarget.querySelectorAll('button')[next]?.focus();
+    buttons[next]?.focus();
   }
 
   const placement = size ? placeToolbar(screenBounds(selected, camera), size, canvas) : null;
@@ -222,7 +254,7 @@ export function SelectionToolbar({
       aria-expanded={item.expanded}
       tabIndex={index === tabStop ? 0 : -1}
       onClick={item.onClick}
-      onFocus={() => setFocusIndex(index)}
+      onFocus={() => setFocusKey(item.key)}
     >
       {item.content}
     </button>
