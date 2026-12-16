@@ -25,20 +25,23 @@ function openBoardDoc(): BoardDoc {
  * Owns a board's Y.Doc, its Awareness and whatever is attached to the doc, shaped for
  * `useSyncExternalStore`: subscribing opens them, unsubscribing destroys them all.
  * Opening again after a close (React StrictMode remounts) starts a fresh doc.
+ * Nothing is created until first read: an Awareness starts a timer, and a session
+ * React builds and throws away (StrictMode's second `useState` initializer call) is
+ * never subscribed, so it could never stop one.
  */
 export class BoardDocSession {
-  private current = openBoardDoc();
+  private current: BoardDoc | null = null;
 
   constructor(private readonly attach: AttachToDoc) {}
 
-  readonly getSnapshot = (): BoardDoc => this.current;
+  readonly getSnapshot = (): BoardDoc => (this.current ??= openBoardDoc());
 
   readonly subscribe = (onChange: () => void): (() => void) => {
-    if (this.current.doc.isDestroyed) {
+    if (this.getSnapshot().doc.isDestroyed) {
       this.current = openBoardDoc();
       onChange();
     }
-    const { doc, awareness } = this.current;
+    const { doc, awareness } = this.getSnapshot();
     let attachment: DocAttachment | null = null;
     let open = true;
     this.attach(doc).then(

@@ -18,6 +18,21 @@ describe('BoardDocSession', () => {
     expect(awarenessDestroyed).toHaveBeenCalled();
   });
 
+  it('starts no awareness timer for a session that is never read (StrictMode)', () => {
+    vi.useFakeTimers();
+    try {
+      new BoardDocSession(async () => null);
+      expect(vi.getTimerCount()).toBe(0);
+      const session = new BoardDocSession(async () => null);
+      session.getSnapshot();
+      expect(vi.getTimerCount()).toBe(1);
+      session.subscribe(() => undefined)();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives the doc an Awareness of its own', () => {
     const session = new BoardDocSession(async () => null);
     const close = session.subscribe(() => undefined);
