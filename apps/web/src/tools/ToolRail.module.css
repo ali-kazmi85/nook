@@ -1,0 +1,111 @@
+/* Left tool rail (design system: vertical surface card, 16px radius; active tool in clay). */
+.rail {
+  position: absolute;
+  top: 50%;
+  left: var(--space-5);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-toolbar);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-50%);
+}
+
+.button {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.button:hover {
+  background: var(--paper);
+}
+
+.button[aria-pressed='true'] {
+  background: var(--clay);
+  color: var(--on-accent);
+}
+
+.button[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+.button[aria-disabled='true'] > svg {
+  opacity: 0.4;
+}
+
+.button[aria-disabled='true']:hover {
+  background: transparent;
+}
+
+.button:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.divider {
+  flex-shrink: 0;
+  width: 36px;
+  height: 1px;
+  margin: var(--space-2) 0;
+  background: var(--line);
+}
+
+/* Shown on hover and keyboard focus; the button's name and aria-keyshortcuts carry it for AT. */
+.tooltip {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + var(--space-3));
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--ink);
+  color: var(--on-accent);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease;
+}
+
+.button:hover > .tooltip,
+.button:focus-visible > .tooltip {
+  opacity: 1;
+  transition-delay: 300ms;
+}
+
+.button:focus-visible > .tooltip {
+  transition-delay: 0ms;
+}
+
+.kbd {
+  min-width: 20px;
+  padding: 1px var(--space-1);
+  border: 1px solid color-mix(in srgb, var(--on-accent) 35%, transparent);
+  border-radius: var(--space-1);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: center;
+}

@@ -9,6 +9,9 @@ import { exposeDocForTests } from '@/canvas/testHooks';
 import { requestFailureMessage } from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { participantId } from '@/session/participantId';
+import { ToolRail } from '@/tools/ToolRail';
+import { DEFAULT_TOOL, type ToolId } from '@/tools/tools';
+import { useToolShortcuts } from '@/tools/useToolShortcuts';
 import { BoardNotice } from './BoardNotice';
 import { BoardTopBar } from './BoardTopBar';
 import { JoinCard } from './JoinCard';
@@ -26,11 +29,15 @@ export function BoardPage({ slug }: { slug: string }) {
   // A local doc until the sync client (#20) connects it to the board.
   const [doc] = useState(() => new Y.Doc());
   const canvas = useRef<HTMLElement>(null);
+  const [tool, setTool] = useState<ToolId>(DEFAULT_TOOL);
   const joined = displayName !== '';
   const title = state.status === 'ready' ? state.board.displayName : slug;
   const participants: Participant[] = joined
     ? [{ id: selfId, name: displayName, color: participantColor(0) }]
     : [];
+
+  const interactive = joined && state.status === 'ready';
+  useToolShortcuts({ enabled: interactive, onTool: setTool });
 
   useEffect(() => exposeDocForTests(doc), [doc]);
 
@@ -51,7 +58,8 @@ export function BoardPage({ slug }: { slug: string }) {
           aria-label="Board"
           aria-busy={state.status === 'loading'}
         >
-          <BoardCanvas doc={doc} interactive={joined && state.status === 'ready'} />
+          <BoardCanvas doc={doc} interactive={interactive} tool={tool} />
+          {interactive && <ToolRail tool={tool} onToolChange={setTool} />}
           <BoardState slug={slug} state={state} retry={retry} create={create} />
         </main>
       </div>
