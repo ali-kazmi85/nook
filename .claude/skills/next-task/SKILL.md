@@ -29,16 +29,28 @@ Act on its report:
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
 
 ## 3. Verify: QA and review (max 3 rounds)
+QA and the reviewer each run in their **own git worktree**: launch them with `isolation: "worktree"`. They verify a fixed commit while the builder keeps working in the main tree, and they never rebuild a shared `dist`. Their worktrees are cleaned up automatically because they don't commit. Note `git rev-parse --short HEAD` as **this round's SHA**.
+
 Each round:
-1. If the report says `UI_OR_REALTIME: yes`, launch the **`qa`** subagent with the issue number. Launch the **`reviewer`** subagent with the issue number. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
+1. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
+   - If the report says `UI_OR_REALTIME: yes`, launch **`qa`** with the issue number and the SHA.
+   - Launch **`reviewer`** with the issue number and the SHA.
+   - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff).
+   - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
+   - **The last round before shipping** (QA is the only check still failing, or this is round 3): give QA `SCOPE: full`. A full QA has then always run on the final code.
 2. If QA is `PASS` and the reviewer is `APPROVE`, go to step 4.
-3. Otherwise, send the builder (via **SendMessage** to the saved builder id) the QA `BUGS`/failed criteria and the reviewer's `MUST-FIX` items verbatim, plus any `SHOULD-FIX` items you judge cheap and in scope. Wait for its new report, then start the next round.
+3. Otherwise, route findings to the builder (via **SendMessage** to the saved builder id) as soon as each report arrives. Don't wait for the other verifier: its worktree is pinned to the round's SHA, so the builder can work in parallel.
+   - Send the QA `BUGS` and failed criteria, and the reviewer's `MUST-FIX` items, verbatim.
+   - Add any `SHOULD-FIX` items you judge cheap and in scope.
+   - If the second report arrives while the builder is still fixing, send it too. Its findings join the same round.
+   - Start the next round when the builder reports.
+
    If SendMessage is unavailable or the builder is gone, launch a fresh `builder` with the issue, the branch, and the findings. Tell it the earlier work is already committed on the branch.
 
 After 3 rounds without both passing, go to **Blocked** with the outstanding findings.
 
 ## 4. Ship
-- If QA saved screenshots under `docs/screenshots/` that aren't committed, have the builder commit them (`docs(qa): … (#<n>)`).
+- If QA listed screenshots, have the builder copy the ones worth keeping into `docs/screenshots/` and commit them (`docs(qa): … (#<n>)`). Give it the source path and target name for each.
 - `git push -u origin HEAD`.
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
@@ -47,13 +59,29 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
   - the gate results
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
-- `gh pr checks --watch --fail-fast`. If CI fails, get the failing logs (`gh run view --log-failed`), send them to the builder, push its fix, and watch again. Max 3 attempts, then **Blocked**.
+- `gh pr checks --watch --fail-fast`. If CI fails, get the failing logs (`gh run view --log-failed`).
+  - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot (all-on-screen FPS ranges from 29 to 59 for the same code). First re-run the failed job once (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
+  - **Anything else:** send the logs to the builder, push its fix, and watch again.
+  - Max 3 attempts (a perf re-run counts), then **Blocked**.
 - `gh pr merge --squash --delete-branch`.
 - `gh issue edit <n> --remove-label factory:in-progress` (the merge closes the issue).
 - `git checkout main && git pull --ff-only`.
 
+### 4b. Verify production
+Merging to `main` deploys to production (https://nook-dun-five.vercel.app).
+- Wait for the Vercel status on the merge commit: `gh api repos/{owner}/{repo}/commits/$(git rev-parse HEAD)/status --jq '.statuses[] | select(.context=="Vercel") | .state'` until it's `success` (about 2–5 min). If it's `failure`, it's an incident (see below).
+- Then smoke-test with read-only requests: `/`, `/b/<any-slug>` and `/api/health` must return 200. Add a check specific to the task where one is cheap (for example, a string the new chunk must contain, or confirming the production bundle has no `__nookTest`). **Never POST to production**, because that creates real boards.
+- **If production is broken:**
+  1. Don't revert on your own.
+  2. Open an issue labelled `factory,factory:blocked`, titled "Production broken after #<n>", with what failed.
+  3. Report it, end the loop, and stop.
+
 ## 5. Report
-Print a short summary: the task, PR link, review rounds, QA result, CI attempts, and triage issues filed. Then stop. Under `/loop`, the next iteration picks up the next task with a fresh builder.
+Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed.
+
+**Triage digest:** if 5 or more issues are labelled `factory:triage` (`gh issue list --label factory:triage --state open`), add a digest to the report. Give one line per issue: what it is in plain words, and your recommendation (promote with a priority, keep, or close). The user promotes them in batches. Don't change triage labels yourself.
+
+Then stop. Under `/loop`, the next iteration picks up the next task with a fresh builder.
 
 ## Blocked
 1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
