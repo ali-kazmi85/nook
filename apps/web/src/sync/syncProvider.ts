@@ -128,13 +128,13 @@ export class SyncProvider {
     let stopHeartbeat: () => void = () => undefined;
     const onOpen = () => {
       // A dead socket may never fire `close`, so its death counts as the disconnect.
-      stopHeartbeat = startHeartbeat(socket, { onDead: () => this.drop(socket, false) });
+      stopHeartbeat = startHeartbeat(socket, { onDead: () => this.drop(false) });
       socket.send(frame(SyncMessage.sync, (e) => syncProtocol.writeSyncStep1(e, this.options.doc)));
       if (this.options.awareness.getLocalState() !== null) this.sendAwareness(socket);
     };
     const onMessage = (event: Event) => this.receive(socket, (event as MessageEvent).data);
     const onClose = (event: Event) =>
-      this.drop(socket, (event as CloseEvent).code === SyncCloseCode.rotate);
+      this.drop((event as CloseEvent).code === SyncCloseCode.rotate);
 
     socket.addEventListener('open', onOpen);
     socket.addEventListener('message', onMessage);
@@ -149,12 +149,11 @@ export class SyncProvider {
   }
 
   /**
-   * Forgets `socket` and plans the next attempt. Only the current socket counts: once
-   * a socket is dropped, a late `close` from it (after a heartbeat timeout, say) is
-   * ignored, so one disconnect never schedules two reconnects.
+   * Forgets the current socket and plans the next attempt. The socket's listeners and
+   * heartbeat go with it, so a late `close` from it (after a heartbeat timeout, say)
+   * never gets here: one disconnect schedules one reconnect.
    */
-  private drop(socket: SyncSocket, rotated: boolean): void {
-    if (this.socket !== socket) return;
+  private drop(rotated: boolean): void {
     this.detach();
     this.socket = null;
     const wasSynced = this.synced;
@@ -204,7 +203,7 @@ export class SyncProvider {
     } catch (error) {
       console.warn('Dropped a sync connection after an unreadable frame', error);
       socket.close(SyncCloseCode.invalidMessage, 'invalid message');
-      this.drop(socket, false);
+      this.drop(false);
     }
   }
 
@@ -279,7 +278,7 @@ export class SyncProvider {
     const socket = this.socket;
     if (socket) {
       socket.close(1000, 'offline');
-      this.drop(socket, false);
+      this.drop(false);
     }
     this.refreshStatus();
   };
