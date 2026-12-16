@@ -31,7 +31,7 @@ Act on its report:
 ## 3. Verify: QA and review (max 3 rounds)
 QA and the reviewer each run in their **own git worktree**: launch them with `isolation: "worktree"`. They verify a fixed commit while the builder keeps working in the main tree, and they never rebuild a shared `dist`.
 - Note `git rev-parse --short HEAD` as **this round's SHA**, and pass it to both verifiers. A new worktree starts at `main`, and each verifier's first step checks out the given SHA.
-- If a verifier's report shows a different SHA, discard the report and relaunch it.
+- If a verifier's report shows a different SHA, or says it couldn't check the SHA out, discard the report and relaunch it. Never route that to the builder as a bug.
 - Worktrees whose HEAD moved aren't removed automatically, so clean them up in step 5.
 
 Each round:
@@ -42,7 +42,7 @@ Each round:
    - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
 2. If QA is `PASS` and the reviewer is `APPROVE`:
    - If that QA was `SCOPE: full`, or the task has no QA, go to step 4.
-   - If it was `SCOPE: delta`, run one more QA with `SCOPE: full` on the **same SHA**, with no reviewer. If it passes, go to step 4. If it fails, route its findings (step 3); that counts as a round. This way the shipped SHA has always had a full QA.
+   - If it was `SCOPE: delta`, run one more QA with `SCOPE: full` on the **same SHA**, with no reviewer. If it passes, go to step 4. If it fails, route its findings (step 3); that counts as a round, so after round 3 it leads to **Blocked**. This way the shipped SHA has always had a full QA.
 3. Otherwise, route findings to the builder (via **SendMessage** to the saved builder id) as soon as each report arrives. Don't wait for the other verifier: its worktree is pinned to the round's SHA, so the builder can work in parallel.
    - Send the QA `BUGS` and failed criteria, and the reviewer's `MUST-FIX` items, verbatim.
    - Add any `SHOULD-FIX` items you judge cheap and in scope.
@@ -82,12 +82,7 @@ Merging to `main` deploys to production (https://nook-dun-five.vercel.app).
   3. Report it, end the loop, and stop.
 
 ## 5. Report
-First, remove leftover verifier worktrees. Verifiers detach HEAD, so they show as `detached` and not on their `worktree-agent-*` branch.
-1. Run `git worktree list --porcelain`.
-2. For each worktree other than the main checkout that is `detached` or on a `worktree-agent-*` branch, run `git worktree remove --force <path>`.
-3. Then run `git branch --list 'worktree-agent-*' | xargs -r git branch -D`.
-
-These worktrees are disposable and hold no commits. Leave any worktree that's on another branch alone.
+First, remove this run's verifier worktrees. Claude Code creates each one at `.claude/worktrees/agent-<agent id>` and keeps it locked while the session lives. Remove **only the ones for agent ids you launched in this run**, using `git worktree remove -f -f .claude/worktrees/agent-<id>` (the double `-f` overrides the lock), then delete each one's branch (`git branch -D worktree-agent-<id>`, if it exists). Skip any id that has no worktree, since unchanged worktrees are removed automatically. Never remove other worktrees: they may belong to live agents in other sessions.
 
 Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed.
 

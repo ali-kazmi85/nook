@@ -13,7 +13,7 @@ Claude Code builds Nook one backlog task at a time. The main session acts as a t
 | Coordinator | `.claude/skills/next-task/SKILL.md` | The procedure: pick → builder → QA + review → PR → CI → merge. It writes no code |
 | Builder | `.claude/agents/builder.md` | Fresh subagent per task. Implements the issue with tests until the gates pass, runs a self-check of common review findings, and fixes findings routed back to it. It never pushes or merges |
 | Reviewer | `.claude/agents/reviewer.md` | Independent diff review against the issue, CLAUDE.md and ADRs, in its own worktree. Later rounds review only the changes since its last review |
-| QA | `.claude/agents/qa.md` | Drives the real app (multi-context for realtime) from its own worktree and build folder, and compares with the design PNGs. Middle rounds re-test only what failed or changed, plus a smoke test. The final round runs everything |
+| QA | `.claude/agents/qa.md` | Drives the real app (multi-context for realtime) from its own worktree and build folder, and compares with the design PNGs. Rounds after the first re-test only what failed or changed, plus a smoke test. The approved SHA always gets one full QA before shipping |
 | CI | `.github/workflows/ci.yml` (created by T01) | `pnpm check` + Playwright e2e with Postgres and Redis services |
 | Deploy | Vercel Git integration | PR → preview deployment (with a Neon branch). `main` → production |
 
