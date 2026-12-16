@@ -14,7 +14,9 @@ export function boardCacheName(slug: string): string {
  * that worked. y-indexeddb doesn't handle a failed open: its internal promises reject
  * unhandled and `whenSynced` never resolves. So it only gets a database that has just
  * opened, which rules out private modes, disabled storage, quota, corruption and
- * version errors on this database. A new database gets y-indexeddb's own stores
+ * version errors on this database. It narrows the window but can't close it: if the
+ * open fails after the probe (storage cleared in between), y-indexeddb's rejection
+ * is still unhandled. A new database gets y-indexeddb's own stores
  * (`updates` with auto-increment keys, `custom`), as its first open would create them.
  */
 export function openBoardCache(name: string): Promise<boolean> {
@@ -22,6 +24,9 @@ export function openBoardCache(name: string): Promise<boolean> {
     try {
       const request = indexedDB.open(name);
       request.onupgradeneeded = () => {
+        // Mirrors y-indexeddb 9.0.12 (pinned): its constructor in y-indexeddb.js calls
+        // idb.createStores with [['updates', { autoIncrement: true }], ['custom']].
+        // Re-check this schema whenever y-indexeddb is upgraded.
         const db = request.result;
         if (!db.objectStoreNames.contains('updates')) {
           db.createObjectStore('updates', { autoIncrement: true });
@@ -52,9 +57,6 @@ async function attachCache(slug: string, doc: Y.Doc): Promise<DocAttachment | nu
     return null;
   }
   const persistence = new IndexeddbPersistence(name, doc);
-  // Should opening fail anyway (storage cleared in between), stay quietly in memory.
-  persistence._db.catch(ignore);
-  persistence.whenSynced.catch(ignore);
   exposePersistenceForTests(persistence);
   return {
     destroy: () => persistence.destroy().catch(ignore),
