@@ -2,7 +2,8 @@
 # Picks the next factory task deterministically.
 # Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"..."}
 #   resume  - an issue is already labeled factory:in-progress (a previous run didn't finish)
-#   ready   - lowest-numbered open factory issue, not blocked or awaiting triage,
+#   ready   - highest-priority open factory issue (factory:p1 > p2 > p3; unlabeled = p2),
+#             lowest number first within a priority, not blocked or awaiting triage,
 #             whose "Depends on:" issues are all closed
 #   empty   - no open factory issues remain: the backlog is done
 #   blocked - open issues remain, but every one is blocked, awaiting triage (factory:triage)
@@ -14,6 +15,7 @@ closed=$(gh issue list --label factory --state closed --limit 300 --json number 
 
 jq -c --argjson closed "$closed" '
   def labels: [.labels[].name];
+  def prio: (labels | if index("factory:p1") then 1 elif index("factory:p3") then 3 else 2 end);
   def deps: ((.body | capture("(?m)^\\*\\*Depends on:\\*\\*(?<d>.*)$").d // "") | [scan("#([0-9]+)")[] | tonumber]);
   (sort_by(.number)) as $open
   | ($open | map(select(labels | index("factory:in-progress"))) | first) as $wip
@@ -23,6 +25,7 @@ jq -c --argjson closed "$closed" '
       ($open
         | map(select(labels | (index("factory:blocked") or index("factory:triage")) | not))
         | map(select(deps | all(. as $d | $closed | index($d))))
+        | sort_by(prio, .number)
         | first) as $next
       | if $next then {status:"ready", number:$next.number, title:$next.title}
         else {status:"blocked", open: ($open | map(.number))} end
