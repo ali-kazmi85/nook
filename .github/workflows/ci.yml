@@ -46,6 +46,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: ./factory/next.test.sh
       - name: Read Playwright version
         id: playwright
         run: echo "version=$(pnpm --filter @nook/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"

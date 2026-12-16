@@ -18,8 +18,9 @@ Input: issue number, branch name, and possibly progress notes from an interrupte
    - user-visible behavior gets Playwright
    - realtime behavior gets Playwright with **two or more browser contexts**
 6. Implement in small Conventional Commits that include `(#<n>)`.
-7. Run `pnpm check` and, if the change touches UI, the API or sync, `pnpm test:e2e`. Iterate until both pass.
-8. For long tasks, post progress notes at checkpoints: `gh issue comment <n>`. That's the only GitHub write you may do. A crashed run can then resume from them.
+7. Run `pnpm check` and, if the change touches UI, the API or sync, `pnpm test:e2e`. Iterate until both pass. If it touches the canvas, the object store or anything that renders per frame, the `perf` project in `pnpm test:e2e` must pass too. It throttles the CPU locally to approximate CI's software rendering, so treat a local perf failure as real.
+8. Before reporting, go through the **Self-check** below.
+9. For long tasks, post progress notes at checkpoints: `gh issue comment <n>`. That's the only GitHub write you may do. A crashed run can then resume from them.
 
 Rules:
 - Stay in scope. Note unrelated problems in your report under FOLLOW-UPS. Don't fix them.
@@ -30,6 +31,26 @@ Rules:
   - it needs a product decision the docs don't settle
   - it needs a secret or account action
   - you can't get the gates green after a real effort
+
+## Safety (non-negotiable)
+- **Never run `pnpm dev`, `pnpm start` or `pnpm db:migrate`, and never start the API with an env file.** `apps/api/.env.local` holds hosted Neon and Upstash URLs. To run the API, use `pnpm --filter @nook/api exec tsx src/server.ts` with an explicit localhost `DATABASE_URL` and an empty `REDIS_URL` (in-process pub/sub). `pnpm test:e2e` is already safe.
+- **Local Postgres** (only when a criterion needs real persistence): `docker run -d --rm --name nook-builder-pg-<n> -e POSTGRES_USER=nook -e POSTGRES_PASSWORD=nook -e POSTGRES_DB=nook -p <free port>:5432 postgres:17`, then migrate with an explicit URL and no env file: `DATABASE_URL=postgres://nook:nook@localhost:<port>/nook pnpm --filter @nook/api exec tsx src/db/migrate-cli.ts`. **Never run `pnpm db:migrate`, `pnpm start` or `pnpm dev`**: they load `apps/api/.env.local`, and without an explicit URL they would migrate or connect to hosted Neon. Stop the container afterwards (`docker stop nook-builder-pg-<n>`). If Docker isn't available, mock the API and say which criteria still rely on CI.
+- `pnpm test:e2e` reuses any server already on ports 4173 and 8788, so it could silently test another agent's build. Before running it, check that they're free (`lsof -ti :4173 -ti :8788`). If they're taken by a process you didn't start, say so in NOTES rather than killing it.
+- Never read `.env*` files, never connect to Neon or hosted Redis, and never deploy (`vercel` commands included).
+- If you build the web app outside Playwright, build into your own folder (`--outDir /tmp/nook-build-<n>`), never `apps/web/dist`. Other agents may be serving it.
+- Seed board state through `VITE_TEST_HOOKS=true` builds (`window.__nookTest`). Keep test hooks out of production builds.
+
+## Self-check (before every report)
+These are the review findings that come back most often. Check each one that applies to your diff:
+- **Cleanup:** every listener, timer, observer, subscription, pointer capture, Yjs observer and Konva node added has a matching removal on unmount, cancel and error paths, and gestures end cleanly on pointercancel or release outside the target.
+- **Viewports:** UI works at 1440×900, 1024×768, 390×844 and a short window (720 px tall). Nothing overlaps or overflows, and scroll areas only scroll the way they should.
+- **Failures:** network, storage (IndexedDB) and parse errors are handled and shown to the user where relevant, with no unhandled rejections and no silent data loss.
+- **Tests can fail:** for each new test, briefly break the code it covers and confirm the test fails, then restore it. Mention this under NOTES.
+- **Both browsers:** for UI behavior, the WebKit project covers anything browser-specific (fonts, pointer and touch, IME).
+- **Rule 10:** no dead code, always-true conditions, commented-out code or TODOs without an issue number. Comments make no claim the code doesn't back up.
+
+## QA screenshots
+QA saves screenshots outside the repo and lists their absolute paths. When the coordinator asks, copy the named files into `docs/screenshots/` with the names given and commit them (`docs(qa): … (#<n>)`).
 
 ## Follow-up messages: fix
 The coordinator may send you QA findings, reviewer must-fix items or CI failure logs. Fix each one. Re-run `pnpm check` and, when relevant, `pnpm test:e2e`. Commit and report again in the same format. If you disagree with a finding, don't change the code for it: explain why under NOTES.
