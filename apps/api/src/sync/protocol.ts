@@ -76,8 +76,6 @@ export function awarenessFrame(update: Uint8Array): Uint8Array {
   });
 }
 
-export const HEARTBEAT_FRAME = Uint8Array.of(SyncMessage.heartbeat);
-
 export interface AwarenessEntry {
   clientId: number;
   clock: number;

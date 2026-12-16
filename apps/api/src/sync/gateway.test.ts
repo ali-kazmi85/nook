@@ -1,6 +1,7 @@
 import {
   getObjectsMap,
   getObjectText,
+  HEARTBEAT_FRAME,
   SyncCloseCode,
   SyncMessage,
   updateObject,
@@ -24,7 +25,7 @@ import {
   parseSyncSlug,
   type GatewayOptions,
 } from './gateway';
-import { awarenessFrame, decodeFrame, HEARTBEAT_FRAME, updateFrame } from './protocol';
+import { awarenessFrame, decodeFrame, updateFrame } from './protocol';
 import { MAX_RESYNCS } from './room';
 
 const quiet = () => undefined;
