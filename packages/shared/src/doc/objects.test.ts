@@ -8,6 +8,7 @@ import {
   duplicateObjects,
   DUPLICATE_OFFSET,
   updateObject,
+  updateObjects,
 } from './objects';
 import { getObject, getObjectsMap, getObjectsSorted, getObjectText, LOCAL_ORIGIN } from './read';
 import { OBJECT_TYPES, TEXT_OBJECT_TYPES, type ObjectPatch } from './schema';
@@ -135,6 +136,45 @@ describe('updateObject', () => {
 
   it('returns false for a missing object', () => {
     expect(updateObject(new Y.Doc(), 'nope', { x: 1 })).toBe(false);
+  });
+});
+
+describe('updateObjects', () => {
+  it('patches several objects in one transaction and counts the ones that existed', () => {
+    const doc = new Y.Doc();
+    const a = createObject(doc, newObjects.rect);
+    const b = createObject(doc, newObjects.sticky);
+    const origins = recordOrigins(doc);
+    const count = updateObjects(doc, [
+      { id: a, patch: { x: 1, y: 2 } },
+      { id: 'gone', patch: { x: 3 } },
+      { id: b, patch: { w: 300, rotation: 15 } },
+    ]);
+    expect(count).toBe(2);
+    expect(origins).toEqual([LOCAL_ORIGIN]);
+    expect(getObject(doc, a)).toMatchObject({ x: 1, y: 2 });
+    expect(getObject(doc, b)).toMatchObject({ w: 300, rotation: 15 });
+  });
+
+  it('writes nothing when no prop changes', () => {
+    const doc = new Y.Doc();
+    const id = createObject(doc, newObjects.rect);
+    const origins = recordOrigins(doc);
+    expect(updateObjects(doc, [{ id, patch: { x: newObjects.rect.x } }])).toBe(1);
+    expect(origins).toEqual([]);
+  });
+
+  it('checks every patch before writing any', () => {
+    const doc = new Y.Doc();
+    const a = createObject(doc, newObjects.rect);
+    const b = createObject(doc, newObjects.rect);
+    expect(() =>
+      updateObjects(doc, [
+        { id: a, patch: { x: 99 } },
+        { id: b, patch: { w: -1 } },
+      ]),
+    ).toThrow(BoardDocError);
+    expect(getObject(doc, a)).toMatchObject({ x: newObjects.rect.x });
   });
 });
 

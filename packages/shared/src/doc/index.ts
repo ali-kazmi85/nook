@@ -15,11 +15,13 @@ export { bringToFront, sendToBack } from './order';
 export {
   createObject,
   updateObject,
+  updateObjects,
   deleteObjects,
   duplicateObjects,
   BoardDocError,
   DUPLICATE_OFFSET,
   type BoardDocErrorReason,
+  type ObjectUpdate,
 } from './objects';
 export {
   applyValidatedUpdate,
