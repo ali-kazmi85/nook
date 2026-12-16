@@ -236,6 +236,73 @@ describe('gateway with no other instance on the board (#36)', () => {
     });
   });
 
+  describe('an update whose own PUBLISH reached no peer', () => {
+    const isDocUpdate = (frame: Uint8Array) => decodeFrame(frame)?.type === 'doc-update';
+
+    /** Two instances on one board, both serving a client and in sync. */
+    async function pair(firstBus: (hub: ReturnType<typeof busHub>) => Bus) {
+      const store = board();
+      const hub = busHub();
+      const first = await instance(store, { bus: firstBus(hub), aloneProbeMs: 60_000 });
+      const second = await instance(store, { bus: hub.view('second'), aloneProbeMs: 60_000 });
+      const a = await joined(first);
+      const b = await joined(second);
+      addNote(a.doc, 'seed');
+      await b.until(() => noteTexts(b.doc).includes('seed'));
+      return { hub, a, b };
+    }
+
+    it('is caught up when its count showed the peer down for that one frame', async () => {
+      let armed = false;
+      const { hub, a, b } = await pair((h) => h.view('first'));
+      // The second instance's subscriber is down for exactly the next doc update.
+      hub.link('second', {
+        miss: (frame) => {
+          if (!armed || !isDocUpdate(frame)) return false;
+          armed = false;
+          return true;
+        },
+      });
+
+      armed = true;
+      addNote(a.doc, 'k-0');
+      await settle();
+      expect(armed).toBe(false);
+      addNote(a.doc, 'k-1');
+      await settle();
+      // The peer publishes presence: the first instance stops being alone.
+      b.awareness.setLocalState({ name: 'Bob' });
+      addNote(a.doc, 'k-2');
+
+      await b.until(() => ['k-0', 'k-1', 'k-2'].every((t) => noteTexts(b.doc).includes(t)));
+    });
+
+    it('is caught up at the next PUBLISH that reaches a peer when it failed', async () => {
+      let armed = false;
+      const { a, b } = await pair((hub) => {
+        const view = hub.view('first');
+        return {
+          ...view,
+          async publish(channel, message) {
+            if (armed && isDocUpdate(message.data)) {
+              armed = false;
+              throw new Error('Connection is closed.');
+            }
+            return view.publish(channel, message);
+          },
+        };
+      });
+
+      armed = true;
+      addNote(a.doc, 'k-0');
+      await settle();
+      expect(armed).toBe(false);
+      addNote(a.doc, 'k-1');
+
+      await b.until(() => ['k-0', 'k-1'].every((t) => noteTexts(b.doc).includes(t)));
+    });
+  });
+
   it('stops waiting for replies when the gateway closes mid-announce', async () => {
     const store = board();
     const hub = busHub();

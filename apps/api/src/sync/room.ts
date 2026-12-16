@@ -81,6 +81,7 @@ export class Room {
   private readonly awareness = new Awareness(new Y.Doc());
   private readonly peers: BoardPeers;
   private readonly skipped = new SkippedUpdates();
+  private catchUpQueued = false;
   /** Awareness client ids each socket has announced, removed when it leaves. */
   private readonly controlled = new Map<WebSocket, Set<number>>();
   private readonly resyncs = new WeakMap<WebSocket, number>();
@@ -302,7 +303,8 @@ export class Room {
       return;
     }
     const frame = updateFrame(effective);
-    if (!this.publish(frame)) this.skipped.note(effective);
+    const missed = () => this.skipped.note(effective);
+    if (!this.publish(frame, missed)) missed();
     this.broadcast(frame, ws);
     this.log({
       event: 'doc_update',
@@ -455,31 +457,31 @@ export class Room {
   }
 
   /**
-   * This instance stopped being alone: publishes the doc updates it skipped and its
-   * local presence, so a peer that loaded before them still converges (#36). Queued
-   * behind in-flight updates, so only stored updates go out. Peers drop what they have.
+   * Publishes the doc updates no other instance got, and this instance's local
+   * presence, so a peer that loaded before them still converges (#36). Runs when the
+   * instance stops being alone, and after any PUBLISH that reached a peer while missed
+   * updates wait. Queued behind in-flight updates, so only stored updates go out, and
+   * at most once in the queue at a time. Peers drop what they already have.
    */
   private catchUpPeers(): void {
-    if (this.closed) return;
+    if (this.closed || this.catchUpQueued) return;
+    this.catchUpQueued = true;
     this.queue = this.queue
       .then(async () => {
         // Load the doc only if there is something to send from it.
         const doc = this.skipped.pending ? await this.ready().catch(() => null) : null;
+        this.catchUpQueued = false;
         const taken = doc && !this.closed ? this.skipped.take(doc) : null;
-        if (taken) {
-          this.peers
-            .publish(() => this.busPublish(updateFrame(taken.update)))
-            .catch((error: unknown) => {
-              // Try again at the next time this instance stops being alone (#92 for size).
-              taken.restore();
-              this.log({ event: 'bus_publish_fail', ...errorSummary(error) });
-            });
-        }
+        // A catch-up that reaches no peer is itself missed and sent again (#92 for size).
+        if (taken) this.publishNow(updateFrame(taken.update), taken.restore);
         const presence = this.localPresence();
         if (presence) this.publishNow(awarenessFrame(presence));
       })
       // Keep the queue alive for the updates behind it.
-      .catch((error: unknown) => this.log({ event: 'catch_up_fail', ...errorSummary(error) }));
+      .catch((error: unknown) => {
+        this.catchUpQueued = false;
+        this.log({ event: 'catch_up_fail', ...errorSummary(error) });
+      });
   }
 
   private onWelcome(to: string, presence: Uint8Array | null): void {
@@ -526,16 +528,30 @@ export class Room {
    * Publishes a frame for the other instances, unless none serves this board (#36).
    * Returns whether it was published.
    */
-  private publish(frame: Uint8Array): boolean {
+  private publish(frame: Uint8Array, missed?: () => void): boolean {
     if (this.peers.skip()) return false;
-    this.publishNow(frame);
+    this.publishNow(frame, missed);
     return true;
   }
 
-  private publishNow(frame: Uint8Array): void {
+  /**
+   * Publishes a frame. `missed` runs if it reached no other instance: the PUBLISH
+   * counted at most this instance (a peer's subscriber may have been down) or failed.
+   */
+  private publishNow(frame: Uint8Array, missed?: () => void): void {
     this.peers
       .publish(() => this.busPublish(frame))
-      .catch((error: unknown) => this.log({ event: 'bus_publish_fail', ...errorSummary(error) }));
+      .then(
+        (receivers) => {
+          if (receivers <= 1) missed?.();
+          // Someone listens again (e.g. Redis recovered): send what they missed.
+          else if (this.skipped.pending) this.catchUpPeers();
+        },
+        (error: unknown) => {
+          missed?.();
+          this.log({ event: 'bus_publish_fail', ...errorSummary(error) });
+        },
+      );
   }
 
   private busPublish(data: Uint8Array): Promise<number> {

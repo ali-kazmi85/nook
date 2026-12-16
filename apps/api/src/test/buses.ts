@@ -57,6 +57,8 @@ export function laggingBus({
 export interface Link {
   /** Not counted by PUBLISH and gets nothing, like a Redis subscriber that is reconnecting. */
   deaf?: boolean;
+  /** Messages this instance is deaf to: neither counted by PUBLISH nor received. */
+  miss?: (frame: Uint8Array) => boolean;
   /** Messages this instance never receives. */
   drop?: (frame: Uint8Array) => boolean;
   /** Delivers a message to this instance this many ms late. */
@@ -97,7 +99,7 @@ export function busHub() {
           let receivers = 0;
           for (const [handler, receiver] of channels.get(channel) ?? []) {
             const link = links.get(receiver) ?? {};
-            if (link.deaf) continue;
+            if (link.deaf || link.miss?.(message.data)) continue;
             receivers += 1;
             if (!link.drop?.(message.data))
               deliver(handler, message, link.delayMs?.(message.data) ?? 0);
