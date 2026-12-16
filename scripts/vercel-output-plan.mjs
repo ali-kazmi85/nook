@@ -20,7 +20,8 @@ export const FUNCTION_REGIONS = ['iad1'];
  * single-instance PUBLISH skip (#36) and a cross-instance concurrent-socket cap
  * protect the shared Upstash quota. Fails closed: a Vercel build (`VERCEL` set)
  * includes it only for an explicit preview or development environment; local
- * and CI builds (neither set) include it.
+ * and CI builds (neither set) include it. The web build reads the same gate
+ * (`apps/web/vite.config.ts`), so the client only connects where the gateway ships.
  * @param {NodeJS.ProcessEnv} env
  */
 export function includesSyncGateway(env) {

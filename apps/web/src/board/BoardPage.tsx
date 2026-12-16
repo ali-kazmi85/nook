@@ -17,6 +17,7 @@ import { BoardTopBar } from './BoardTopBar';
 import { JoinCard } from './JoinCard';
 import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
+import { useBoardSync } from './useBoardSync';
 import styles from './BoardPage.module.css';
 
 /**
@@ -27,7 +28,8 @@ export function BoardPage({ slug }: { slug: string }) {
   const [displayName, setDisplayName] = useState(loadSessionDisplayName);
   const [selfId] = useState(() => participantId());
   const { state, retry, create } = useBoardInfo(slug);
-  const { doc, awareness } = useBoardDoc(slug);
+  const board = useBoardDoc(slug);
+  const { doc, awareness } = board;
   const canvas = useRef<HTMLElement>(null);
   const [tool, setTool] = useState<ToolId>(DEFAULT_TOOL);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -38,6 +40,7 @@ export function BoardPage({ slug }: { slug: string }) {
     : [];
 
   const interactive = joined && state.status === 'ready';
+  const status = useBoardSync(slug, board, state.status === 'ready');
   useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
   const history = useUndo(doc, interactive);
 
@@ -56,7 +59,7 @@ export function BoardPage({ slug }: { slug: string }) {
   return (
     <div className={styles.page}>
       <div className={joined ? styles.shell : `${styles.shell} ${styles.blurred}`} inert={!joined}>
-        <BoardTopBar slug={slug} title={title} participants={participants} />
+        <BoardTopBar slug={slug} title={title} status={status} participants={participants} />
         <main
           ref={canvas}
           className={styles.canvas}

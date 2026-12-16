@@ -19,3 +19,22 @@ export function StatusPill({ status }: StatusPillProps) {
     </span>
   );
 }
+
+export interface StatusDotProps extends StatusPillProps {
+  className?: string | undefined;
+}
+
+/** The pill's dot alone, for narrow screens: same colors, the state name as its label. */
+export function StatusDot({ status, className }: StatusDotProps) {
+  return (
+    <span
+      role="img"
+      aria-label={LABELS[status]}
+      title={LABELS[status]}
+      className={`${styles.compact} ${styles[status]} ${className ?? ''}`}
+      data-status={status}
+    >
+      <span className={styles.dot} />
+    </span>
+  );
+}

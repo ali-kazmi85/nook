@@ -8,9 +8,10 @@ import * as sync from 'y-protocols/sync';
 import * as Y from 'yjs';
 
 /**
- * Realtime through real browsers: each participant is its own browser context with
- * a WebSocket to the gateway via the Vite proxy. Yjs runs on the test side; pages
- * only send and record binary frames, until the sync provider (#20) exists.
+ * The gateway's wire protocol through real browsers: each participant is its own
+ * browser context with a raw WebSocket to the gateway via the Vite proxy. Yjs runs
+ * on the test side; pages only send and record binary frames. The app's own sync
+ * provider is covered by realtime.spec.ts.
  */
 
 const databaseUrl = process.env.DATABASE_URL;
