@@ -1,9 +1,10 @@
 import { createObject, DEFAULT_NOTE_COLOR, LOCAL_ORIGIN, type NewBoardObject } from '@nook/shared';
 import type * as Y from 'yjs';
 import type { Point } from '@/canvas/camera';
+import { FONT_SIZES } from '@/canvas/selectionStyle';
 
 export const NOTE_SIZE = 200;
-export const NOTE_FONT_SIZE = 16;
+export const NOTE_FONT_SIZE = FONT_SIZES.m;
 /** New notes get a random tilt within ±this many degrees (design system, "Sticky notes"). */
 export const NOTE_MAX_TILT = 2;
 

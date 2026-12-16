@@ -1,0 +1,283 @@
+import { BoardDocError, type BoardObject, type InkColor, type NoteColor } from '@nook/shared';
+import { Copy, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type * as Y from 'yjs';
+import { commandKey } from '@/platform';
+import { rovingTarget } from '@/tools/rovingFocus';
+import { cachedObjectBounds } from './bounds';
+import { worldToScreen, type Bounds, type Camera, type Size } from './camera';
+import { runSelectionShortcut } from './selectionShortcuts';
+import {
+  FONT_SIZE_STEPS,
+  hasFontSize,
+  paletteFor,
+  setColor,
+  setFontSize,
+  sharedColor,
+  sharedFontSizeStep,
+  type FontSizeStep,
+  type Palette,
+} from './selectionStyle';
+import { placeToolbar } from './toolbarPlacement';
+import styles from './SelectionToolbar.module.css';
+
+const ICON = { size: 18, strokeWidth: 1.75, 'aria-hidden': true } as const;
+
+const COLOR_NAMES: Record<NoteColor | InkColor, string> = {
+  butter: 'Butter',
+  peach: 'Peach',
+  sage: 'Sage',
+  sky: 'Sky',
+  ink: 'Ink',
+  clay: 'Clay',
+  blue: 'Blue',
+};
+
+/** Swatch fills from the design tokens (sage and blue inks are the participant green and blue). */
+const NOTE_FILLS: Record<NoteColor, string> = {
+  butter: 'var(--note-butter)',
+  peach: 'var(--note-peach)',
+  sage: 'var(--note-sage)',
+  sky: 'var(--note-sky)',
+};
+const INK_FILLS: Record<InkColor, string> = {
+  ink: 'var(--ink)',
+  clay: 'var(--clay)',
+  sage: 'var(--participant-2)',
+  blue: 'var(--participant-3)',
+};
+
+interface Swatch {
+  color: NoteColor | InkColor;
+  fill: string;
+}
+
+function swatchesFor(palette: Palette | null): Swatch[] {
+  if (!palette) return [];
+  return palette.kind === 'note'
+    ? palette.colors.map((color) => ({ color, fill: NOTE_FILLS[color] }))
+    : palette.colors.map((color) => ({ color, fill: INK_FILLS[color] }));
+}
+
+const SIZE_NAMES: Record<FontSizeStep, string> = { s: 'Small', m: 'Medium', l: 'Large' };
+
+export interface SelectionToolbarProps {
+  doc: Y.Doc;
+  camera: Camera;
+  /** The canvas element's size. */
+  canvas: Size;
+  /** The selected objects, as the doc holds them. */
+  selected: readonly BoardObject[];
+  select(ids: readonly string[]): void;
+  onError(error: BoardDocError): void;
+}
+
+interface Item {
+  key: string;
+  label: string;
+  title?: string;
+  className: string | undefined;
+  pressed?: boolean;
+  expanded?: boolean;
+  onClick(): void;
+  content: ReactNode;
+}
+
+function screenBounds(objects: readonly BoardObject[], camera: Camera): Bounds {
+  const world = objects.map(cachedObjectBounds);
+  const min = worldToScreen(camera, {
+    x: Math.min(...world.map((bounds) => bounds.minX)),
+    y: Math.min(...world.map((bounds) => bounds.minY)),
+  });
+  const max = worldToScreen(camera, {
+    x: Math.max(...world.map((bounds) => bounds.maxX)),
+    y: Math.max(...world.map((bounds) => bounds.maxY)),
+  });
+  return { minX: min.x, minY: min.y, maxX: max.x, maxY: max.y };
+}
+
+function useSize(element: HTMLElement | null): Size | null {
+  const [size, setSize] = useState<Size | null>(null);
+  useEffect(() => {
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      setSize({ width: element.offsetWidth, height: element.offsetHeight });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return size;
+}
+
+/**
+ * The floating toolbar over the selection (02-board-active.png): color swatches that
+ * suit the selected objects, "Aa" font sizes for notes and text, duplicate and delete.
+ * It follows the selection through pan and zoom and flips below it near the top. A
+ * horizontal toolbar with one tab stop; arrow keys, Home and End move between items.
+ * It stays mounted while the selection changes, so focus survives a duplicate.
+ */
+export function SelectionToolbar({
+  doc,
+  camera,
+  canvas,
+  selected,
+  select,
+  onError,
+}: SelectionToolbarProps) {
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const size = useSize(element);
+  const [sizesOpen, setSizesOpen] = useState(false);
+  /** The item holding the toolbar's one tab stop, by key: indices shift as the sizes open. */
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const sizeButton = useRef<HTMLButtonElement>(null);
+  const ids = selected.map((object) => object.id);
+  // A new selection starts with the sizes closed.
+  const selectionKey = ids.join(' ');
+  const [sizesFor, setSizesFor] = useState(selectionKey);
+  if (sizesFor !== selectionKey) {
+    setSizesFor(selectionKey);
+    setSizesOpen(false);
+  }
+
+  function run(change: () => void) {
+    try {
+      change();
+    } catch (error) {
+      if (!(error instanceof BoardDocError)) throw error;
+      onError(error);
+    }
+  }
+
+  const palette = paletteFor(selected);
+  const color = sharedColor(selected);
+  const sizable = hasFontSize(selected);
+  const step = sharedFontSizeStep(selected);
+  const command = commandKey();
+
+  const styleItems: Item[] = sizesOpen
+    ? FONT_SIZE_STEPS.map((option) => ({
+        key: `size-${option}`,
+        label: SIZE_NAMES[option],
+        className: styles.size,
+        pressed: option === step,
+        onClick: () => {
+          run(() => setFontSize(doc, ids, option));
+          setSizesOpen(false);
+          sizeButton.current?.focus();
+        },
+        content: option.toUpperCase(),
+      }))
+    : swatchesFor(palette).map(({ color: option, fill }) => ({
+        key: `color-${option}`,
+        label: COLOR_NAMES[option],
+        className: styles.swatchButton,
+        pressed: option === color,
+        onClick: () => run(() => setColor(doc, ids, option)),
+        content: (
+          <span
+            className={
+              palette?.kind === 'ink' ? `${styles.swatch} ${styles.inkSwatch}` : styles.swatch
+            }
+            style={{ background: fill }}
+          />
+        ),
+      }));
+  const actions: Item[] = [
+    ...(sizable
+      ? [
+          {
+            key: 'font-size',
+            label: 'Font size',
+            className: styles.button,
+            expanded: sizesOpen,
+            onClick: () => setSizesOpen((open) => !open),
+            content: <span className={styles.aa}>Aa</span>,
+          },
+        ]
+      : []),
+    {
+      key: 'duplicate',
+      label: 'Duplicate',
+      title: `Duplicate (${command}D)`,
+      className: styles.button,
+      onClick: () =>
+        run(() => select(runSelectionShortcut(doc, selected, ids, { kind: 'duplicate' }))),
+      content: <Copy {...ICON} />,
+    },
+    {
+      key: 'delete',
+      label: 'Delete',
+      title: 'Delete (⌫)',
+      className: styles.button,
+      onClick: () => {
+        // The toolbar goes with the selection: hand the keyboard back to the board.
+        const board = element?.contains(document.activeElement) ? element.closest('main') : null;
+        run(() => select(runSelectionShortcut(doc, selected, ids, { kind: 'delete' })));
+        board?.focus({ preventScroll: true });
+      },
+      content: <Trash2 {...ICON} />,
+    },
+  ];
+  const items = [...styleItems, ...actions];
+  const tabStop = Math.max(
+    0,
+    items.findIndex((item) => item.key === focusKey),
+  );
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape' && sizesOpen) {
+      event.preventDefault();
+      setSizesOpen(false);
+      sizeButton.current?.focus();
+      return;
+    }
+    const buttons = [...event.currentTarget.querySelectorAll('button')];
+    const current = buttons.indexOf(event.target as HTMLButtonElement);
+    const next = rovingTarget(event.key, current === -1 ? tabStop : current, buttons.length);
+    if (next === null) return;
+    // Handled here, so the arrows move focus instead of nudging the selection.
+    event.preventDefault();
+    buttons[next]?.focus();
+  }
+
+  const placement = size ? placeToolbar(screenBounds(selected, camera), size, canvas) : null;
+
+  const renderItem = (item: Item, index: number) => (
+    <button
+      key={item.key}
+      ref={item.key === 'font-size' ? sizeButton : undefined}
+      type="button"
+      className={item.className}
+      aria-label={item.label}
+      title={item.title ?? item.label}
+      aria-pressed={item.pressed}
+      aria-expanded={item.expanded}
+      tabIndex={index === tabStop ? 0 : -1}
+      onClick={item.onClick}
+      onFocus={() => setFocusKey(item.key)}
+    >
+      {item.content}
+    </button>
+  );
+
+  return (
+    <div
+      ref={setElement}
+      role="toolbar"
+      aria-label="Selection"
+      aria-orientation="horizontal"
+      className={styles.toolbar}
+      data-side={placement?.side}
+      style={
+        placement
+          ? { transform: `translate(${placement.left}px, ${placement.top}px)` }
+          : { visibility: 'hidden' }
+      }
+      onKeyDown={onKeyDown}
+    >
+      {styleItems.map(renderItem)}
+      {styleItems.length > 0 && <span className={styles.divider} aria-hidden="true" />}
+      {actions.map((item, index) => renderItem(item, styleItems.length + index))}
+    </div>
+  );
+}

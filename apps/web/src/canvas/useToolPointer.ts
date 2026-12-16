@@ -22,7 +22,10 @@ export interface ToolPointerState {
 
 /** Events from controls and editors over the canvas are theirs, not the tool's. */
 function isOverlayTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('button, a, input, textarea') !== null;
+  return (
+    target instanceof Element &&
+    target.closest('button, a, input, textarea, [role="toolbar"]') !== null
+  );
 }
 
 /**

@@ -1,6 +1,6 @@
 /**
- * The toolbar item a key moves focus to (WAI-ARIA toolbar pattern, vertical): arrows
- * step and wrap, Home/End jump to the ends. Null for keys the toolbar doesn't handle.
+ * The toolbar item a key moves focus to (WAI-ARIA toolbar pattern): either axis's
+ * arrows step and wrap, Home/End jump to the ends. Null for keys the toolbar doesn't handle.
  */
 export function rovingTarget(key: string, current: number, count: number): number | null {
   if (count === 0) return null;
