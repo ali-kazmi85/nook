@@ -126,6 +126,23 @@ describe('TextBinding', () => {
     expect(field.value).toBe(text.toString());
   });
 
+  it('waits for a composition to end before showing a cut at the length limit', () => {
+    const { field, binding, text } = setup('a'.repeat(MAX_TEXT_LENGTH - 1) + 'Z');
+    field.setSelectionRange(1, 1);
+    binding.compositionStart();
+    field.type('にほ');
+    binding.input();
+    // Nothing fits, and the field (with the IME's text) is left alone.
+    expect(text.length).toBe(MAX_TEXT_LENGTH);
+    expect(field.value).toContain('にほ');
+    // The IME replaces its text: the stored text keeps every character it had.
+    field.value = field.value.replace('にほ', '日本');
+    binding.input();
+    expect(text.toString()).toBe('a'.repeat(MAX_TEXT_LENGTH - 1) + 'Z');
+    binding.compositionEnd();
+    expect(field.value).toBe(text.toString());
+  });
+
   it('stops observing once destroyed', () => {
     const { field, binding, remote } = setup('a');
     binding.destroy();

@@ -75,8 +75,12 @@ export class TextBinding {
   input(): void {
     if (this.composing && this.held.length > 0) return;
     this.push(diffText(this.shadow, this.field.value));
-    // The length limit may have cut the insert: show what was stored.
-    if (this.text.length !== this.shadow.length) this.pull(null);
+    if (this.text.length === this.shadow.length) return;
+    // The length limit cut the insert. Rewriting the field would cancel an open
+    // composition, so until it ends only the baseline follows what was stored: later
+    // input is diffed against the stored text, and compositionEnd shows it.
+    if (this.composing) this.shadow = this.text.toString();
+    else this.pull(null);
   }
 
   compositionStart(): void {

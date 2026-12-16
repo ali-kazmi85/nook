@@ -167,11 +167,11 @@ export function BoardCanvas({
           >
             {visible.map((object) => (
               <ObjectShape
-                // Remounted once web fonts load, so text is measured with Inter.
-                key={`${object.id}:${fontsVersion}`}
+                key={object.id}
                 object={object}
                 detail={detail}
                 editing={object.id === editing?.id}
+                textKey={fontsVersion}
               />
             ))}
           </Layer>

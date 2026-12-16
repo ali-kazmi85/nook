@@ -75,6 +75,13 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
       if (!reachesTool(event)) return;
       const tool = toolById(latest.current.tool);
       active = { pointerId: event.pointerId, tool };
+      // The gesture's move and up events reach the canvas even off it (rail, top bar,
+      // outside the window); otherwise a release elsewhere would leave it open.
+      try {
+        el.setPointerCapture(event.pointerId);
+      } catch {
+        // Not an active pointer (a synthetic event): nothing to capture.
+      }
       run(() => tool.onPointerDown?.(toolEvent(event, event.pointerId), latest.current.context));
     }
 
@@ -88,10 +95,18 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
       if (active?.pointerId !== event.pointerId) return;
       const { tool } = active;
       active = null;
+      // Captured, so the target is the canvas: check what is really under the pointer.
+      if (!releasedOnCanvas(event)) return;
       run(() => tool.onPointerUp?.(toolEvent(event, event.pointerId), latest.current.context));
     }
 
-    function onPointerCancel(event: PointerEvent) {
+    function releasedOnCanvas(event: PointerEvent): boolean {
+      const under = document.elementFromPoint(event.clientX, event.clientY);
+      return under !== null && el.contains(under) && !isOverlayTarget(under);
+    }
+
+    /** pointercancel and lostpointercapture end a gesture without reaching the tool. */
+    function onPointerLost(event: PointerEvent) {
       if (active?.pointerId === event.pointerId) active = null;
     }
 
@@ -105,7 +120,8 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
       ['pointerdown', onPointerDown],
       ['pointermove', onPointerMove],
       ['pointerup', onPointerUp],
-      ['pointercancel', onPointerCancel],
+      ['pointercancel', onPointerLost],
+      ['lostpointercapture', onPointerLost],
       ['dblclick', onDoubleClick],
     ];
     for (const [type, listener] of listeners) el.addEventListener(type, listener as EventListener);

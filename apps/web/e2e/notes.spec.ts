@@ -123,6 +123,38 @@ test('the sticky tool adds a note where you click and opens it for typing', asyn
     });
 });
 
+for (const [where, target] of [
+  ['the tool rail', (page: Page) => toolButton(page, 'Eraser')],
+  ['the top bar', (page: Page) => page.getByRole('banner')],
+  ['a zoom button', (page: Page) => page.getByRole('button', { name: 'Zoom in' })],
+] as const) {
+  test(`a sticky press released over ${where} adds no note and leaves no gesture behind`, async ({
+    page,
+  }) => {
+    await openBoard(page);
+    await toolButton(page, 'Sticky note').click();
+    const start = await onBoard(page, 600, 400);
+    const end = await target(page).boundingBox();
+    if (!end) throw new Error(`${where} not visible`);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 5 });
+    await page.mouse.up();
+    expect(await stickies(page)).toHaveLength(0);
+
+    // A later click with Select must not finish the old sticky gesture.
+    await toolButton(page, 'Select').click();
+    await page.mouse.click(start.x, start.y);
+    expect(await stickies(page)).toHaveLength(0);
+    await expect(editor(page)).toHaveCount(0);
+
+    // And the sticky tool still works normally afterwards.
+    await toolButton(page, 'Sticky note').click();
+    await page.mouse.click(start.x, start.y);
+    await expect.poll(async () => (await stickies(page)).length).toBe(1);
+  });
+}
+
 test('double-clicking empty canvas adds a note; double-clicking a note edits it', async ({
   page,
 }) => {
@@ -288,6 +320,11 @@ test('note text is measured again once Inter has loaded', async ({ page }) => {
   const inter = () => page.evaluate(() => document.fonts.check("16px 'Inter Variable'"));
   expect(await inter()).toBe(false);
   const before = await lines();
+  // Remember the note's paper node: only its text should be rebuilt.
+  await page.evaluate(() => {
+    const layer = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers()[1];
+    (window as unknown as { paper?: KonvaNode | undefined }).paper = layer?.find('Rect')[0];
+  });
 
   release();
   await expect.poll(inter).toBe(true);
@@ -299,7 +336,42 @@ test('note text is measured again once Inter has loaded', async ({ page }) => {
     })
     .toBe(true);
   expect((await lines())?.drawn).not.toEqual(before?.drawn);
+  const samePaper = await page.evaluate(() => {
+    const layer = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers()[1];
+    return (
+      layer?.find('Rect')[0] === (window as unknown as { paper?: KonvaNode | undefined }).paper
+    );
+  });
+  expect(samePaper).toBe(true);
 });
+
+for (const failure of ['throws', 'errors'] as const) {
+  test(`the board still works in memory when IndexedDB ${failure} on open`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript((mode) => {
+      IDBFactory.prototype.open = function open() {
+        if (mode === 'throws') throw new DOMException('Storage is disabled', 'SecurityError');
+        const request = { error: new DOMException('Quota exceeded', 'QuotaExceededError') } as {
+          error: DOMException;
+          onerror?: (event: Event) => void;
+        };
+        setTimeout(() => request.onerror?.(new Event('error', { cancelable: true })));
+        return request as unknown as IDBOpenDBRequest;
+      };
+    }, failure);
+    await openBoard(page);
+
+    await toolButton(page, 'Sticky note').click();
+    const at = await onBoard(page, 500, 300);
+    await page.mouse.click(at.x, at.y);
+    await page.keyboard.type('Still here');
+    await expect.poll(async () => (await stickies(page))[0]).toMatchObject({ text: 'Still here' });
+    // Give any stray IndexedDB promise time to reject.
+    await page.waitForTimeout(300);
+    expect(errors).toEqual([]);
+  });
+}
 
 test('the board with a note open for editing has no axe violations', async ({ page }) => {
   await openBoard(page);

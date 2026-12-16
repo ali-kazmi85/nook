@@ -34,6 +34,9 @@ describe('diffText', () => {
       ['a😀b', 'a😃b'],
       ['😀', '😃'],
       ['x🙂', 'x😂'],
+      // D83D DE00 vs D83C DE00: only the low surrogate is shared.
+      ['😀', '🈀'],
+      ['a😀b', 'a🈀b'],
     ] as const) {
       const edit = diffText(before, after);
       expect(apply(before, edit)).toBe(after);
@@ -60,6 +63,17 @@ describe('editObjectText', () => {
     const text = getObject(doc, id);
     expect(text?.type === 'sticky' && text.text.length).toBe(MAX_TEXT_LENGTH);
     expect(text).toMatchObject({ text: expect.stringMatching(/^ax+b$/) });
+  });
+
+  it('never cuts a surrogate pair in half at the length limit', () => {
+    const doc = new Y.Doc();
+    const id = createObject(doc, { ...newObjects.sticky, text: 'x'.repeat(MAX_TEXT_LENGTH - 1) });
+    editObjectText(doc, id, { index: MAX_TEXT_LENGTH - 1, remove: 0, insert: '😀' });
+    expect(getObject(doc, id)).toMatchObject({ text: 'x'.repeat(MAX_TEXT_LENGTH - 1) });
+    // A doc rebuilt from the update (a peer, the server, IndexedDB) reads the same.
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    expect(getObject(copy, id)).toEqual(getObject(doc, id));
   });
 
   it('clamps out-of-range edits and ignores objects without text', () => {

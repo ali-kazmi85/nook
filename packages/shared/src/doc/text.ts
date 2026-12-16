@@ -54,7 +54,12 @@ export function editObjectText(
   const index = Math.min(Math.max(edit.index, 0), text.length);
   const remove = Math.min(Math.max(edit.remove, 0), text.length - index);
   const room = MAX_TEXT_LENGTH - (text.length - remove);
-  const insert = edit.insert.slice(0, Math.max(room, 0));
+  let keep = Math.min(Math.max(room, 0), edit.insert.length);
+  // Never keep half of a surrogate pair: a lone surrogate doesn't survive encoding.
+  if (keep < edit.insert.length && keep > 0 && isHighSurrogate(edit.insert.charCodeAt(keep - 1))) {
+    keep--;
+  }
+  const insert = edit.insert.slice(0, keep);
   if (remove === 0 && insert === '') return true;
   doc.transact(() => {
     if (remove > 0) text.delete(index, remove);

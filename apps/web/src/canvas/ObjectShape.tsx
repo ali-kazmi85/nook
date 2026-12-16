@@ -33,9 +33,10 @@ interface StickyProps {
   detail: boolean;
   /** The note's text is open in the editor overlay, which draws it instead. */
   editing: boolean;
+  textKey: number;
 }
 
-function Sticky({ object, detail, editing }: StickyProps) {
+function Sticky({ object, detail, editing, textKey }: StickyProps) {
   return (
     <Group x={object.x} y={object.y} rotation={object.rotation} {...fast}>
       <Rect
@@ -53,6 +54,7 @@ function Sticky({ object, detail, editing }: StickyProps) {
       />
       {detail && !editing && (
         <Text
+          key={textKey}
           x={NOTE_PADDING}
           y={NOTE_PADDING}
           width={Math.max(object.w - NOTE_PADDING * 2, 1)}
@@ -70,10 +72,16 @@ function Sticky({ object, detail, editing }: StickyProps) {
   );
 }
 
-function Label({ object }: { object: BoardObjectOf<'rect' | 'ellipse'> }) {
+interface LabelProps {
+  object: BoardObjectOf<'rect' | 'ellipse'>;
+  textKey: number;
+}
+
+function Label({ object, textKey }: LabelProps) {
   if (object.text === '') return null;
   return (
     <Text
+      key={textKey}
       width={object.w}
       height={object.h}
       text={object.text}
@@ -89,7 +97,13 @@ function Label({ object }: { object: BoardObjectOf<'rect' | 'ellipse'> }) {
   );
 }
 
-function Shape({ object, detail }: { object: BoardObjectOf<'rect' | 'ellipse'>; detail: boolean }) {
+interface ShapeProps {
+  object: BoardObjectOf<'rect' | 'ellipse'>;
+  detail: boolean;
+  textKey: number;
+}
+
+function Shape({ object, detail, textKey }: ShapeProps) {
   const outline = {
     stroke: inkHex[object.color],
     strokeWidth: SHAPE_STROKE,
@@ -110,7 +124,7 @@ function Shape({ object, detail }: { object: BoardObjectOf<'rect' | 'ellipse'>; 
           {...outline}
         />
       )}
-      {detail && <Label object={object} />}
+      {detail && <Label object={object} textKey={textKey} />}
     </Group>
   );
 }
@@ -150,16 +164,23 @@ export interface ObjectShapeProps {
   detail: boolean;
   /** The object's text is being edited in place, so the canvas leaves it out. */
   editing?: boolean;
+  /**
+   * Keys the Konva text nodes. Konva measures and wraps text with the font loaded
+   * when a node is created, so this changes when the note font loads (`useFontsVersion`)
+   * and only the text nodes are rebuilt.
+   */
+  textKey?: number;
 }
 
-function ObjectShapeImpl({ object, detail, editing = false }: ObjectShapeProps) {
+function ObjectShapeImpl({ object, detail, editing = false, textKey = 0 }: ObjectShapeProps) {
   switch (object.type) {
     case 'sticky':
-      return <Sticky object={object} detail={detail} editing={editing} />;
+      return <Sticky object={object} detail={detail} editing={editing} textKey={textKey} />;
     case 'text':
       if (!detail) return null;
       return (
         <Text
+          key={textKey}
           x={object.x}
           y={object.y}
           rotation={object.rotation}
@@ -174,7 +195,7 @@ function ObjectShapeImpl({ object, detail, editing = false }: ObjectShapeProps) 
       );
     case 'rect':
     case 'ellipse':
-      return <Shape object={object} detail={detail} />;
+      return <Shape object={object} detail={detail} textKey={textKey} />;
     case 'line':
     case 'arrow':
       return <Segment object={object} />;
