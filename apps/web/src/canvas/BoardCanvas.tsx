@@ -12,6 +12,7 @@ import {
   type Camera,
   type Size,
 } from './camera';
+import { DEFAULT_TOOL, toolById, type ToolId } from '@/tools/tools';
 import { DotGrid } from './DotGrid';
 import { isTypingTarget, zoomShortcut } from './gestures';
 import { ObjectShape } from './ObjectShape';
@@ -45,20 +46,20 @@ export interface BoardCanvasProps {
   doc: Y.Doc;
   /** Show the zoom controls and take zoom shortcuts (the board is open and joined). */
   interactive: boolean;
-  /** Primary-button drags pan (the hand tool, wired by the tool rail in T11). */
-  handTool?: boolean;
+  /** The active tool: sets the canvas cursor; with the hand tool, primary drags pan. */
+  tool?: ToolId;
 }
 
 /**
  * The infinite canvas (CAN-01, CAN-08): a react-konva stage filling the board area,
  * rendering the board doc's objects through a local camera that is never synced.
  */
-export function BoardCanvas({ doc, interactive, handTool = false }: BoardCanvasProps) {
+export function BoardCanvas({ doc, interactive, tool = DEFAULT_TOOL }: BoardCanvasProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const size = useElementSize(element);
   const [camera, setCamera] = useState<Camera>(INITIAL_CAMERA);
   const objects = useYObjects(doc);
-  const { spaceHeld, panning } = usePanZoom(element, camera, setCamera, handTool);
+  const { spaceHeld, panning } = usePanZoom(element, camera, setCamera, tool === 'hand');
 
   const zoomTo = useCallback(
     (zoom: (current: number) => number) => {
@@ -103,10 +104,10 @@ export function BoardCanvas({ doc, interactive, handTool = false }: BoardCanvasP
   }, [objects, camera, size]);
 
   const detail = camera.zoom >= DETAIL_ZOOM;
-  const cursor = panning ? styles.panning : spaceHeld || handTool ? styles.grab : undefined;
+  const cursor = panning ? 'grabbing' : spaceHeld ? 'grab' : toolById(tool).cursor;
 
   return (
-    <div ref={setElement} className={cursor ? `${styles.canvas} ${cursor}` : styles.canvas}>
+    <div ref={setElement} className={styles.canvas} style={{ cursor }}>
       {size && (
         <Stage width={size.width} height={size.height}>
           <DotGrid camera={camera} size={size} />
