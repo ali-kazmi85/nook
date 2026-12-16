@@ -170,7 +170,7 @@ describe('UndoHistory: text drafts', () => {
     return id;
   }
 
-  it('drops a discarded draft from the history entirely', async () => {
+  it('takes back a discarded draft, typing and all, leaving no trace in the history', async () => {
     const doc = new Y.Doc();
     const undo = history(doc);
     const kept = createObject(doc, note(500));
@@ -179,14 +179,16 @@ describe('UndoHistory: text drafts', () => {
     getObjectText(doc, id)?.insert(0, 'x');
     await pause(TIMEOUT * 2);
     getObjectText(doc, id)?.delete(0, 1);
-    doc.transact(() => doc.getMap('objects').delete(id), LOCAL_ORIGIN);
-    undo.endDraft(id, true);
 
+    expect(undo.discardDraft(id)).toBe(true);
+    expect(ids(doc)).toEqual([kept]);
+    expect(undo.getSnapshot()).toEqual({ canUndo: true, canRedo: false });
     // The next undo is the step before the draft, not an invisible empty box.
     expect(undo.undo()).toBe(true);
     expect(ids(doc)).toEqual([]);
-    expect(getObject(doc, kept)).toBeNull();
-    expect(undo.getSnapshot()).toEqual({ canUndo: false, canRedo: true });
+    expect(undo.redo()).toBe(true);
+    expect(ids(doc)).toEqual([kept]);
+    expect(undo.getSnapshot()).toEqual({ canUndo: true, canRedo: false });
   });
 
   it('undoes a kept draft, with everything typed into it, in one step', async () => {
@@ -196,7 +198,7 @@ describe('UndoHistory: text drafts', () => {
     getObjectText(doc, id)?.insert(0, 'Hello');
     await pause(TIMEOUT * 2);
     getObjectText(doc, id)?.insert(5, ' there');
-    undo.endDraft(id, false);
+    undo.endDraft(id);
 
     undo.undo();
     expect(ids(doc)).toEqual([]);
@@ -205,15 +207,91 @@ describe('UndoHistory: text drafts', () => {
     expect(getObject(doc, id)).toMatchObject({ text: 'Hello there' });
   });
 
-  it('ignores the end of a draft it is not holding', () => {
+  // A canvas press starts its gesture (pointerdown) before the editor's blur ends the draft.
+  it('keeps a gesture that ends a kept draft a step of its own', async () => {
+    const doc = new Y.Doc();
+    const undo = history(doc);
+    const other = createObject(doc, note(500));
+    await pause(TIMEOUT * 2);
+    const id = draft(doc, undo);
+    getObjectText(doc, id)?.insert(0, 'Hi');
+    await pause(TIMEOUT * 2);
+    undo.beginStep();
+    undo.endDraft(id);
+    updateObject(doc, other, { x: 900 });
+    undo.endStep();
+
+    undo.undo();
+    expect(getObject(doc, other)?.x).toBe(500);
+    expect(getObject(doc, id)).toMatchObject({ text: 'Hi' });
+    undo.undo();
+    expect(ids(doc)).toEqual([other]);
+  });
+
+  it('keeps a gesture that ends a discarded draft a step of its own', async () => {
+    const doc = new Y.Doc();
+    const undo = history(doc);
+    const first = createObject(doc, note(0));
+    await pause(TIMEOUT * 2);
+    const other = createObject(doc, note(500));
+    await pause(TIMEOUT * 2);
+    const id = draft(doc, undo);
+    await pause(TIMEOUT * 2);
+    undo.beginStep();
+    expect(undo.discardDraft(id)).toBe(true);
+    updateObject(doc, other, { x: 900 });
+    undo.endStep();
+
+    undo.undo();
+    expect(getObject(doc, other)?.x).toBe(500);
+    expect(ids(doc).sort()).toEqual([first, other].sort());
+    undo.undo();
+    expect(ids(doc)).toEqual([first]);
+  });
+
+  it('leaves the removal to the caller when something was recorded after the draft', () => {
+    const doc = new Y.Doc();
+    const undo = history(doc);
+    const other = createObject(doc, note(500));
+    const id = draft(doc, undo);
+    undo.step(() => updateObject(doc, other, { x: 900 }));
+    expect(undo.discardDraft(id)).toBe(false);
+    expect(getObject(doc, id)).not.toBeNull();
+    // The draft has ended all the same.
+    expect(undo.undo()).toBe(true);
+  });
+
+  it('ignores the end of a draft it is not holding, and blocks undo while one is open', () => {
     const doc = new Y.Doc();
     const undo = history(doc);
     const id = draft(doc, undo);
-    undo.endDraft('other', true);
+    undo.endDraft('other');
+    expect(undo.discardDraft('other')).toBe(false);
     expect(undo.undo()).toBe(false);
-    undo.endDraft(id, false);
-    undo.endDraft(id, true);
+    undo.endDraft(id);
+    expect(undo.discardDraft(id)).toBe(false);
     expect(undo.undo()).toBe(true);
+  });
+});
+
+describe('UndoHistory: bursts', () => {
+  it('merges a burst of the same kind, but never into an earlier, different change', () => {
+    const doc = new Y.Doc();
+    const undo = history(doc);
+    const id = createObject(doc, note(0));
+    undo.burst('nudge', () => updateObject(doc, id, { x: 1 }));
+    undo.burst('nudge', () => updateObject(doc, id, { x: 2 }));
+    undo.step(() => updateObject(doc, id, { color: 'sage' }));
+    undo.burst('nudge', () => updateObject(doc, id, { x: 3 }));
+
+    undo.undo();
+    expect(getObject(doc, id)).toMatchObject({ x: 2, color: 'sage' });
+    undo.undo();
+    expect(getObject(doc, id)).toMatchObject({ x: 2, color: 'butter' });
+    undo.undo();
+    expect(getObject(doc, id)).toMatchObject({ x: 0 });
+    undo.undo();
+    expect(getObject(doc, id)).toBeNull();
   });
 });
 
@@ -243,6 +321,25 @@ describe('UndoHistory: selection and state', () => {
     unbind();
     undo.undo();
     expect(restored).toHaveLength(2);
+  });
+
+  it('restores only objects that still exist', async () => {
+    const [a, b] = connectedPeers();
+    const undo = history(a);
+    const mine = createObject(a, note(0));
+    const theirs = createObject(b, note(300));
+    await pause(TIMEOUT * 2);
+    let restored: readonly string[] = [];
+    undo.bindSelection({
+      get: () => [mine, theirs],
+      restore: (next) => {
+        restored = next;
+      },
+    });
+    updateObject(a, mine, { x: 50 });
+    b.transact(() => b.getMap('objects').delete(theirs));
+    undo.undo();
+    expect(restored).toEqual([mine]);
   });
 
   it('tells subscribers when undo or redo become possible', () => {

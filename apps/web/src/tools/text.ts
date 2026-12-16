@@ -53,12 +53,14 @@ export function textPointerUp(event: ToolPointerEvent, context: ToolContext): vo
 
 /**
  * Editing ended: a text box left with no visible text is removed. Returns whether it
- * was. A draft removed this way leaves no undo step behind.
+ * was. A draft removed this way is taken back from the undo history too.
  */
 export function discardIfEmpty(doc: Y.Doc, id: string): boolean {
   const object = getObject(doc, id);
-  const empty = object?.type === 'text' && object.text.trim() === '';
-  const removed = empty && deleteObjects(doc, [id], LOCAL_ORIGIN) > 0;
-  historyFor(doc).endDraft(id, removed);
-  return removed;
+  const history = historyFor(doc);
+  if (object?.type !== 'text' || object.text.trim() !== '') {
+    history.endDraft(id);
+    return false;
+  }
+  return history.discardDraft(id) || deleteObjects(doc, [id], LOCAL_ORIGIN) > 0;
 }

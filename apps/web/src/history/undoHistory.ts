@@ -1,4 +1,4 @@
-import { getObjectsMap, LOCAL_ORIGIN } from '@nook/shared';
+import { getObjectsMap, LOCAL_ORIGIN, type ObjectMap } from '@nook/shared';
 import * as Y from 'yjs';
 
 /** Changes closer together than this merge into one undo step (ADR-005). */
@@ -31,13 +31,18 @@ export class UndoHistory {
   private depth = 0;
   private draft: { id: string; step: unknown } | null = null;
   private selection: SelectionBinding | null = null;
+  private lastBurst: { kind: string; step: unknown } | null = null;
+  /** Set while a discarded draft is undone, which must not touch the selection. */
+  private quiet = false;
+  private readonly objects: Y.Map<ObjectMap>;
 
   constructor(
     doc: Y.Doc,
     /** Shorter in tests: Yjs keeps its own reference to `Date.now`, which fake timers can’t replace. */
     private readonly captureTimeout = CAPTURE_TIMEOUT,
   ) {
-    this.manager = new Y.UndoManager(getObjectsMap(doc), {
+    this.objects = getObjectsMap(doc);
+    this.manager = new Y.UndoManager(this.objects, {
       trackedOrigins: new Set([LOCAL_ORIGIN]),
       captureTimeout,
     });
@@ -47,33 +52,35 @@ export class UndoHistory {
     });
     this.manager.on('stack-item-popped', ({ stackItem }) => {
       const ids = stackItem.meta.get(SELECTION_META) as readonly string[] | undefined;
-      if (ids) this.selection?.restore(ids);
+      // Objects removed since the step was recorded (by others, too) can't be selected.
+      if (ids && !this.quiet) this.selection?.restore(ids.filter((id) => this.objects.has(id)));
       this.changed();
     });
     this.manager.on('stack-cleared', () => this.changed());
   }
 
-  /** Undoes this participant's last step. Does nothing while a step is open. */
+  /** Undoes this participant's last step. Does nothing while a step or draft is open. */
   undo(): boolean {
-    return this.depth === 0 && this.manager.undo() !== null;
+    return !this.busy() && this.manager.undo() !== null;
   }
 
   redo(): boolean {
-    return this.depth === 0 && this.manager.redo() !== null;
+    return !this.busy() && this.manager.redo() !== null;
   }
 
-  /** Starts a step that everything joins until the matching `endStep`. Nests. */
+  /** Starts a fresh step that everything joins until the matching `endStep`. Nests. */
   beginStep(): void {
     if (this.depth === 0) this.manager.stopCapturing();
-    this.hold();
+    this.depth += 1;
+    this.updateTimeout();
   }
 
   endStep(): void {
     if (this.depth === 0) return;
     this.depth -= 1;
-    if (this.depth > 0) return;
-    this.manager.captureTimeout = this.captureTimeout;
-    this.manager.stopCapturing();
+    this.updateTimeout();
+    // An open draft keeps its step going: typing joins the add (`beginDraft`).
+    if (this.depth === 0 && !this.draft) this.manager.stopCapturing();
   }
 
   /** Runs one discrete change as its own step. */
@@ -87,27 +94,57 @@ export class UndoHistory {
   }
 
   /**
-   * A text box was just added and opened for typing: the step that added it stays open
-   * while it is edited, so adding and typing undo together.
+   * Runs a change that merges with the ones just before it (within the capture timeout)
+   * only if they were the same kind, with nothing else recorded in between: a burst of
+   * arrow-key nudges is one step, but never part of an earlier, different change.
    */
-  beginDraft(id: string): void {
-    this.hold();
-    this.draft = { id, step: this.manager.undoStack.at(-1) };
+  burst<T>(kind: string, change: () => T): T {
+    const continues = this.lastBurst?.kind === kind && this.lastBurst.step === this.top();
+    if (!continues && this.depth === 0) this.manager.stopCapturing();
+    const result = change();
+    this.lastBurst = { kind, step: this.top() };
+    return result;
   }
 
   /**
-   * Editing the draft ended. A discarded draft left no trace on the board, so its step
-   * (add, typing and removal) leaves the history too, instead of an undo that does nothing.
+   * A text box was just added and opened for typing: the step that added it stays open
+   * while it is edited, so adding and typing undo together, until `endDraft` or
+   * `discardDraft`. A gesture started meanwhile still begins its own step.
    */
-  endDraft(id: string, discarded: boolean): void {
+  beginDraft(id: string): void {
+    if (this.draft) this.endDraft(this.draft.id);
+    this.draft = { id, step: this.top() };
+    this.updateTimeout();
+  }
+
+  /** Editing the draft ended with the text box kept: whatever comes next is a new step. */
+  endDraft(id: string): void {
     if (this.draft?.id !== id) return;
-    const { step } = this.draft;
     this.draft = null;
-    this.endStep();
-    if (discarded && step !== undefined && this.manager.undoStack.at(-1) === step) {
-      this.manager.undoStack.pop();
-      this.changed();
+    this.updateTimeout();
+    this.manager.stopCapturing();
+  }
+
+  /**
+   * Editing the draft ended with it empty: it is taken back by undoing its own step,
+   * which leaves the history (and the redo stack) with no trace of it, instead of an
+   * undo that does nothing. False when that step isn't the latest (something else was
+   * recorded since); the caller then removes the text box as a change of its own.
+   */
+  discardDraft(id: string): boolean {
+    const draft = this.draft;
+    if (draft?.id !== id) return false;
+    this.endDraft(id);
+    if (draft.step === undefined || this.top() !== draft.step) return false;
+    this.quiet = true;
+    try {
+      this.manager.undo();
+    } finally {
+      this.quiet = false;
     }
+    this.manager.redoStack.pop();
+    this.changed();
+    return true;
   }
 
   /** Lets steps record and restore the selection; returns the unbind. */
@@ -125,9 +162,17 @@ export class UndoHistory {
 
   getSnapshot = (): UndoState => this.state;
 
-  private hold(): void {
-    this.depth += 1;
-    this.manager.captureTimeout = Number.POSITIVE_INFINITY;
+  private busy(): boolean {
+    return this.depth > 0 || this.draft !== null;
+  }
+
+  private top(): unknown {
+    return this.manager.undoStack.at(-1);
+  }
+
+  /** No timeout while a gesture or draft is open: it stays one step however long it takes. */
+  private updateTimeout(): void {
+    this.manager.captureTimeout = this.busy() ? Number.POSITIVE_INFINITY : this.captureTimeout;
   }
 
   private changed(): void {

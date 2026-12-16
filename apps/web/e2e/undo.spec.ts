@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { drawZigzag, strokes } from './penBoard';
 import {
   click,
@@ -208,4 +208,45 @@ test('⌘Z inside a note editor stays with the text, not the board', async ({ pa
   await page.keyboard.press(undoKey);
   await expect(noteEditor(page)).toBeFocused();
   expect(await stickies(page)).toHaveLength(1);
+});
+
+const textEditor = (page: Page) => page.getByRole('textbox', { name: 'Text', exact: true });
+
+test('dragging a note straight out of a typed text box undoes only the drag', async ({ page }) => {
+  await openBoard(page, 'undo');
+  const [id = ''] = await seed(page, [note(600, 150)]);
+  await page.keyboard.press('t');
+  await click(page, 200, 200);
+  await expect(textEditor(page)).toBeFocused();
+  await page.keyboard.type('Hi');
+  await drag(page, [700, 250], [800, 350]);
+  await expect.poll(() => objectById(page, id)).toMatchObject({ x: 700, y: 250 });
+
+  await page.keyboard.press(undoKey);
+  await expect.poll(() => objectById(page, id)).toMatchObject({ x: 600, y: 150 });
+  expect((await objects(page)).map((object) => object.type).sort()).toEqual(['sticky', 'text']);
+  await page.keyboard.press(undoKey);
+  await expect.poll(async () => (await objects(page)).map((object) => object.id)).toEqual([id]);
+});
+
+test('dragging a note straight out of an empty text box undoes only the drag', async ({ page }) => {
+  await openBoard(page, 'undo');
+  await railButton(page, 'Sticky note').click();
+  await click(page, 700, 250);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => stickies(page)).toHaveLength(1);
+  const [created] = await stickies(page);
+  if (!created) throw new Error('no note');
+
+  await page.keyboard.press('t');
+  await click(page, 200, 200);
+  await expect(textEditor(page)).toBeFocused();
+  await drag(page, [700, 250], [800, 350]);
+  await expect.poll(async () => (await stickies(page))[0]?.x).toBeCloseTo(created.x + 100, 6);
+  expect(await objects(page)).toHaveLength(1);
+
+  // One undo puts the note back; it doesn't also take back the note's creation.
+  await page.keyboard.press(undoKey);
+  await expect.poll(async () => (await stickies(page))[0]?.x).toBeCloseTo(created.x, 6);
+  expect(await objects(page)).toHaveLength(1);
 });

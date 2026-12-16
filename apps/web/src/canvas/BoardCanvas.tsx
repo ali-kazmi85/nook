@@ -218,7 +218,7 @@ export function BoardCanvas({
   // However editing ends, a text box drafted for it stops being a draft.
   useEffect(() => {
     if (editingId === null) return;
-    return () => historyFor(doc).endDraft(editingId, false);
+    return () => historyFor(doc).endDraft(editingId);
   }, [doc, editingId]);
   // The object went away (deleted elsewhere) while it was open: close the editor.
   useEffect(() => {

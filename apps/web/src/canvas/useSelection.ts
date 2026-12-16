@@ -44,8 +44,9 @@ export function useSelection({ doc, objects, shortcuts, onError }: SelectionOpti
       const run = () =>
         runSelectionShortcut(current.doc, current.objects, current.selection, shortcut);
       try {
-        // Nudges within the capture timeout undo together, like a drag; the rest are steps.
-        select(shortcut.kind === 'nudge' ? run() : historyFor(current.doc).step(run));
+        // A burst of nudges undoes together, like a drag; the rest are steps of their own.
+        const history = historyFor(current.doc);
+        select(shortcut.kind === 'nudge' ? history.burst('nudge', run) : history.step(run));
       } catch (error) {
         if (!(error instanceof BoardDocError)) throw error;
         current.onError(error);
