@@ -1,0 +1,95 @@
+import { clampZoom, panBy, wheelZoomFactor, zoomAt, type Camera, type Point } from './camera';
+
+/** Pixels per line for wheel events reported in lines (Firefox with a mouse wheel). */
+const LINE_HEIGHT = 16;
+
+export interface WheelInput {
+  deltaX: number;
+  deltaY: number;
+  deltaMode: number;
+  ctrlKey: boolean;
+  metaKey: boolean;
+}
+
+/**
+ * ctrl/⌘+wheel zooms around the pointer (browsers report a trackpad pinch as
+ * ctrl+wheel). A plain wheel or two-finger scroll pans.
+ */
+export function applyWheel(camera: Camera, input: WheelInput, pointer: Point): Camera {
+  const scale = input.deltaMode === 1 ? LINE_HEIGHT : input.deltaMode === 2 ? 100 : 1;
+  const dx = input.deltaX * scale;
+  const dy = input.deltaY * scale;
+  if (input.ctrlKey || input.metaKey) {
+    return zoomAt(camera, pointer, camera.zoom * wheelZoomFactor(dy));
+  }
+  return panBy(camera, -dx, -dy);
+}
+
+export interface PanIntent {
+  button: number;
+  spaceHeld: boolean;
+  handTool: boolean;
+}
+
+/** Middle mouse always drags the canvas; the primary button does with space or the hand tool. */
+export function startsPan({ button, spaceHeld, handTool }: PanIntent): boolean {
+  return button === 1 || (button === 0 && (spaceHeld || handTool));
+}
+
+function midpoint(a: Point, b: Point): Point {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+function distance(a: Point, b: Point): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+/**
+ * Two-finger touch: zoom by the change in finger distance around their midpoint, and
+ * pan by how far the midpoint moved.
+ */
+export function applyPinch(
+  camera: Camera,
+  before: readonly [Point, Point],
+  after: readonly [Point, Point],
+): Camera {
+  const startDistance = distance(...before);
+  const ratio = startDistance > 0 ? distance(...after) / startDistance : 1;
+  const from = midpoint(...before);
+  const to = midpoint(...after);
+  const zoomed = zoomAt(camera, from, clampZoom(camera.zoom * ratio));
+  return panBy(zoomed, to.x - from.x, to.y - from.y);
+}
+
+/** Whether a key event comes from somewhere the user types, where shortcuts must not fire. */
+export function isTypingTarget(target: EventTarget | null): boolean {
+  const element = target as Partial<HTMLElement> | null;
+  if (typeof element?.closest !== 'function') return false;
+  return element.isContentEditable === true || element.closest('input, textarea, select') !== null;
+}
+
+export interface KeyInput {
+  key: string;
+  code: string;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+}
+
+export type ZoomShortcut = 'reset' | 'fit';
+
+/** `⌘0` / `Ctrl+0` resets to 100%; `⇧1` fits the content. */
+export function zoomShortcut(input: KeyInput): ZoomShortcut | null {
+  const command = input.metaKey || input.ctrlKey;
+  if (
+    command &&
+    !input.shiftKey &&
+    !input.altKey &&
+    (input.key === '0' || input.code === 'Digit0')
+  ) {
+    return 'reset';
+  }
+  if (input.shiftKey && !command && !input.altKey && input.code === 'Digit1') return 'fit';
+  return null;
+}

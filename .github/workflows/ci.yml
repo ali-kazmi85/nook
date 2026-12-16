@@ -46,8 +46,20 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - name: Read Playwright version
+        id: playwright
+        run: echo "version=$(pnpm --filter @nook/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium-webkit
       - name: Install Playwright browsers
-        run: pnpm --filter @nook/web exec playwright install --with-deps chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --filter @nook/web exec playwright install chromium webkit
+      - name: Install Playwright system dependencies
+        run: pnpm --filter @nook/web exec playwright install-deps chromium webkit
       - run: pnpm test:e2e
       - name: Upload Playwright report
         if: failure()

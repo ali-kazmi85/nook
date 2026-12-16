@@ -1,0 +1,79 @@
+/* Zoom card (design system: bottom-right surface card, − / 100% / + | fit-to-content). */
+.controls {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-toolbar);
+  box-shadow: var(--shadow-card);
+}
+
+.button,
+.percent {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.button {
+  width: 40px;
+}
+
+.percent {
+  min-width: 64px;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.button:hover,
+.percent:hover {
+  background: var(--paper);
+}
+
+.button[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.button[aria-disabled='true']:hover {
+  background: transparent;
+}
+
+.button:focus-visible,
+.percent:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 0;
+}
+
+.divider {
+  width: 1px;
+  height: 24px;
+  margin: 0 var(--space-1);
+  background: var(--line);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}

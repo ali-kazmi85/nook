@@ -1,0 +1,191 @@
+import {
+  coreColors,
+  noteColors,
+  participantColors,
+  type BoardObject,
+  type BoardObjectOf,
+  type InkColor,
+} from '@nook/shared';
+import { memo } from 'react';
+import { Arrow, Ellipse, Group, Line, Rect, Text } from 'react-konva';
+
+/** Ink colors from the design tokens (sage and blue are the participant greens and blues). */
+const inkHex: Record<InkColor, string> = {
+  ink: coreColors.ink,
+  clay: coreColors.clay,
+  sage: participantColors[1],
+  blue: participantColors[2],
+};
+
+const UI_FONT = 'Inter Variable, system-ui, sans-serif';
+const NOTE_PADDING = 20;
+const SHAPE_STROKE = 2;
+const DASH = [8, 6];
+const SOLID: number[] = [];
+
+/** Shared by every node: no hit graph or extra stroke pass until selection (T13) needs them. */
+const fast = { listening: false, perfectDrawEnabled: false } as const;
+
+function Sticky({ object, detail }: { object: BoardObjectOf<'sticky'>; detail: boolean }) {
+  return (
+    <Group x={object.x} y={object.y} rotation={object.rotation} {...fast}>
+      <Rect
+        width={object.w}
+        height={object.h}
+        fill={noteColors[object.color]}
+        cornerRadius={2}
+        shadowEnabled={detail}
+        shadowColor={coreColors.ink}
+        shadowOpacity={0.1}
+        shadowBlur={12}
+        shadowOffsetY={4}
+        shadowForStrokeEnabled={false}
+        {...fast}
+      />
+      {detail && (
+        <Text
+          x={NOTE_PADDING}
+          y={NOTE_PADDING}
+          width={Math.max(object.w - NOTE_PADDING * 2, 1)}
+          height={Math.max(object.h - NOTE_PADDING * 2, 1)}
+          text={object.text}
+          fontFamily={UI_FONT}
+          fontSize={object.fontSize}
+          lineHeight={1.4}
+          fill={coreColors.ink}
+          ellipsis
+          {...fast}
+        />
+      )}
+    </Group>
+  );
+}
+
+function Label({ object }: { object: BoardObjectOf<'rect' | 'ellipse'> }) {
+  if (object.text === '') return null;
+  return (
+    <Text
+      width={object.w}
+      height={object.h}
+      text={object.text}
+      align="center"
+      verticalAlign="middle"
+      fontFamily={UI_FONT}
+      fontSize={18}
+      fontStyle="500"
+      fill={coreColors.ink}
+      padding={12}
+      {...fast}
+    />
+  );
+}
+
+function Shape({ object, detail }: { object: BoardObjectOf<'rect' | 'ellipse'>; detail: boolean }) {
+  const outline = {
+    stroke: inkHex[object.color],
+    strokeWidth: SHAPE_STROKE,
+    dash: object.dashed ? DASH : SOLID,
+    fill: coreColors.surface,
+    ...fast,
+  };
+  return (
+    <Group x={object.x} y={object.y} rotation={object.rotation} {...fast}>
+      {object.type === 'rect' ? (
+        <Rect width={object.w} height={object.h} cornerRadius={12} {...outline} />
+      ) : (
+        <Ellipse
+          x={object.w / 2}
+          y={object.h / 2}
+          radiusX={object.w / 2}
+          radiusY={object.h / 2}
+          {...outline}
+        />
+      )}
+      {detail && <Label object={object} />}
+    </Group>
+  );
+}
+
+function Segment({ object }: { object: BoardObjectOf<'line' | 'arrow'> }) {
+  const props = {
+    x: object.x,
+    y: object.y,
+    rotation: object.rotation,
+    points: object.points,
+    stroke: inkHex[object.color],
+    strokeWidth: SHAPE_STROKE,
+    dash: object.dashed ? DASH : SOLID,
+    lineCap: 'round',
+    lineJoin: 'round',
+    ...fast,
+  } as const;
+  if (object.type === 'line') return <Line {...props} />;
+  return (
+    <Arrow
+      {...props}
+      fill={inkHex[object.color]}
+      pointerLength={10}
+      pointerWidth={10}
+      pointerAtBeginning={object.startArrowhead}
+      pointerAtEnding={object.endArrowhead}
+    />
+  );
+}
+
+export interface ObjectShapeProps {
+  object: BoardObject;
+  /**
+   * False when zoomed out so far that text is unreadable: text and shadows are
+   * skipped, which keeps panning smooth with many objects on screen.
+   */
+  detail: boolean;
+}
+
+function ObjectShapeImpl({ object, detail }: ObjectShapeProps) {
+  switch (object.type) {
+    case 'sticky':
+      return <Sticky object={object} detail={detail} />;
+    case 'text':
+      if (!detail) return null;
+      return (
+        <Text
+          x={object.x}
+          y={object.y}
+          rotation={object.rotation}
+          width={object.w}
+          text={object.text}
+          fontFamily={UI_FONT}
+          fontSize={object.fontSize}
+          lineHeight={1.3}
+          fill={inkHex[object.color]}
+          {...fast}
+        />
+      );
+    case 'rect':
+    case 'ellipse':
+      return <Shape object={object} detail={detail} />;
+    case 'line':
+    case 'arrow':
+      return <Segment object={object} />;
+    case 'stroke':
+      return (
+        <Line
+          x={object.x}
+          y={object.y}
+          rotation={object.rotation}
+          points={object.points}
+          stroke={inkHex[object.color]}
+          strokeWidth={object.width}
+          lineCap="round"
+          lineJoin="round"
+          {...fast}
+        />
+      );
+  }
+}
+
+/**
+ * Draws one board object. Memoized on the object, which the object store keeps
+ * stable while it is unchanged. Interaction and editing arrive with T12–T16.
+ */
+export const ObjectShape = memo(ObjectShapeImpl);

@@ -1,8 +1,11 @@
 import { participantColor } from '@nook/shared';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import * as Y from 'yjs';
 import type { Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
+import { BoardCanvas } from '@/canvas/BoardCanvas';
+import { exposeDocForTests } from '@/canvas/testHooks';
 import { requestFailureMessage } from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { participantId } from '@/session/participantId';
@@ -20,12 +23,16 @@ export function BoardPage({ slug }: { slug: string }) {
   const [displayName, setDisplayName] = useState(loadSessionDisplayName);
   const [selfId] = useState(() => participantId());
   const { state, retry, create } = useBoardInfo(slug);
+  // A local doc until the sync client (#20) connects it to the board.
+  const [doc] = useState(() => new Y.Doc());
   const canvas = useRef<HTMLElement>(null);
   const joined = displayName !== '';
   const title = state.status === 'ready' ? state.board.displayName : slug;
   const participants: Participant[] = joined
     ? [{ id: selfId, name: displayName, color: participantColor(0) }]
     : [];
+
+  useEffect(() => exposeDocForTests(doc), [doc]);
 
   function join(name: string) {
     saveDisplayName(name);
@@ -44,6 +51,7 @@ export function BoardPage({ slug }: { slug: string }) {
           aria-label="Board"
           aria-busy={state.status === 'loading'}
         >
+          <BoardCanvas doc={doc} interactive={joined && state.status === 'ready'} />
           <BoardState slug={slug} state={state} retry={retry} create={create} />
         </main>
       </div>

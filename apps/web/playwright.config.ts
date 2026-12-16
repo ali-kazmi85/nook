@@ -2,9 +2,11 @@ import { defineConfig, devices } from '@playwright/test';
 
 const isCI = Boolean(process.env.CI);
 
-/** Only a local database (CI's service container, local Docker); never one from .env.local. */
-function localDatabaseUrl(): string {
-  const url = process.env.DATABASE_URL;
+/**
+ * A URL from the shell only if it points at this machine (CI's service containers,
+ * local Docker); otherwise empty. Never a hosted Neon or Upstash URL.
+ */
+function localUrl(url: string | undefined): string {
   if (!url) return '';
   return ['localhost', '127.0.0.1'].includes(new URL(url).hostname) ? url : '';
 }
@@ -21,24 +23,46 @@ export default defineConfig({
     baseURL: `http://localhost:${webPort}`,
     trace: 'retain-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+      testIgnore: /\.(perf|webkit)\.spec\.ts$/,
+    },
+    // Safari's own pinch events (gesture*), which only WebKit has.
+    { name: 'webkit', use: { ...devices['Desktop Safari'] }, testMatch: /\.webkit\.spec\.ts$/ },
+    // Frame-rate tests run alone, after everything else, so other tests can't steal CPU.
+    {
+      name: 'perf',
+      use: { ...devices['Desktop Chrome'] },
+      testMatch: /\.perf\.spec\.ts$/,
+      dependencies: ['chromium', 'webkit'],
+      workers: 1,
+    },
+  ],
   webServer: [
     {
-      command: 'pnpm --filter @nook/api start',
+      // Runs the server directly, not `pnpm start`: that script loads apps/api/.env.local
+      // (hosted Neon and Upstash). Only the env below and the shell's own reach the API.
+      command: 'pnpm --filter @nook/api exec tsx src/server.ts',
       url: `http://localhost:${apiPort}/api/health`,
-      // Only a Redis or database given explicitly (CI's service containers); never one
-      // from .env.local. An empty value stops `--env-file-if-exists` from filling it in.
+      // Only a local Redis or database given explicitly (CI's service containers). An
+      // empty REDIS_URL means the in-process pub/sub fallback.
       env: {
         API_PORT: String(apiPort),
-        REDIS_URL: process.env.REDIS_URL ?? '',
-        DATABASE_URL: localDatabaseUrl(),
+        REDIS_URL: localUrl(process.env.REDIS_URL),
+        DATABASE_URL: localUrl(process.env.DATABASE_URL),
       },
       reuseExistingServer: !isCI,
     },
     {
       command: `pnpm build && pnpm preview --port ${webPort} --strictPort`,
       url: `http://localhost:${webPort}`,
-      env: { API_URL: `http://localhost:${apiPort}`, VITE_STYLEGUIDE: 'true' },
+      env: {
+        API_URL: `http://localhost:${apiPort}`,
+        VITE_STYLEGUIDE: 'true',
+        VITE_TEST_HOOKS: 'true',
+      },
       reuseExistingServer: !isCI,
       timeout: 120_000,
     },
