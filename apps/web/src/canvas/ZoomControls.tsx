@@ -1,7 +1,10 @@
 import { Maximize, Minus, Plus } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { MAX_ZOOM, MIN_ZOOM, zoomLabel } from './camera';
 import styles from './ZoomControls.module.css';
+
+/** The live region waits until the zoom settles, so wheel and pinch don't flood it. */
+const ANNOUNCE_DELAY_MS = 300;
 
 const ICON = { size: 18, strokeWidth: 1.75, 'aria-hidden': true } as const;
 
@@ -43,9 +46,20 @@ function Control({ label, title, disabled, onClick, className, children }: Contr
   );
 }
 
+/** `value`, once it has stopped changing for `delay` ms. */
+function useSettled<T>(value: T, delay: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return settled;
+}
+
 /** Bottom-right zoom card (02-board-active.png): − / % / + | fit-to-content (CAN-08). */
 export function ZoomControls({ zoom, onZoomIn, onZoomOut, onReset, onFit }: ZoomControlsProps) {
   const label = zoomLabel(zoom);
+  const announced = useSettled(label, ANNOUNCE_DELAY_MS);
   const command = commandKey();
   return (
     <div role="group" aria-label="Zoom" className={styles.controls}>
@@ -72,7 +86,7 @@ export function ZoomControls({ zoom, onZoomIn, onZoomOut, onReset, onFit }: Zoom
         </>
       )}
       <span className={styles.visuallyHidden} role="status">
-        Zoom {label}
+        Zoom {announced}
       </span>
     </div>
   );

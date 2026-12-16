@@ -1,8 +1,7 @@
-import type { BoardObject } from '@nook/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Layer, Stage } from 'react-konva';
 import type * as Y from 'yjs';
-import { contentBounds, intersects, objectBounds } from './bounds';
+import { cachedObjectBounds, contentBounds, intersects } from './bounds';
 import {
   fitBounds,
   INITIAL_CAMERA,
@@ -10,7 +9,6 @@ import {
   viewportCenter,
   visibleWorldBounds,
   zoomAt,
-  type Bounds,
   type Camera,
   type Size,
 } from './camera';
@@ -27,17 +25,6 @@ import styles from './BoardCanvas.module.css';
 const DETAIL_ZOOM = 0.3;
 /** Objects this far outside the viewport (in screen pixels) are still drawn. */
 const CULL_MARGIN = 200;
-
-const boundsCache = new WeakMap<BoardObject, Bounds>();
-
-function cachedBounds(object: BoardObject): Bounds {
-  let bounds = boundsCache.get(object);
-  if (!bounds) {
-    bounds = objectBounds(object);
-    boundsCache.set(object, bounds);
-  }
-  return bounds;
-}
 
 function useElementSize(element: HTMLElement | null): Size | null {
   const [size, setSize] = useState<Size | null>(null);
@@ -112,7 +99,7 @@ export function BoardCanvas({ doc, interactive, handTool = false }: BoardCanvasP
       maxX: view.maxX + margin,
       maxY: view.maxY + margin,
     };
-    return objects.filter((object) => intersects(cachedBounds(object), area));
+    return objects.filter((object) => intersects(cachedObjectBounds(object), area));
   }, [objects, camera, size]);
 
   const detail = camera.zoom >= DETAIL_ZOOM;

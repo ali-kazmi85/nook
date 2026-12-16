@@ -74,14 +74,14 @@ test('ctrl+wheel (and trackpad pinch) zooms around the pointer and updates the l
   await page.mouse.wheel(0, -50);
   await page.keyboard.up('Control');
 
-  await expect(percent(page)).toHaveText('165%');
+  await expect(percent(page)).toHaveText('128%');
   const after = await camera(page);
   // The world point under the pointer (300, 200 at 100%) stays under it.
   expect((300 - after.x) / after.zoom).toBeCloseTo(300, 6);
   expect((200 - after.y) / after.zoom).toBeCloseTo(200, 6);
 
   await page.keyboard.down('Control');
-  for (let i = 0; i < 10; i++) await page.mouse.wheel(0, 50);
+  for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 50);
   await page.keyboard.up('Control');
   await expect(percent(page)).toHaveText('10%');
   await expect(zoomOut(page)).toHaveAttribute('aria-disabled', 'true');
@@ -198,15 +198,29 @@ test('fit-to-content frames every object, by button and with ⇧1', async ({ pag
 });
 
 test('the zoom shortcuts are ignored while typing', async ({ page }) => {
-  await page.route('**/api/boards/*', (route) =>
-    route.fulfill({ json: { slug: 'canvas', displayName: 'Canvas' } }),
-  );
-  await page.goto('/b/canvas');
-  const name = page.getByRole('textbox', { name: 'Your name' });
-  await name.fill('A');
-  await name.press('Shift+Digit1');
-  await expect(name).toHaveValue('A!');
-  await name.press('Enter');
+  await openBoard(page);
+  await seed(page, [note(-3000, -3000), note(3000, 3000)]);
+  await zoomIn(page).click();
+  await expect(percent(page)).toHaveText('125%');
+  const before = await camera(page);
+
+  await page.evaluate(() => {
+    const input = document.createElement('input');
+    input.setAttribute('aria-label', 'Scratch');
+    document.body.append(input);
+  });
+  const input = page.getByRole('textbox', { name: 'Scratch' });
+  await input.focus();
+  await page.keyboard.press('Shift+Digit1');
+  await page.keyboard.press('ControlOrMeta+0');
+
+  await expect(input).toHaveValue('!');
+  await expect(percent(page)).toHaveText('125%');
+  expect(await camera(page)).toEqual(before);
+
+  // The same keys outside the input do act, so the assertions above mean something.
+  await board(page).focus();
+  await page.keyboard.press('ControlOrMeta+0');
   await expect(percent(page)).toHaveText('100%');
 });
 

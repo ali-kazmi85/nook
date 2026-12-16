@@ -50,12 +50,27 @@ export function objectBounds(object: BoardObject): Bounds {
   return bounds;
 }
 
+const cache = new WeakMap<BoardObject, Bounds>();
+
+/**
+ * `objectBounds`, remembered per object. The object store keeps unchanged objects'
+ * identity, so after a doc change only the changed objects are measured again.
+ */
+export function cachedObjectBounds(object: BoardObject): Bounds {
+  let bounds = cache.get(object);
+  if (!bounds) {
+    bounds = objectBounds(object);
+    cache.set(object, bounds);
+  }
+  return bounds;
+}
+
 /** The union of the bounds of all objects, or null for an empty board. */
 export function contentBounds(objects: readonly BoardObject[]): Bounds | null {
   if (objects.length === 0) return null;
   const bounds = emptyBounds();
   for (const object of objects) {
-    const b = objectBounds(object);
+    const b = cachedObjectBounds(object);
     include(bounds, b.minX, b.minY);
     include(bounds, b.maxX, b.maxY);
   }

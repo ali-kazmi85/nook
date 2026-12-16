@@ -34,6 +34,9 @@ export const INITIAL_CAMERA: Camera = { x: 0, y: 0, zoom: 1 };
 /** Stops for the zoom buttons. Wheel and pinch zoom are continuous. */
 export const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
 
+/** Largest wheel delta that counts towards zoom in one event. */
+const WHEEL_ZOOM_CAP = 25;
+
 /** Screen space kept free around the content by fit-to-content, in CSS pixels. */
 export const FIT_PADDING = 80;
 
@@ -62,10 +65,11 @@ export function zoomAt(camera: Camera, anchor: Point, zoom: number): Camera {
 
 /**
  * Zoom factor for one wheel event (ctrl/⌘+wheel or a trackpad pinch). Pinches send
- * small deltas, mouse wheels about 100 per notch, so each event is capped.
+ * small deltas, so they zoom smoothly; a mouse-wheel notch (about 100 px, or 3 lines)
+ * is capped so it zooms by at most about ×1.28 per event.
  */
 export function wheelZoomFactor(deltaY: number): number {
-  const capped = Math.max(-50, Math.min(50, deltaY));
+  const capped = Math.max(-WHEEL_ZOOM_CAP, Math.min(WHEEL_ZOOM_CAP, deltaY));
   return Math.exp(-capped * 0.01);
 }
 

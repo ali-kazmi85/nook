@@ -1,6 +1,6 @@
 import type { BoardObject } from '@nook/shared';
 import { describe, expect, it } from 'vitest';
-import { contentBounds, intersects, objectBounds } from './bounds';
+import { cachedObjectBounds, contentBounds, intersects, objectBounds } from './bounds';
 
 const base = { id: 'a', z: 'a0', rotation: 0 } as const;
 
@@ -57,6 +57,17 @@ describe('objectBounds', () => {
     const b = objectBounds(arrow);
     expect(b.maxX).toBeGreaterThan(100);
     expect(b.minY).toBeLessThan(0);
+  });
+});
+
+describe('cachedObjectBounds', () => {
+  it('measures each object once and again after it changes', () => {
+    const first = cachedObjectBounds(sticky);
+    expect(first).toEqual(objectBounds(sticky));
+    expect(cachedObjectBounds(sticky)).toBe(first);
+    const moved = { ...sticky, x: 0 };
+    expect(cachedObjectBounds(moved)).not.toBe(first);
+    expect(cachedObjectBounds(moved).minX).toBe(0);
   });
 });
 

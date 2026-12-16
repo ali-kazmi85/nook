@@ -77,7 +77,9 @@ describe('zoom', () => {
     expect(wheelZoomFactor(-10)).toBeGreaterThan(1);
     expect(wheelZoomFactor(10)).toBeLessThan(1);
     expect(wheelZoomFactor(-10) * wheelZoomFactor(10)).toBeCloseTo(1, 9);
-    expect(wheelZoomFactor(-1000)).toBe(wheelZoomFactor(-50));
+    expect(wheelZoomFactor(-1000)).toBe(wheelZoomFactor(-25));
+    expect(wheelZoomFactor(-100)).toBeLessThan(1.3);
+    expect(wheelZoomFactor(100)).toBeGreaterThan(1 / 1.3);
   });
 
   it('steps through the button stops', () => {

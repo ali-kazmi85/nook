@@ -6,6 +6,9 @@ import { Layer, Shape } from 'react-konva';
 import type { Camera, Size } from './camera';
 import { gridLayout } from './grid';
 
+/** Design system: dot grid in `--line` at ~60% opacity. */
+const DOT_OPACITY = 0.6;
+
 /**
  * The paper's dot grid, drawn in screen space for the visible region only, on its
  * own non-listening layer. It redraws only when the camera or the viewport changes,
@@ -31,7 +34,13 @@ export function DotGrid({ camera, size }: { camera: Camera; size: Size }) {
 
   return (
     <Layer listening={false}>
-      <Shape sceneFunc={draw} fill={coreColors.line} perfectDrawEnabled={false} listening={false} />
+      <Shape
+        sceneFunc={draw}
+        fill={coreColors.line}
+        opacity={DOT_OPACITY}
+        perfectDrawEnabled={false}
+        listening={false}
+      />
     </Layer>
   );
 }
