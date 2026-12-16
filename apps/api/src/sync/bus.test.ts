@@ -161,22 +161,58 @@ describe('redis bus when SUBSCRIBE fails', () => {
 });
 
 describe('redis bus while its subscriber reconnects', () => {
-  it('counts its own subscription, which Redis misses until it resubscribes', async () => {
+  function fakes() {
+    let resubscribed: () => void = () => undefined;
+    const subscribed: string[][] = [];
     const subscriber = Object.assign(new EventEmitter(), {
       status: 'ready',
-      subscribe: async () => 1,
+      subscribe: (...channels: string[]) => {
+        subscribed.push(channels);
+        // The first SUBSCRIBE resolves at once; a resubscribe waits for the test.
+        if (subscribed.length === 1) return Promise.resolve(1);
+        return new Promise((resolve) => (resubscribed = () => resolve(channels.length)));
+      },
       unsubscribe: async () => 0,
       quit: async () => 'OK' as const,
     });
     const publisher = { publish: async () => 1, quit: async () => 'OK' as const };
     const bus = createRedisBusFromClients(publisher as never, subscriber as never);
-    const message = { origin: 'a', data: new Uint8Array([1]) };
-    await bus.subscribe('board:1', () => undefined);
+    return { bus, subscriber, subscribed, resubscribe: () => resubscribed() };
+  }
+  const message = { origin: 'a', data: new Uint8Array([1]) };
 
+  it('counts its own subscription, which Redis misses until it resubscribes', async () => {
+    const { bus, subscriber, subscribed, resubscribe } = fakes();
+    await bus.subscribe('board:1', () => undefined);
     expect(await bus.publish('board:1', message)).toBe(1);
+
+    subscriber.emit('close');
     subscriber.status = 'reconnecting';
     expect(await bus.publish('board:1', message)).toBe(2);
     expect(await bus.publish('board:2', message)).toBe(1);
+
+    // ioredis is 'ready' before its SUBSCRIBE went out again.
+    subscriber.status = 'ready';
+    subscriber.emit('ready');
+    expect(subscribed.at(-1)).toEqual(['board:1']);
+    expect(await bus.publish('board:1', message)).toBe(2);
+
+    resubscribe();
+    await Promise.resolve();
+    expect(await bus.publish('board:1', message)).toBe(1);
+  });
+
+  it('keeps counting itself if the connection drops again before resubscribing', async () => {
+    const { bus, subscriber, resubscribe } = fakes();
+    await bus.subscribe('board:1', () => undefined);
+    subscriber.emit('close');
+    subscriber.emit('ready');
+    subscriber.emit('close');
+
+    resubscribe();
+    await Promise.resolve();
+
+    expect(await bus.publish('board:1', message)).toBe(2);
   });
 });
 

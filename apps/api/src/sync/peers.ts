@@ -1,5 +1,6 @@
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
+import * as Y from 'yjs';
 
 /**
  * Bus-only control messages (#36). They never reach a client, so their types are
@@ -56,11 +57,17 @@ export function decodeControlFrame(data: Uint8Array): ControlFrame | null {
  * instance shows up. A newcomer announces itself with a hello as soon as it has
  * subscribed, and every instance that hears it replies with a welcome. The newcomer
  * loads the board only after those replies, so an update a lone instance persisted
- * without publishing is already in the store by then.
+ * without publishing is usually in the store by then. That wait only saves a round
+ * trip: whenever an instance stops being alone, its room catches the peers up on
+ * what it skipped (`onChange(false)`), which is what keeps them correct when a hello
+ * was missed, came late or the receiver count was short.
  *
  * A lone instance still publishes one frame per `probeMs`, so it notices a peer
- * whose hello it missed (e.g. while its Redis subscriber was reconnecting).
+ * whose hello it missed (e.g. while that peer's Redis subscriber was reconnecting).
  */
+/** Called when the instance becomes alone or stops being alone, with the PUBLISH count behind it. */
+export type PeersChange = (alone: boolean, receivers: number | null) => void;
+
 export class BoardPeers {
   private others = true;
   /** Bumped by every sign of another instance; a PUBLISH result older than that is stale. */
@@ -72,9 +79,9 @@ export class BoardPeers {
   private lastSent = Number.NEGATIVE_INFINITY;
   private closed = false;
   private readonly probeMs: number;
-  private readonly onChange: (alone: boolean) => void;
+  private readonly onChange: PeersChange;
 
-  constructor(probeMs: number, onChange: (alone: boolean) => void = () => undefined) {
+  constructor(probeMs: number, onChange: PeersChange = () => undefined) {
     this.probeMs = probeMs;
     this.onChange = onChange;
   }
@@ -92,7 +99,7 @@ export class BoardPeers {
   /** Another instance announced itself or published on the channel. */
   seen(): void {
     this.epoch += 1;
-    this.set(true);
+    this.set(true, null);
   }
 
   /** Runs a PUBLISH and learns from its receiver count whether anyone else listens. */
@@ -101,7 +108,7 @@ export class BoardPeers {
     this.lastSent = performance.now();
     const receivers = await send();
     // A hello that arrived while this PUBLISH was in flight is newer than its count.
-    if (epoch === this.epoch) this.set(receivers > 1);
+    if (epoch === this.epoch) this.set(receivers > 1, receivers);
     return receivers;
   }
 
@@ -140,9 +147,40 @@ export class BoardPeers {
     settle?.();
   }
 
-  private set(others: boolean): void {
+  private set(others: boolean, receivers: number | null): void {
     if (others === this.others) return;
     this.others = others;
-    this.onChange(!others);
+    this.onChange(!others, receivers);
+  }
+}
+
+/**
+ * Doc updates a lone instance didn't publish, kept as the lowest clock it skipped
+ * per client rather than as the updates themselves, so memory doesn't grow while
+ * an instance stays alone.
+ */
+export class SkippedUpdates {
+  private from: Map<number, number> | null = null;
+
+  /** Records an update that was stored but not published. */
+  note(update: Uint8Array): void {
+    const from = (this.from ??= new Map());
+    for (const [client, clock] of Y.parseUpdateMeta(update).from) {
+      from.set(client, Math.min(from.get(client) ?? clock, clock));
+    }
+  }
+
+  /**
+   * Everything in `doc` from the lowest skipped clocks on, plus its whole delete set
+   * (which covers skipped deletions), then forgets them. Null if nothing was skipped.
+   */
+  take(doc: Y.Doc): Uint8Array | null {
+    if (!this.from) return null;
+    const since = Y.decodeStateVector(Y.encodeStateVector(doc));
+    for (const [client, clock] of this.from) {
+      since.set(client, Math.min(since.get(client) ?? 0, clock));
+    }
+    this.from = null;
+    return Y.encodeStateAsUpdate(doc, Y.encodeStateVector(since));
   }
 }

@@ -15,7 +15,7 @@ import {
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import type { Bus, BusMessage, Unsubscribe } from './bus';
-import { BoardPeers, decodeControlFrame, HELLO_FRAME, welcomeFrame } from './peers';
+import { BoardPeers, decodeControlFrame, HELLO_FRAME, SkippedUpdates, welcomeFrame } from './peers';
 import {
   awarenessFrame,
   decodeFrame,
@@ -80,6 +80,7 @@ export class Room {
   private readonly channel: string;
   private readonly awareness = new Awareness(new Y.Doc());
   private readonly peers: BoardPeers;
+  private readonly skipped = new SkippedUpdates();
   /** Awareness client ids each socket has announced, removed when it leaves. */
   private readonly controlled = new Map<WebSocket, Set<number>>();
   private readonly resyncs = new WeakMap<WebSocket, number>();
@@ -103,9 +104,10 @@ export class Room {
     this.channel = boardChannel(ctx.board.id);
     this.awareness.setLocalState(null);
     this.awareness.on('update', this.onAwarenessUpdate);
-    this.peers = new BoardPeers(ctx.aloneProbeMs, (alone) =>
-      this.log({ event: 'bus_alone', alone }),
-    );
+    this.peers = new BoardPeers(ctx.aloneProbeMs, (alone, receivers) => {
+      this.log({ event: 'bus_alone', alone, receivers });
+      if (!alone) this.catchUpPeers();
+    });
     this.subscription = this.subscribe();
   }
 
@@ -300,7 +302,7 @@ export class Room {
       return;
     }
     const frame = updateFrame(effective);
-    this.publish(frame);
+    if (!this.publish(frame)) this.skipped.note(effective);
     this.broadcast(frame, ws);
     this.log({
       event: 'doc_update',
@@ -441,11 +443,31 @@ export class Room {
    */
   private welcome(newcomer: string): void {
     this.peers.seen();
+    this.publishNow(welcomeFrame(newcomer, this.localPresence()));
+  }
+
+  /** The presence states this instance's own sockets announced, or null if none. */
+  private localPresence(): Uint8Array | null {
     const local = [...this.owners.keys()].filter((id) => this.awareness.getStates().has(id));
-    const presence = local.length > 0 ? encodeAwarenessUpdate(this.awareness, local) : null;
-    this.peers
-      .publish(() => this.busPublish(welcomeFrame(newcomer, presence)))
-      .catch((error: unknown) => this.log({ event: 'bus_publish_fail', ...errorSummary(error) }));
+    return local.length > 0 ? encodeAwarenessUpdate(this.awareness, local) : null;
+  }
+
+  /**
+   * This instance stopped being alone: publishes the doc updates it skipped and its
+   * local presence, so a peer that loaded before them still converges (#36). Queued
+   * behind in-flight updates, so only stored updates go out. Peers drop what they have.
+   */
+  private catchUpPeers(): void {
+    this.queue = this.queue
+      .then(async () => {
+        const doc = await this.ready().catch(() => null);
+        const update = doc && this.skipped.take(doc);
+        if (update) this.publishNow(updateFrame(update));
+        const presence = this.localPresence();
+        if (presence) this.publishNow(awarenessFrame(presence));
+      })
+      // Keep the queue alive for the updates behind it.
+      .catch((error: unknown) => this.log({ event: 'catch_up_fail', ...errorSummary(error) }));
   }
 
   private onWelcome(to: string, presence: Uint8Array | null): void {
@@ -461,20 +483,39 @@ export class Room {
     this.broadcast(awarenessFrame(presence));
   }
 
-  /** Another instance validated and persisted this update before publishing it. */
+  /**
+   * Another instance validated and persisted this update before publishing it. Only
+   * what is new here counts towards compaction: a catch-up repeats updates (#36).
+   */
   private applyFromBus(update: Uint8Array): void {
     if (this.doc) {
-      Y.applyUpdate(this.doc, update, FROM_BUS);
-      this.stateBytes += update.byteLength;
-      this.countUpdate(update.byteLength);
+      let bytes = 0;
+      const count = (effective: Uint8Array) => (bytes += effective.byteLength);
+      this.doc.on('update', count);
+      try {
+        Y.applyUpdate(this.doc, update, FROM_BUS);
+      } finally {
+        this.doc.off('update', count);
+      }
+      if (bytes === 0) return;
+      this.stateBytes += bytes;
+      this.countUpdate(bytes);
     } else if (this.loading) {
       this.backlog.push(update);
     }
   }
 
-  /** Publishes a frame for the other instances, unless none serves this board (#36). */
-  private publish(frame: Uint8Array): void {
-    if (this.peers.skip()) return;
+  /**
+   * Publishes a frame for the other instances, unless none serves this board (#36).
+   * Returns whether it was published.
+   */
+  private publish(frame: Uint8Array): boolean {
+    if (this.peers.skip()) return false;
+    this.publishNow(frame);
+    return true;
+  }
+
+  private publishNow(frame: Uint8Array): void {
     this.peers
       .publish(() => this.busPublish(frame))
       .catch((error: unknown) => this.log({ event: 'bus_publish_fail', ...errorSummary(error) }));

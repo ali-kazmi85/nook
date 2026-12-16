@@ -89,6 +89,29 @@ export function createRedisBusFromClients(
   /** SUBSCRIBEs in flight; later subscribers to the channel wait for the same one. */
   const subscribing = new Map<string, Promise<unknown>>();
 
+  /**
+   * True from a lost subscriber connection until its channels are subscribed again.
+   * ioredis reports 'ready' before it re-sends SUBSCRIBE, so the status alone isn't enough.
+   */
+  let resubscribing = false;
+  let connection = 0;
+  subscriber.on('close', () => {
+    connection += 1;
+    resubscribing = true;
+  });
+  subscriber.on('ready', () => {
+    if (!resubscribing) return;
+    const current = connection;
+    const done = () => {
+      if (current === connection) resubscribing = false;
+    };
+    const channels = [...handlers.keys()];
+    if (channels.length === 0) return done();
+    // On failure the flag stays set (counting itself errs towards publishing); ioredis
+    // reports the connection error itself and retries on the next reconnect.
+    subscriber.subscribe(...channels).then(done, () => undefined);
+  });
+
   subscriber.on('messageBuffer', (channelBuffer: Buffer, frame: Buffer) => {
     const set = handlers.get(channelBuffer.toString('utf8'));
     if (!set) return;
@@ -134,9 +157,10 @@ export function createRedisBusFromClients(
     },
     async publish(channel, message) {
       const receivers = await publisher.publish(channel, encodeBusMessage(message));
-      // While the subscriber reconnects, Redis doesn't count it. Count it anyway: it
-      // resubscribes, and undercounting would let a peer look like no one (#36).
-      const reconnecting = handlers.has(channel) && subscriber.status !== 'ready';
+      // While this bus's own subscriber reconnects, Redis doesn't count it. Count it
+      // anyway, or a single peer would read as nobody else listening (#36).
+      const reconnecting =
+        handlers.has(channel) && (resubscribing || subscriber.status !== 'ready');
       return reconnecting ? receivers + 1 : receivers;
     },
     async close() {

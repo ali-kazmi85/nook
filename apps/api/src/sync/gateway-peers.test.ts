@@ -1,65 +1,15 @@
-import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addNote, noteTexts } from '../test/board';
 import { MemoryStore } from '../test/memory-store';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
-import { createMemoryBus, type Bus, type BusHandler } from './bus';
+import { busHub, laggingBus, recording, type Published } from '../test/buses';
+import { createMemoryBus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { decodeControlFrame } from './peers';
 import { decodeFrame } from './protocol';
 
 const quiet = () => undefined;
-
-/** What one instance PUBLISHed, by frame type. */
-type Published = string[];
-
-/** Records the type of every frame published through this wrapper of `bus`. */
-function recording(bus: Bus, published: Published): Bus {
-  return {
-    ...bus,
-    async publish(channel, message) {
-      const type = decodeControlFrame(message.data)?.type ?? decodeFrame(message.data)?.type;
-      published.push(type ?? 'unknown');
-      return bus.publish(channel, message);
-    },
-  };
-}
-
-/**
- * An in-process bus with a slow link: each message is delivered `deliverMs` late,
- * and each PUBLISH reports its receivers `replyMs(frame)` late.
- */
-function laggingBus({
-  deliverMs = 0,
-  replyMs = (): number => 0,
-}: {
-  deliverMs?: number;
-  replyMs?: (frame: Uint8Array) => number;
-}): Bus {
-  const emitter = new EventEmitter();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
-  return {
-    async subscribe(channel, handler: BusHandler) {
-      emitter.on(channel, handler);
-      return async () => void emitter.off(channel, handler);
-    },
-    async publish(channel, message) {
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        emitter.emit(channel, message);
-      }, deliverMs);
-      timers.add(timer);
-      const receivers = emitter.listenerCount(channel);
-      await new Promise((resolve) => setTimeout(resolve, replyMs(message.data)));
-      return receivers;
-    },
-    async close() {
-      for (const timer of timers) clearTimeout(timer);
-      emitter.removeAllListeners();
-    },
-  };
-}
 
 describe('gateway with no other instance on the board (#36)', () => {
   let servers: TestServer[] = [];
@@ -205,5 +155,94 @@ describe('gateway with no other instance on the board (#36)', () => {
     await vi.waitFor(() =>
       expect(silent.received.some((f) => decodeFrame(f)?.type === 'doc-update')).toBe(true),
     );
+  });
+
+  describe('catching up a peer that loaded before what a lone instance skipped', () => {
+    const isHello = (frame: Uint8Array) => decodeControlFrame(frame)?.type === 'hello';
+
+    it('when the lone instance was deaf to the hello, at its next probe', async () => {
+      const store = board();
+      const hub = busHub();
+      const first = await instance(store, { bus: hub.view('first'), aloneProbeMs: 1_000 });
+      const second = await instance(store, { bus: hub.view('second'), aloneProbeMs: 1_000 });
+      const a = await joined(first);
+
+      // The first instance's subscriber reconnects: the hello neither counts nor reaches it.
+      hub.link('first', { deaf: true });
+      const b = await joined(second);
+      hub.link('first', {});
+      addNote(a.doc, 'skipped');
+      a.awareness.setLocalState({ name: 'Ada' });
+      await settle(1_100);
+      addNote(a.doc, 'probe');
+
+      await b.until(() => noteTexts(b.doc).includes('probe'));
+      await b.until(() => noteTexts(b.doc).includes('skipped'));
+      await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada');
+    });
+
+    it('when the hello never arrives: the newcomer loads after the reply timeout', async () => {
+      const store = board();
+      const hub = busHub();
+      hub.link('first', { drop: isHello });
+      const first = await instance(store, { bus: hub.view('first'), aloneProbeMs: 1_000 });
+      const second = await instance(store, {
+        bus: hub.view('second'),
+        aloneProbeMs: 1_000,
+        peerReplyTimeoutMs: 150,
+      });
+      const a = await joined(first);
+
+      const started = performance.now();
+      const b = await joined(second);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(140);
+      addNote(a.doc, 'skipped');
+      await settle(1_100);
+      addNote(a.doc, 'probe');
+
+      await b.until(() => noteTexts(b.doc).includes('probe'));
+      await b.until(() => noteTexts(b.doc).includes('skipped'));
+    });
+
+    it('when the hello arrives after the reply timeout, as soon as it arrives', async () => {
+      const store = board();
+      const hub = busHub();
+      hub.link('first', { delayMs: (frame) => (isHello(frame) ? 400 : 0) });
+      const first = await instance(store, { bus: hub.view('first'), aloneProbeMs: 60_000 });
+      const second = await instance(store, {
+        bus: hub.view('second'),
+        aloneProbeMs: 60_000,
+        peerReplyTimeoutMs: 100,
+      });
+      const a = await joined(first);
+
+      const b = await joined(second);
+      addNote(a.doc, 'in the gap');
+
+      await b.until(() => noteTexts(b.doc).includes('in the gap'));
+    });
+  });
+
+  it('stops waiting for replies when the gateway closes mid-announce', async () => {
+    const store = board();
+    const hub = busHub();
+    hub.link('first', { drop: () => true });
+    const first = await instance(store, { bus: hub.view('first') });
+    await joined(first);
+    const gateway = createSyncGateway({
+      bus: hub.view('second'),
+      store,
+      log: quiet,
+      peerReplyTimeoutMs: 60_000,
+    });
+    const server = await serveGateway(gateway);
+    const pending = connect(`${server.url}/api/sync/room`).catch(() => null);
+    await settle();
+
+    const started = performance.now();
+    await server.close();
+
+    expect(performance.now() - started).toBeLessThan(2_000);
+    await pending;
   });
 });
