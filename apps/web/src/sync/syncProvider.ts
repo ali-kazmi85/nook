@@ -10,12 +10,18 @@ import {
 import * as syncProtocol from 'y-protocols/sync';
 import type * as Y from 'yjs';
 import { reconnectDelay } from './backoff';
-import { startHeartbeat, type HeartbeatSocket } from './heartbeat';
+import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './heartbeat';
 
 /** How long a dropped connection may take to come back before the status says so (RT-10). */
 export const RECONNECTING_AFTER_MS = 1_000;
 /** Attempts in a row that may fail before the status turns Offline (RT-10). */
 export const MAX_QUIET_FAILURES = 3;
+/**
+ * How long a socket must stay synced before its attempt counts as a success. A
+ * gateway that syncs and then refuses the client's updates (4422, 4500, 1009, …)
+ * would otherwise reset the backoff on every attempt and be retried twice a second.
+ */
+export const STABLE_AFTER_MS = HEARTBEAT_INTERVAL_MS;
 
 const OPEN = 1;
 
@@ -56,7 +62,8 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  *   while apart (offline edits included) is exchanged on reconnect (RT-08).
  * - Every doc change not applied by this provider is sent: local edits, undo and
  *   redo (whose origin is the `Y.UndoManager`), and updates loaded from the cache.
- * - Drops reconnect with exponential backoff and jitter; a planned rotation
+ * - Drops reconnect with exponential backoff and jitter, which only resets once a
+ *   socket has stayed synced for 10 s; a planned rotation
  *   (`close(4000)`) of a synced socket reconnects at once (RT-07).
  * - While the browser is offline it doesn't try at all, and it tries again as soon
  *   as the network is back or the tab becomes visible (RT-06).
@@ -71,8 +78,11 @@ export class SyncProvider {
   /** Removes the current socket's listeners and stops its heartbeat. */
   private detach: () => void = () => undefined;
   private synced = false;
-  /** Connection attempts in a row that ended without syncing. */
+  /** Connection attempts in a row that ended before staying synced for 10 s. */
   private failures = 0;
+  /** Runs out once the current socket has stayed synced for `STABLE_AFTER_MS`. */
+  private stableTimer: ReturnType<typeof setTimeout> | undefined;
+  private stable = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
   /** Runs out 1 s after the connection was lost (or first tried). */
   private grace: ReturnType<typeof setTimeout> | undefined;
@@ -110,6 +120,7 @@ export class SyncProvider {
     this.options.awareness.off('update', this.onAwarenessUpdate);
     clearTimeout(this.retry);
     clearTimeout(this.grace);
+    clearTimeout(this.stableTimer);
     const socket = this.socket;
     this.detach();
     this.socket = null;
@@ -157,9 +168,13 @@ export class SyncProvider {
     this.detach();
     this.socket = null;
     const wasSynced = this.synced;
+    const wasStable = this.stable;
     this.synced = false;
+    this.stable = false;
+    clearTimeout(this.stableTimer);
     if (wasSynced) this.startGrace();
-    else this.failures += 1;
+    // A planned rotation is never a failure, however soon it comes.
+    if (!wasStable && !(rotated && wasSynced)) this.failures += 1;
     // Others' presence can't be kept current while apart; the gateway resends it.
     const { awareness } = this.options;
     const others = [...awareness.getStates().keys()].filter((id) => id !== awareness.clientID);
@@ -210,7 +225,10 @@ export class SyncProvider {
   private onSynced(): void {
     if (this.synced) return;
     this.synced = true;
-    this.failures = 0;
+    this.stableTimer = setTimeout(() => {
+      this.stable = true;
+      this.failures = 0;
+    }, STABLE_AFTER_MS);
     clearTimeout(this.grace);
     this.graceOver = false;
     this.refreshStatus();

@@ -6,7 +6,12 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protoc
 import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { HEARTBEAT_TIMEOUT_MS } from './heartbeat';
-import { SyncProvider, type SyncEnvironment, type SyncSocket } from './syncProvider';
+import {
+  STABLE_AFTER_MS,
+  SyncProvider,
+  type SyncEnvironment,
+  type SyncSocket,
+} from './syncProvider';
 
 const CONNECTING = 0;
 const OPEN = 1;
@@ -226,6 +231,7 @@ describe('SyncProvider', () => {
   it('stays Live through a drop that recovers within 1 s, then says Reconnecting', () => {
     start();
     connect();
+    vi.advanceTimersByTime(STABLE_AFTER_MS);
     latest().fireClose(SyncCloseCode.persistFailed);
     vi.advanceTimersByTime(500);
     expect(sockets).toHaveLength(2);
@@ -266,6 +272,41 @@ describe('SyncProvider', () => {
     expect(provider.getStatus()).toBe('offline');
     connect();
     expect(provider.getStatus()).toBe('live');
+  });
+
+  it('keeps backing off when every socket syncs and is then refused (4422)', () => {
+    start();
+    const waits: number[] = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      connect();
+      latest().fireClose(SyncCloseCode.updateRejected);
+      const before = sockets.length;
+      let waited = 0;
+      while (sockets.length === before) {
+        vi.advanceTimersByTime(100);
+        waited += 100;
+      }
+      waits.push(waited);
+    }
+    expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 10_000]);
+    expect(provider.getStatus()).toBe('offline');
+  });
+
+  it('resets the backoff once a socket has stayed synced for 10 s', () => {
+    start();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      connect();
+      latest().fireClose(SyncCloseCode.persistFailed);
+      vi.advanceTimersByTime(10_000);
+    }
+    connect();
+    vi.advanceTimersByTime(STABLE_AFTER_MS);
+    latest().fireClose(SyncCloseCode.persistFailed);
+    const before = sockets.length;
+    vi.advanceTimersByTime(499);
+    expect(sockets).toHaveLength(before);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(before + 1);
   });
 
   it('does not count a rotation as immediate if the socket never synced', () => {
@@ -381,7 +422,7 @@ describe('SyncProvider', () => {
     socket.receive(Uint8Array.of(SyncMessage.sync, 9));
     expect(socket.closedWith).toBe(SyncCloseCode.invalidMessage);
     expect(warn).toHaveBeenCalled();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(1_000);
     expect(sockets).toHaveLength(2);
     warn.mockRestore();
   });
