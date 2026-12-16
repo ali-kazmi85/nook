@@ -423,8 +423,10 @@ export class Room {
     if (control?.type === 'hello') return this.welcome(origin);
     if (control?.type === 'welcome') return this.onWelcome(control.to, control.awareness);
     const frame = decodeFrame(data);
+    /** What local sockets get; null when the frame holds nothing new for them. */
+    let relayed: Uint8Array | null = data;
     try {
-      if (frame?.type === 'doc-update') this.applyFromBus(frame.update);
+      if (frame?.type === 'doc-update') relayed = this.applyFromBus(frame.update, data);
       else if (frame?.type === 'awareness') {
         applyAwarenessUpdate(this.awareness, frame.update, FROM_BUS);
       } else throw new Error('unknown frame');
@@ -434,7 +436,7 @@ export class Room {
       return;
     }
     this.peers.seen();
-    this.broadcast(data);
+    if (relayed) this.broadcast(relayed);
   }
 
   /**
@@ -458,11 +460,21 @@ export class Room {
    * behind in-flight updates, so only stored updates go out. Peers drop what they have.
    */
   private catchUpPeers(): void {
+    if (this.closed) return;
     this.queue = this.queue
       .then(async () => {
-        const doc = await this.ready().catch(() => null);
-        const update = doc && this.skipped.take(doc);
-        if (update) this.publishNow(updateFrame(update));
+        // Load the doc only if there is something to send from it.
+        const doc = this.skipped.pending ? await this.ready().catch(() => null) : null;
+        const taken = doc && !this.closed ? this.skipped.take(doc) : null;
+        if (taken) {
+          this.peers
+            .publish(() => this.busPublish(updateFrame(taken.update)))
+            .catch((error: unknown) => {
+              // Try again at the next time this instance stops being alone (#92 for size).
+              taken.restore();
+              this.log({ event: 'bus_publish_fail', ...errorSummary(error) });
+            });
+        }
         const presence = this.localPresence();
         if (presence) this.publishNow(awarenessFrame(presence));
       })
@@ -484,25 +496,30 @@ export class Room {
   }
 
   /**
-   * Another instance validated and persisted this update before publishing it. Only
-   * what is new here counts towards compaction: a catch-up repeats updates (#36).
+   * Another instance validated and persisted this update before publishing it.
+   * Returns the frame to relay to local sockets: only what was new to the live doc,
+   * or null if nothing was, since a catch-up repeats updates (#36) and can be large.
+   * Without a live doc there is nothing to compare with, so `frame` is relayed as is.
    */
-  private applyFromBus(update: Uint8Array): void {
-    if (this.doc) {
-      let bytes = 0;
-      const count = (effective: Uint8Array) => (bytes += effective.byteLength);
-      this.doc.on('update', count);
-      try {
-        Y.applyUpdate(this.doc, update, FROM_BUS);
-      } finally {
-        this.doc.off('update', count);
-      }
-      if (bytes === 0) return;
-      this.stateBytes += bytes;
-      this.countUpdate(bytes);
-    } else if (this.loading) {
-      this.backlog.push(update);
+  private applyFromBus(update: Uint8Array, frame: Uint8Array): Uint8Array | null {
+    if (!this.doc) {
+      if (this.loading) this.backlog.push(update);
+      return frame;
     }
+    const applied: Uint8Array[] = [];
+    const capture = (effective: Uint8Array) => applied.push(effective);
+    this.doc.on('update', capture);
+    try {
+      Y.applyUpdate(this.doc, update, FROM_BUS);
+    } finally {
+      this.doc.off('update', capture);
+    }
+    const [first] = applied;
+    if (!first) return null;
+    const effective = applied.length === 1 ? first : Y.mergeUpdates(applied);
+    this.stateBytes += effective.byteLength;
+    this.countUpdate(effective.byteLength);
+    return updateFrame(effective);
   }
 
   /**

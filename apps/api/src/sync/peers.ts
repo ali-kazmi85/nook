@@ -162,25 +162,39 @@ export class BoardPeers {
 export class SkippedUpdates {
   private from: Map<number, number> | null = null;
 
+  /** Whether any skipped update is waiting for a catch-up. */
+  get pending(): boolean {
+    return this.from !== null;
+  }
+
   /** Records an update that was stored but not published. */
   note(update: Uint8Array): void {
-    const from = (this.from ??= new Map());
-    for (const [client, clock] of Y.parseUpdateMeta(update).from) {
-      from.set(client, Math.min(from.get(client) ?? clock, clock));
-    }
+    this.merge(Y.parseUpdateMeta(update).from);
   }
 
   /**
    * Everything in `doc` from the lowest skipped clocks on, plus its whole delete set
-   * (which covers skipped deletions), then forgets them. Null if nothing was skipped.
+   * (which covers skipped deletions), then forgets them. `restore` remembers them
+   * again, for when the catch-up couldn't be published. Null if nothing was skipped.
    */
-  take(doc: Y.Doc): Uint8Array | null {
-    if (!this.from) return null;
+  take(doc: Y.Doc): { update: Uint8Array; restore: () => void } | null {
+    const from = this.from;
+    if (!from) return null;
     const since = Y.decodeStateVector(Y.encodeStateVector(doc));
-    for (const [client, clock] of this.from) {
+    for (const [client, clock] of from) {
       since.set(client, Math.min(since.get(client) ?? 0, clock));
     }
     this.from = null;
-    return Y.encodeStateAsUpdate(doc, Y.encodeStateVector(since));
+    return {
+      update: Y.encodeStateAsUpdate(doc, Y.encodeStateVector(since)),
+      restore: () => this.merge(from),
+    };
+  }
+
+  private merge(clocks: Map<number, number>): void {
+    const from = (this.from ??= new Map());
+    for (const [client, clock] of clocks) {
+      from.set(client, Math.min(from.get(client) ?? clock, clock));
+    }
   }
 }

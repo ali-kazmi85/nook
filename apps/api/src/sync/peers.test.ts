@@ -166,15 +166,30 @@ describe('SkippedUpdates', () => {
     addNote(doc, 'skipped two');
     for (const update of updates.splice(0)) skipped.note(update);
 
-    const catchUp = skipped.take(doc);
+    const catchUp = skipped.take(doc)?.update;
 
-    expect(catchUp).not.toBeNull();
+    expect(catchUp).toBeDefined();
     Y.applyUpdate(peer, catchUp ?? new Uint8Array());
     expect(noteTexts(peer)).toEqual(['published', 'skipped one', 'skipped two']);
     const fresh = new Y.Doc();
     Y.applyUpdate(fresh, catchUp ?? new Uint8Array());
     expect(noteTexts(fresh)).not.toContain('published');
+    expect(skipped.pending).toBe(false);
     expect(skipped.take(doc)).toBeNull();
+  });
+
+  it('remembers a catch-up again when it could not be published', () => {
+    const { doc, updates } = capturing();
+    const skipped = new SkippedUpdates();
+    addNote(doc, 'first try failed');
+    for (const update of updates.splice(0)) skipped.note(update);
+    skipped.take(doc)?.restore();
+    expect(skipped.pending).toBe(true);
+
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, skipped.take(doc)?.update ?? new Uint8Array());
+
+    expect(noteTexts(peer)).toEqual(['first try failed']);
   });
 
   it('carries a skipped deletion', () => {
@@ -186,7 +201,7 @@ describe('SkippedUpdates', () => {
     doc.getMap('objects').clear();
     for (const update of updates.splice(0)) skipped.note(update);
 
-    Y.applyUpdate(peer, skipped.take(doc) ?? new Uint8Array());
+    Y.applyUpdate(peer, skipped.take(doc)?.update ?? new Uint8Array());
 
     expect(noteTexts(peer)).toEqual([]);
   });

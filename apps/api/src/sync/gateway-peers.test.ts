@@ -5,12 +5,17 @@ import { MemoryStore } from '../test/memory-store';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { busHub, laggingBus, recording, type Published } from '../test/buses';
-import { createMemoryBus } from './bus';
+import { createMemoryBus, type Bus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { decodeControlFrame } from './peers';
-import { decodeFrame, updateFrame } from './protocol';
+import { awarenessFrame, decodeFrame, encodeAwarenessEntries, updateFrame } from './protocol';
+import { boardChannel, Room } from './room';
 
 const quiet = () => undefined;
+
+/** A presence frame from another instance, as it arrives over the bus. */
+const remotePresence = () =>
+  awarenessFrame(encodeAwarenessEntries([{ clientId: 77, clock: 1, json: '{"name":"Remote"}' }]));
 
 describe('gateway with no other instance on the board (#36)', () => {
   let servers: TestServer[] = [];
@@ -279,5 +284,98 @@ describe('gateway with no other instance on the board (#36)', () => {
     await settle();
 
     expect(background).toHaveLength(0);
+  });
+
+  it('relays only what is new from a bus update, so a catch-up repeat reaches no socket', async () => {
+    const store = new MemoryStore();
+    const { id } = store.addBoard('room');
+    const bus = createMemoryBus();
+    const url = await instance(store, { bus });
+    const writer = await joined(url);
+    addNote(writer.doc, 'known');
+    await vi.waitFor(() => expect(noteTexts(store.docOf(id))).toEqual(['known']));
+    const raw = await connect(url);
+    await settle();
+    const before = raw.received.length;
+    const known = Y.encodeStateAsUpdate(store.docOf(id));
+
+    await bus.publish(boardChannel(id), { origin: 'elsewhere', data: updateFrame(known) });
+    await settle();
+    expect(raw.received.length).toBe(before);
+
+    const extended = new Y.Doc();
+    Y.applyUpdate(extended, known);
+    addNote(extended, 'new');
+    const catchUp = Y.encodeStateAsUpdate(extended);
+    await bus.publish(boardChannel(id), { origin: 'elsewhere', data: updateFrame(catchUp) });
+    const [relayed] = (await raw.waitFor(before + 1)).slice(before);
+    const update = relayed && decodeFrame(relayed);
+    expect(update?.type).toBe('doc-update');
+    expect(relayed?.byteLength).toBeLessThan(updateFrame(catchUp).byteLength);
+  });
+
+  it('does not load a closed room to catch peers up while it unsubscribes', async () => {
+    const store = new MemoryStore();
+    const { id } = store.addBoard('room');
+    const memory = createMemoryBus();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let unsubscribing = false;
+    const bus: Bus = {
+      ...memory,
+      async subscribe(channel, handler) {
+        const unsubscribe = await memory.subscribe(channel, handler);
+        return async () => {
+          unsubscribing = true;
+          await held;
+          await unsubscribe();
+        };
+      },
+    };
+    const events: Record<string, unknown>[] = [];
+    const url = await instance(store, { bus, log: (event) => events.push(event) });
+    const a = await joined(url);
+    addNote(a.doc, 'skipped while alone');
+    await vi.waitFor(() => expect(noteTexts(store.docOf(id))).toHaveLength(1));
+    const load = vi.spyOn(store, 'load');
+
+    await a.disconnect();
+    await vi.waitFor(() => expect(unsubscribing).toBe(true));
+    await memory.publish(boardChannel(id), { origin: 'elsewhere', data: remotePresence() });
+    await settle();
+    release();
+
+    expect(load).not.toHaveBeenCalled();
+    expect(events.some((event) => event.event === 'board_load_fail')).toBe(false);
+  });
+});
+
+describe('Room catch-up with nothing skipped (#36)', () => {
+  it('publishes presence without loading the board', async () => {
+    const store = new MemoryStore();
+    const board = store.addBoard('room');
+    const bus = createMemoryBus();
+    const room = new Room({
+      board,
+      store,
+      bus,
+      instanceId: 'here',
+      log: quiet,
+      maxBufferedBytes: 1024,
+      compactAfter: 100,
+      compactAfterBytes: 1024 * 1024,
+      reloadIntervalMs: 0,
+      waitUntil: () => undefined,
+      peerReplyTimeoutMs: 100,
+      aloneProbeMs: 60_000,
+    });
+    await room.subscription;
+    const load = vi.spyOn(store, 'load');
+
+    await bus.publish(boardChannel(board.id), { origin: 'elsewhere', data: remotePresence() });
+    await room.drained();
+
+    expect(load).not.toHaveBeenCalled();
+    await room.close();
   });
 });
