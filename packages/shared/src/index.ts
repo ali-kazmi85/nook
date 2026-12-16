@@ -26,7 +26,13 @@ export {
 } from './boardName';
 export * from './doc';
 export * from './boards';
-export { SyncMessage, SyncCloseCode, type SyncMessageType, type SyncCloseCodeValue } from './sync';
+export {
+  SyncMessage,
+  SyncCloseCode,
+  HEARTBEAT_FRAME,
+  type SyncMessageType,
+  type SyncCloseCodeValue,
+} from './sync';
 export {
   presenceStateSchema,
   drawingSchema,

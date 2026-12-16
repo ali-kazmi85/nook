@@ -1,13 +1,9 @@
-import { SyncMessage } from '@nook/shared';
+import { HEARTBEAT_FRAME, SyncCloseCode } from '@nook/shared';
 
 /** How often the client sends a heartbeat (ADR-003 point 7). */
 export const HEARTBEAT_INTERVAL_MS = 10_000;
 /** Silence after which the socket counts as dead (ADR-003 point 7). */
 export const HEARTBEAT_TIMEOUT_MS = 25_000;
-/** The heartbeat frame. The gateway answers it with the same byte, to this socket only. */
-export const HEARTBEAT_FRAME = Uint8Array.of(SyncMessage.heartbeat);
-/** Close code the client uses when it gives up on a silent socket. */
-export const DEAD_SOCKET_CLOSE_CODE = 4408;
 
 /** The parts of a browser `WebSocket` the heartbeat uses. */
 export interface HeartbeatSocket extends EventTarget {
@@ -64,7 +60,7 @@ export function startHeartbeat(socket: HeartbeatSocket, options: HeartbeatOption
     const unansweredFor = unansweredSince === null ? 0 : now - unansweredSince;
     if (silentFor >= HEARTBEAT_TIMEOUT_MS && unansweredFor >= graceMs) {
       stop();
-      socket.close(DEAD_SOCKET_CLOSE_CODE, 'heartbeat timeout');
+      socket.close(SyncCloseCode.deadSocket, 'heartbeat timeout');
       options.onDead();
       return;
     }

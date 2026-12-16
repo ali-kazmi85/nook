@@ -1,6 +1,7 @@
 import { errorSummary } from '../log';
 import {
   applyValidatedUpdate,
+  HEARTBEAT_FRAME,
   MAX_SNAPSHOT_BYTES,
   parsePresenceState,
   SyncCloseCode,
@@ -18,7 +19,6 @@ import type { Bus, BusMessage, Unsubscribe } from './bus';
 import {
   awarenessFrame,
   decodeFrame,
-  HEARTBEAT_FRAME,
   decodeAwarenessUpdate,
   encodeAwarenessEntries,
   syncStep1Frame,

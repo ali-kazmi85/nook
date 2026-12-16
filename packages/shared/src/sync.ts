@@ -19,9 +19,12 @@ export const SyncMessage = {
 
 export type SyncMessageType = (typeof SyncMessage)[keyof typeof SyncMessage];
 
+/** The heartbeat frame. Sent by the client, and echoed by the gateway to that socket only. */
+export const HEARTBEAT_FRAME = Uint8Array.of(SyncMessage.heartbeat);
+
 /**
- * Close codes the gateway uses. The client reconnects immediately on `rotate`,
- * and with backoff on everything else. The close reason carries detail, e.g. the
+ * Close codes of sync sockets. All but `deadSocket` are sent by the gateway.
+ * The client reconnects immediately on `rotate`, and with backoff on everything else. The close reason carries detail, e.g. the
  * `DocUpdateError` for `updateRejected`.
  */
 export const SyncCloseCode = {
@@ -41,6 +44,8 @@ export const SyncCloseCode = {
   tooLarge: 1009,
   /** The receiver fell too far behind on outgoing frames. */
   slowConsumer: 1013,
+  /** Sent by the client: nothing arrived for 25 s, so it gave up on the socket (ADR-003 point 7). */
+  deadSocket: 4408,
 } as const;
 
 export type SyncCloseCodeValue = (typeof SyncCloseCode)[keyof typeof SyncCloseCode];

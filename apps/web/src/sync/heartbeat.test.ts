@@ -1,8 +1,6 @@
-import { SyncMessage } from '@nook/shared';
+import { HEARTBEAT_FRAME, SyncCloseCode, SyncMessage } from '@nook/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEAD_SOCKET_CLOSE_CODE,
-  HEARTBEAT_FRAME,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
   startHeartbeat,
@@ -100,7 +98,7 @@ describe('startHeartbeat', () => {
 
     expect(onDead).toHaveBeenCalledOnce();
     expect(socket.closedWith).toEqual({
-      code: DEAD_SOCKET_CLOSE_CODE,
+      code: SyncCloseCode.deadSocket,
       reason: 'heartbeat timeout',
     });
   });
