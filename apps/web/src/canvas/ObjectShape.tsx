@@ -8,6 +8,7 @@ import {
 } from '@nook/shared';
 import { memo } from 'react';
 import { Arrow, Ellipse, Group, Line, Rect, Text } from 'react-konva';
+import { coarsePoints } from './lod';
 
 /** Ink colors from the design tokens (sage and blue are the participant greens and blues). */
 const inkHex: Record<InkColor, string> = {
@@ -37,6 +38,20 @@ interface StickyProps {
 }
 
 function Sticky({ object, detail, editing, textKey }: StickyProps) {
+  if (!detail) {
+    // Zoomed out: one flat node, no group, shadow, text or (sub-pixel) rounded corners.
+    return (
+      <Rect
+        x={object.x}
+        y={object.y}
+        rotation={object.rotation}
+        width={object.w}
+        height={object.h}
+        fill={noteColors[object.color]}
+        {...fast}
+      />
+    );
+  }
   return (
     <Group x={object.x} y={object.y} rotation={object.rotation} {...fast}>
       <Rect
@@ -44,7 +59,6 @@ function Sticky({ object, detail, editing, textKey }: StickyProps) {
         height={object.h}
         fill={noteColors[object.color]}
         cornerRadius={2}
-        shadowEnabled={detail}
         shadowColor={coreColors.ink}
         shadowOpacity={0.1}
         shadowBlur={12}
@@ -111,6 +125,21 @@ function Shape({ object, detail, textKey }: ShapeProps) {
     fill: coreColors.surface,
     ...fast,
   };
+  if (!detail) {
+    // Zoomed out the label isn't drawn, so the outline alone needs no group.
+    const placed = { x: object.x, y: object.y, rotation: object.rotation, ...outline };
+    return object.type === 'rect' ? (
+      <Rect width={object.w} height={object.h} cornerRadius={12} {...placed} />
+    ) : (
+      <Ellipse
+        radiusX={object.w / 2}
+        radiusY={object.h / 2}
+        offsetX={-object.w / 2}
+        offsetY={-object.h / 2}
+        {...placed}
+      />
+    );
+  }
   return (
     <Group x={object.x} y={object.y} rotation={object.rotation} {...fast}>
       {object.type === 'rect' ? (
@@ -205,7 +234,7 @@ function ObjectShapeImpl({ object, detail, editing = false, textKey = 0 }: Objec
           x={object.x}
           y={object.y}
           rotation={object.rotation}
-          points={object.points}
+          points={detail ? object.points : (coarsePoints(object.points) as number[])}
           stroke={inkHex[object.color]}
           strokeWidth={object.width}
           lineCap="round"

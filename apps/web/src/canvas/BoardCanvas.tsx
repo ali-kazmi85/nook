@@ -1,5 +1,5 @@
-import type { BoardDocError } from '@nook/shared';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { BoardDocError, BoardObject } from '@nook/shared';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Layer, Stage } from 'react-konva';
 import type * as Y from 'yjs';
 import { cachedObjectBounds, contentBounds, intersects } from './bounds';
@@ -20,6 +20,7 @@ import { DotGrid } from './DotGrid';
 import { isTypingTarget, zoomShortcut } from './gestures';
 import { NoteEditor, type StopEditingReason } from './NoteEditor';
 import { NOTE_FONT, ObjectShape } from './ObjectShape';
+import { createListStabilizer } from './stableList';
 import { exposeCameraForTests } from './testHooks';
 import { useFontsVersion } from './useFontsVersion';
 import { usePanZoom } from './usePanZoom';
@@ -62,6 +63,34 @@ export interface BoardCanvasProps {
 }
 
 const ignore = () => undefined;
+
+interface ObjectListProps {
+  objects: readonly BoardObject[];
+  detail: boolean;
+  editingId: string | null;
+  textKey: number;
+}
+
+/**
+ * The visible objects. Memoized as a whole: while panning over an unchanged visible
+ * set, only the layer's transform changes and React skips every shape.
+ */
+const ObjectList = memo(function ObjectList({
+  objects,
+  detail,
+  editingId,
+  textKey,
+}: ObjectListProps) {
+  return objects.map((object) => (
+    <ObjectShape
+      key={object.id}
+      object={object}
+      detail={detail}
+      editing={object.id === editingId}
+      textKey={textKey}
+    />
+  ));
+});
 
 /**
  * The infinite canvas (CAN-01, CAN-08): a react-konva stage filling the board area,
@@ -137,8 +166,9 @@ export function BoardCanvas({
 
   useEffect(() => exposeCameraForTests(camera), [camera]);
 
+  const [stableVisible] = useState(() => createListStabilizer<BoardObject>());
   const visible = useMemo(() => {
-    if (!size) return [];
+    if (!size) return stableVisible([]);
     const view = visibleWorldBounds(camera, size);
     const margin = CULL_MARGIN / camera.zoom;
     const area = {
@@ -147,8 +177,8 @@ export function BoardCanvas({
       maxX: view.maxX + margin,
       maxY: view.maxY + margin,
     };
-    return objects.filter((object) => intersects(cachedObjectBounds(object), area));
-  }, [objects, camera, size]);
+    return stableVisible(objects.filter((object) => intersects(cachedObjectBounds(object), area)));
+  }, [objects, camera, size, stableVisible]);
 
   const detail = camera.zoom >= DETAIL_ZOOM;
   const cursor = panning ? 'grabbing' : spaceHeld ? 'grab' : toolById(tool).cursor;
@@ -165,15 +195,12 @@ export function BoardCanvas({
             scaleY={camera.zoom}
             listening={false}
           >
-            {visible.map((object) => (
-              <ObjectShape
-                key={object.id}
-                object={object}
-                detail={detail}
-                editing={object.id === editing?.id}
-                textKey={fontsVersion}
-              />
-            ))}
+            <ObjectList
+              objects={visible}
+              detail={detail}
+              editingId={editing?.id ?? null}
+              textKey={fontsVersion}
+            />
           </Layer>
         </Stage>
       )}
