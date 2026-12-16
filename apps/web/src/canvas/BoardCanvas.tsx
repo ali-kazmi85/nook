@@ -25,6 +25,7 @@ import { NoteEditor, type StopEditingReason } from './NoteEditor';
 import { NOTE_FONT, ObjectShape } from './ObjectShape';
 import { createListStabilizer } from './stableList';
 import { SelectionLayer } from './SelectionLayer';
+import { SelectionToolbar } from './SelectionToolbar';
 import { exposeCameraForTests } from './testHooks';
 import { useFontsVersion } from './useFontsVersion';
 import { usePanZoom } from './usePanZoom';
@@ -260,6 +261,17 @@ export function BoardCanvas({
             />
           )}
         </Stage>
+      )}
+      {interactive && size && selected.length > 0 && !marquee && !preview && (
+        <SelectionToolbar
+          key={selection.join(' ')}
+          doc={doc}
+          camera={camera}
+          canvas={size}
+          selected={selected}
+          select={select}
+          onError={showError}
+        />
       )}
       {interactive && editing && (
         <NoteEditor doc={doc} note={editing} camera={camera} onStop={onStopEditing} />
