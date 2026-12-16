@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { panBy, type Camera, type Point } from './camera';
-import { isTypingTarget, startsPan } from './gestures';
+import { isTypingTarget, localPoint, startsPan } from './gestures';
 import { ZoomInputs, type CameraTransform } from './zoomInputs';
 
 /** Safari's pinch events (not in the DOM typings). `ZoomInputs` arbitrates them. */
@@ -14,11 +14,6 @@ export interface PanZoomState {
   /** Space is held, so a primary-button drag pans. */
   spaceHeld: boolean;
   panning: boolean;
-}
-
-function localPoint(element: HTMLElement, event: { clientX: number; clientY: number }): Point {
-  const rect = element.getBoundingClientRect();
-  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
 }
 
 /** Space pans only where it isn't already typing or pressing a focused control. */

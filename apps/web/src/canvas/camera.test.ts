@@ -6,6 +6,7 @@ import {
   INITIAL_CAMERA,
   MAX_ZOOM,
   MIN_ZOOM,
+  overlayTransform,
   panBy,
   screenToWorld,
   steppedZoom,
@@ -144,5 +145,20 @@ describe('fitBounds', () => {
     const camera = fitBounds({ minX: 5, minY: 5, maxX: 5, maxY: 5 }, viewport);
     expect(camera.zoom).toBe(1);
     expect(Number.isFinite(camera.x) && Number.isFinite(camera.y)).toBe(true);
+  });
+});
+
+describe('overlayTransform', () => {
+  it('places the overlay at the object on screen, rotated, then scaled by the zoom', () => {
+    const camera: Camera = { x: 40, y: -20, zoom: 1.5 };
+    expect(overlayTransform(camera, { x: 100, y: 200, rotation: -1.5 })).toBe(
+      'translate(190px, 280px) rotate(-1.5deg) scale(1.5)',
+    );
+  });
+
+  it('is a plain translation at 100% with no rotation', () => {
+    expect(overlayTransform(INITIAL_CAMERA, { x: 10, y: 20, rotation: 0 })).toBe(
+      'translate(10px, 20px) rotate(0deg) scale(1)',
+    );
   });
 });

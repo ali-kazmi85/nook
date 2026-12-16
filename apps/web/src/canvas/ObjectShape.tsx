@@ -18,6 +18,8 @@ const inkHex: Record<InkColor, string> = {
 };
 
 const UI_FONT = 'Inter Variable, system-ui, sans-serif';
+/** The font notes are drawn in, as a CSS font shorthand for `document.fonts`. */
+export const NOTE_FONT = "400 16px 'Inter Variable'";
 const NOTE_PADDING = 20;
 const SHAPE_STROKE = 2;
 const DASH = [8, 6];
@@ -26,7 +28,14 @@ const SOLID: number[] = [];
 /** Shared by every node: no hit graph or extra stroke pass until selection (T13) needs them. */
 const fast = { listening: false, perfectDrawEnabled: false } as const;
 
-function Sticky({ object, detail }: { object: BoardObjectOf<'sticky'>; detail: boolean }) {
+interface StickyProps {
+  object: BoardObjectOf<'sticky'>;
+  detail: boolean;
+  /** The note's text is open in the editor overlay, which draws it instead. */
+  editing: boolean;
+}
+
+function Sticky({ object, detail, editing }: StickyProps) {
   return (
     <Group x={object.x} y={object.y} rotation={object.rotation} {...fast}>
       <Rect
@@ -42,7 +51,7 @@ function Sticky({ object, detail }: { object: BoardObjectOf<'sticky'>; detail: b
         shadowForStrokeEnabled={false}
         {...fast}
       />
-      {detail && (
+      {detail && !editing && (
         <Text
           x={NOTE_PADDING}
           y={NOTE_PADDING}
@@ -139,12 +148,14 @@ export interface ObjectShapeProps {
    * skipped, which keeps panning smooth with many objects on screen.
    */
   detail: boolean;
+  /** The object's text is being edited in place, so the canvas leaves it out. */
+  editing?: boolean;
 }
 
-function ObjectShapeImpl({ object, detail }: ObjectShapeProps) {
+function ObjectShapeImpl({ object, detail, editing = false }: ObjectShapeProps) {
   switch (object.type) {
     case 'sticky':
-      return <Sticky object={object} detail={detail} />;
+      return <Sticky object={object} detail={detail} editing={editing} />;
     case 'text':
       if (!detail) return null;
       return (
@@ -186,6 +197,6 @@ function ObjectShapeImpl({ object, detail }: ObjectShapeProps) {
 
 /**
  * Draws one board object. Memoized on the object, which the object store keeps
- * stable while it is unchanged. Interaction and editing arrive with T12–T16.
+ * stable while it is unchanged. Interaction is DOM-driven (`useToolPointer`).
  */
 export const ObjectShape = memo(ObjectShapeImpl);

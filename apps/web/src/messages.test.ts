@@ -1,5 +1,7 @@
+import { BoardDocError } from '@nook/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  boardDocErrorMessage,
   rateLimitMessage,
   requestFailureMessage,
   SERVER_ERROR_MESSAGE,
@@ -25,5 +27,17 @@ describe('requestFailureMessage', () => {
     );
     expect(requestFailureMessage({ ok: false, kind: 'unavailable' })).toBe(UNAVAILABLE_MESSAGE);
     expect(requestFailureMessage({ ok: false, kind: 'server-error' })).toBe(SERVER_ERROR_MESSAGE);
+  });
+});
+
+describe('boardDocErrorMessage', () => {
+  it('names the object limit when the board is full', () => {
+    expect(boardDocErrorMessage(new BoardDocError('too-many-objects'))).toBe(
+      'This board is full: it holds up to 5,000 objects.',
+    );
+  });
+
+  it('has a generic message for a refused change', () => {
+    expect(boardDocErrorMessage(new BoardDocError('invalid-object'))).toMatch(/Try again/);
   });
 });

@@ -1,4 +1,11 @@
-import { createObject, LOCAL_ORIGIN, type NewBoardObject } from '@nook/shared';
+import {
+  createObject,
+  getObjectsSorted,
+  LOCAL_ORIGIN,
+  type BoardObject,
+  type NewBoardObject,
+} from '@nook/shared';
+import type { IndexeddbPersistence } from 'y-indexeddb';
 import type * as Y from 'yjs';
 import type { Camera } from './camera';
 
@@ -9,7 +16,11 @@ import type { Camera } from './camera';
  */
 export interface NookTestHooks {
   createObjects(objects: readonly NewBoardObject[]): string[];
+  /** The board's objects as the doc holds them, back to front. */
+  objects(): BoardObject[];
   camera(): Camera;
+  /** Resolves once every doc change so far is written to IndexedDB. */
+  persisted(): Promise<void>;
 }
 
 declare global {
@@ -21,6 +32,18 @@ declare global {
 const enabled = import.meta.env.VITE_TEST_HOOKS === 'true';
 let doc: Y.Doc | null = null;
 let camera: Camera | null = null;
+let persistence: IndexeddbPersistence | null = null;
+
+/** IndexedDB runs read-write transactions on a store in order, so an empty one ends last. */
+async function flush(target: IndexeddbPersistence): Promise<void> {
+  await target.whenSynced;
+  await new Promise<void>((resolve, reject) => {
+    const transaction = target.db?.transaction('updates', 'readwrite');
+    if (!transaction) throw new Error('The board cache is closed');
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB error'));
+  });
+}
 
 function install(): void {
   window.__nookTest ??= {
@@ -32,9 +55,17 @@ function install(): void {
         LOCAL_ORIGIN,
       );
     },
+    objects() {
+      if (!doc) throw new Error('No board is open');
+      return getObjectsSorted(doc);
+    },
     camera() {
       if (!camera) throw new Error('No canvas is mounted');
       return camera;
+    },
+    persisted() {
+      if (!persistence) return Promise.reject(new Error('No board is open'));
+      return flush(persistence);
     },
   };
 }
@@ -48,5 +79,11 @@ export function exposeDocForTests(current: Y.Doc): void {
 export function exposeCameraForTests(current: Camera): void {
   if (!enabled) return;
   camera = current;
+  install();
+}
+
+export function exposePersistenceForTests(current: IndexeddbPersistence): void {
+  if (!enabled) return;
+  persistence = current;
   install();
 }

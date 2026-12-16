@@ -1,4 +1,9 @@
-import { DISPLAY_NAME_MAX_LENGTH, type DisplayNameError } from '@nook/shared';
+import {
+  DISPLAY_NAME_MAX_LENGTH,
+  MAX_OBJECTS,
+  type BoardDocError,
+  type DisplayNameError,
+} from '@nook/shared';
 import type { BoardsRequestFailure } from '@/api/boards';
 
 /** User-facing copy shared by the landing page and the board. */
@@ -28,4 +33,12 @@ export function requestFailureMessage(failure: BoardsRequestFailure): string {
   if (failure.kind === 'rate-limited') return rateLimitMessage(failure.retryAfterSeconds);
   if (failure.kind === 'unavailable') return UNAVAILABLE_MESSAGE;
   return SERVER_ERROR_MESSAGE;
+}
+
+/** Toast copy when the doc helpers refuse a change (ADR-007 limits). */
+export function boardDocErrorMessage(error: BoardDocError): string {
+  if (error.reason === 'too-many-objects') {
+    return `This board is full: it holds up to ${MAX_OBJECTS.toLocaleString('en-US')} objects.`;
+  }
+  return 'That change couldn’t be made. Try again.';
 }
