@@ -1,4 +1,4 @@
-import type { BoardDocError, BoardObject } from '@nook/shared';
+import type { BoardDocError, BoardObject, NewBoardObject } from '@nook/shared';
 import type Konva from 'konva';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Layer, Stage } from 'react-konva';
@@ -19,15 +19,16 @@ import {
 } from './camera';
 import { useToast } from '@/components/toaster';
 import { boardDocErrorMessage } from '@/messages';
+import { discardIfEmpty } from '@/tools/text';
 import { DEFAULT_TOOL, toolById, type ToolContext, type ToolId } from '@/tools/tools';
 import { DotGrid } from './DotGrid';
 import { DraftLayer } from './DraftLayer';
 import { isTypingTarget, zoomShortcut } from './gestures';
-import { NoteEditor, type StopEditingReason } from './NoteEditor';
 import { NOTE_FONT, ObjectShape } from './ObjectShape';
 import { createListStabilizer } from './stableList';
 import { SelectionLayer } from './SelectionLayer';
 import { SelectionToolbar } from './SelectionToolbar';
+import { isEditable, TextEditor, type StopEditingReason } from './TextEditor';
 import { exposeCameraForTests } from './testHooks';
 import { useFontsVersion } from './useFontsVersion';
 import { usePanZoom } from './usePanZoom';
@@ -139,6 +140,7 @@ export function BoardCanvas({
   const [preview, setPreview] = useState<ReadonlyMap<string, BoardObject> | null>(null);
   const transformer = useRef<Konva.Transformer>(null);
   const { draft, showDraft, remote } = useDrawings(awareness);
+  const [shapeDraft, showShapeDraft] = useState<NewBoardObject | null>(null);
   const context = useMemo<ToolContext>(
     () => ({
       doc,
@@ -151,6 +153,7 @@ export function BoardCanvas({
       preview: setPreview,
       fail: showError,
       showDraft,
+      showShapeDraft,
     }),
     [doc, objects, onEdit, onToolChange, selection, select, showError, showDraft],
   );
@@ -185,9 +188,17 @@ export function BoardCanvas({
 
   const editing = useMemo(() => {
     const object = editingId ? objects.find((candidate) => candidate.id === editingId) : null;
-    return object?.type === 'sticky' ? object : null;
+    return object && isEditable(object) ? object : null;
   }, [objects, editingId]);
-  // The note went away (deleted elsewhere) while it was open: close the editor.
+  const stopEditing = useCallback(
+    (reason: StopEditingReason) => {
+      // A text box left empty goes away (T16).
+      if (editingId) discardIfEmpty(doc, editingId);
+      onStopEditing(reason);
+    },
+    [doc, editingId, onStopEditing],
+  );
+  // The object went away (deleted elsewhere) while it was open: close the editor.
   useEffect(() => {
     if (editingId && !editing) onStopEditing('blur');
   }, [editingId, editing, onStopEditing]);
@@ -257,7 +268,7 @@ export function BoardCanvas({
               textKey={fontsVersion}
             />
           </Layer>
-          <DraftLayer camera={camera} draft={draft} remote={remote} />
+          <DraftLayer camera={camera} draft={draft} remote={remote} shape={shapeDraft} />
           {interactive && (
             <SelectionLayer
               doc={doc}
@@ -282,7 +293,13 @@ export function BoardCanvas({
         />
       )}
       {interactive && editing && (
-        <NoteEditor doc={doc} note={editing} camera={camera} onStop={onStopEditing} />
+        <TextEditor
+          doc={doc}
+          object={editing}
+          camera={camera}
+          onStop={stopEditing}
+          onError={showError}
+        />
       )}
       {interactive && (
         <ZoomControls
