@@ -225,14 +225,28 @@ const inside = (inner: Box, outer: Box) =>
 const overlaps = (a: Box, b: Box) =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
-for (const viewport of [
-  { width: 1366, height: 657 },
-  { width: 1280, height: 600 },
-  { width: 375, height: 560 },
+interface RailViewport {
+  width: number;
+  height: number;
+  /** The rail must fit without its scroll fallback. */
+  fits?: boolean;
+  /** The rail must be vertically centred in the board area. */
+  centred?: boolean;
+}
+
+const VIEWPORTS: RailViewport[] = [
+  { width: 1440, height: 900, fits: true, centred: true },
+  { width: 1366, height: 657, fits: true, centred: true },
+  { width: 1280, height: 600, fits: true },
+  // The tallest viewport on the most compact sizing: only ~2px of slack.
+  { width: 1280, height: 521, fits: true },
+  { width: 375, height: 560, fits: true },
   { width: 800, height: 480 },
-]) {
-  test(`the rail fits the board area at ${viewport.width}x${viewport.height}`, async ({ page }) => {
-    await page.setViewportSize(viewport);
+];
+
+for (const { width, height, fits, centred } of VIEWPORTS) {
+  test(`the rail fits the board area at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     await openBoard(page);
     await expect(rail(page)).toBeVisible();
 
@@ -243,6 +257,22 @@ for (const viewport of [
     expect(inside(railBox, mainBox)).toBe(true);
     expect(railBox.y).toBeGreaterThanOrEqual(topBar.y + topBar.height);
     expect(overlaps(railBox, zoomCard)).toBe(false);
+    if (centred) {
+      const above = railBox.y - mainBox.y;
+      const below = mainBox.y + mainBox.height - (railBox.y + railBox.height);
+      expect(Math.abs(above - below)).toBeLessThanOrEqual(1);
+    }
+
+    // Scrolls only when it can't fit, and then never sideways (the tooltips aren't
+    // scrollable overflow).
+    const scroll = await rail(page).evaluate((el) => ({
+      scrolls: getComputedStyle(el).overflowY !== 'visible' && el.scrollHeight > el.clientHeight,
+      sideways: getComputedStyle(el).overflowX !== 'visible' && el.scrollWidth > el.clientWidth,
+      overflowX: getComputedStyle(el).overflowX,
+    }));
+    expect(scroll.scrolls).toBe(!fits);
+    expect(scroll.sideways).toBe(false);
+    if (!fits) expect(scroll.overflowX).toBe('hidden');
 
     const buttons = rail(page).getByRole('button');
     for (let index = 0; index < (await buttons.count()); index++) {
@@ -253,3 +283,17 @@ for (const viewport of [
     }
   });
 }
+
+test('in the scroll fallback, a tool picked by shortcut scrolls into view', async ({ page }) => {
+  // Short enough that, scrolled to Redo, the Pen button is out of view.
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await openBoard(page);
+  await toolButton(page, 'Redo').focus();
+  const railBox = await boxOf(rail(page));
+  expect(inside(await boxOf(toolButton(page, 'Pen')), railBox)).toBe(false);
+
+  await page.keyboard.press('p');
+  await expect(toolButton(page, 'Pen')).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => inside(await boxOf(toolButton(page, 'Pen')), railBox)).toBe(true);
+  await expect(toolButton(page, 'Redo')).toBeFocused();
+});

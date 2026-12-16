@@ -143,9 +143,20 @@
   }
 }
 
-/* Last resort: scroll inside the rail; focusing an item scrolls it into view. */
+/*
+ * Last resort: scroll inside the rail. Focus (and a tool change) scrolls the item into
+ * view, so the scrollbar is hidden rather than squeezing the 36px buttons under classic
+ * scrollbars. The scroller would clip the tooltips anyway, and as overflow they'd make
+ * it scroll sideways, so they're dropped; aria-label and aria-keyshortcuts remain.
+ */
 @media (max-height: 520px) {
   .rail {
+    overflow-x: hidden;
     overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .tooltip {
+    display: none;
   }
 }

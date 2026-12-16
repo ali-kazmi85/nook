@@ -11,7 +11,7 @@ import {
   Undo2,
   type LucideIcon,
 } from 'lucide-react';
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { commandKey } from '@/platform';
 import { rovingTarget } from './rovingFocus';
 import { TOOLS, type ToolId } from './tools';
@@ -73,6 +73,12 @@ function RailButton(props: RailButtonProps) {
   );
 }
 
+function isClipped(item: HTMLElement, scroller: HTMLElement): boolean {
+  const itemBox = item.getBoundingClientRect();
+  const box = scroller.getBoundingClientRect();
+  return itemBox.top < box.top || itemBox.bottom > box.bottom;
+}
+
 /**
  * The left tool rail (02-board-active.png): the tools, a divider, then undo and redo.
  * A vertical toolbar with one tab stop; arrow keys, Home and End move between items.
@@ -80,6 +86,15 @@ function RailButton(props: RailButtonProps) {
 export function ToolRail({ tool, onToolChange }: ToolRailProps) {
   const [focusIndex, setFocusIndex] = useState(() => TOOLS.findIndex(({ id }) => id === tool));
   const command = commandKey();
+  const railRef = useRef<HTMLDivElement>(null);
+
+  // In the scroll fallback, a tool picked by shortcut may be scrolled out of the rail.
+  useEffect(() => {
+    const element = railRef.current;
+    if (!element || element.scrollHeight <= element.clientHeight) return;
+    const active = element.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (active && isClipped(active, element)) active.scrollIntoView({ block: 'nearest' });
+  }, [tool]);
   const itemCount = TOOLS.length + 2;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -96,6 +111,7 @@ export function ToolRail({ tool, onToolChange }: ToolRailProps) {
 
   return (
     <div
+      ref={railRef}
       role="toolbar"
       aria-label="Tools"
       aria-orientation="vertical"
