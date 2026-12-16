@@ -407,3 +407,72 @@ test('the board with a shape label open for editing has no axe violations', asyn
   const results = await new AxeBuilder({ page }).include('main').analyze();
   expect(results.violations).toEqual([]);
 });
+
+/** Every selection-toolbar button is really under the pointer at its own centre. */
+async function expectToolbarButtonsTappable(page: Page) {
+  await expect(toolbar(page)).toBeVisible();
+  const hits = await toolbar(page)
+    .getByRole('button')
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return { name: button.getAttribute('aria-label'), hits: !!hit && button.contains(hit) };
+      }),
+    );
+  expect(hits.length).toBeGreaterThan(4);
+  for (const hit of hits) expect(hit).toEqual({ name: hit.name, hits: true });
+  // And no part of the toolbar sits under the rail.
+  const bar = await toolbar(page).boundingBox();
+  const railBox = await rail(page).boundingBox();
+  if (!bar || !railBox) throw new Error('toolbar or rail not visible');
+  const apart =
+    bar.x >= railBox.x + railBox.width ||
+    bar.y >= railBox.y + railBox.height ||
+    bar.y + bar.height <= railBox.y;
+  expect(apart).toBe(true);
+}
+
+test.describe('at 390x844', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('a shape near the rail gets a toolbar whose every button can be tapped (#83)', async ({
+    page,
+  }) => {
+    await openBoard(page, 'shapes');
+    await page.keyboard.press('r');
+    await drag(page, [100, 300], [300, 380]);
+    await expectToolbarButtonsTappable(page);
+    await toolbarButton(page, 'Ink').click();
+    await toolbarButton(page, 'Dashed').click();
+    await expect.poll(() => only(page, 'rect')).toMatchObject({ dashed: true });
+  });
+
+  test('an arrow near the rail gets a toolbar whose every button can be tapped (#83)', async ({
+    page,
+  }) => {
+    await openBoard(page, 'shapes');
+    await page.keyboard.press('a');
+    await drag(page, [100, 450], [300, 450]);
+    await expectToolbarButtonsTappable(page);
+  });
+
+  test('a note near the rail keeps its toolbar clear of it too', async ({ page }) => {
+    await openBoard(page, 'shapes');
+    await seed(page, [
+      {
+        type: 'sticky',
+        x: 100,
+        y: 300,
+        w: 200,
+        h: 200,
+        rotation: 0,
+        text: '',
+        color: 'butter',
+        fontSize: 16,
+      },
+    ]);
+    await click(page, 200, 400);
+    await expectToolbarButtonsTappable(page);
+  });
+});

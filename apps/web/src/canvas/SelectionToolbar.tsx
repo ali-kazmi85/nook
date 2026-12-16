@@ -122,6 +122,37 @@ function screenBounds(objects: readonly BoardObject[], camera: Camera): Bounds {
   return { minX: min.x, minY: min.y, maxX: max.x, maxY: max.y };
 }
 
+/**
+ * Bounds of the controls floating over the board (`data-canvas-obstacle`, the tool rail),
+ * relative to the toolbar's positioning parent. They move only when the board resizes,
+ * so they are measured when it first lays out and on every resize.
+ */
+function useObstacles(element: HTMLElement | null): readonly Bounds[] {
+  const [obstacles, setObstacles] = useState<readonly Bounds[]>([]);
+  useEffect(() => {
+    const board = element?.closest('main');
+    if (!element || !board) return;
+    const observer = new ResizeObserver(() => {
+      const parent = element.offsetParent;
+      if (!parent) return;
+      const origin = parent.getBoundingClientRect();
+      const found = [...board.querySelectorAll('[data-canvas-obstacle]')].map((obstacle) => {
+        const rect = obstacle.getBoundingClientRect();
+        return {
+          minX: rect.left - origin.left,
+          minY: rect.top - origin.top,
+          maxX: rect.right - origin.left,
+          maxY: rect.bottom - origin.top,
+        };
+      });
+      setObstacles(found);
+    });
+    observer.observe(board);
+    return () => observer.disconnect();
+  }, [element]);
+  return obstacles;
+}
+
 function useSize(element: HTMLElement | null): Size | null {
   const [size, setSize] = useState<Size | null>(null);
   useEffect(() => {
@@ -139,8 +170,9 @@ function useSize(element: HTMLElement | null): Size | null {
  * The floating toolbar over the selection (02-board-active.png): color swatches that
  * suit the selected objects, "Aa" font sizes for notes and text, the ellipse, dashed and
  * arrowhead switches for shapes and arrows (T16), duplicate and delete.
- * It follows the selection through pan and zoom and flips below it near the top. A
- * horizontal toolbar with one tab stop; arrow keys, Home and End move between items.
+ * It follows the selection through pan and zoom, flips below it near the top and keeps
+ * clear of the tool rail. A horizontal toolbar with one tab stop; arrow keys, Home and
+ * End move between items.
  * It stays mounted while the selection changes, so focus survives a duplicate.
  */
 export function SelectionToolbar({
@@ -153,6 +185,7 @@ export function SelectionToolbar({
 }: SelectionToolbarProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const size = useSize(element);
+  const obstacles = useObstacles(element);
   const [sizesOpen, setSizesOpen] = useState(false);
   /** The item holding the toolbar's one tab stop, by key: indices shift as the sizes open. */
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -322,7 +355,9 @@ export function SelectionToolbar({
     buttons[next]?.focus();
   }
 
-  const placement = size ? placeToolbar(screenBounds(selected, camera), size, canvas) : null;
+  const placement = size
+    ? placeToolbar(screenBounds(selected, camera), size, canvas, obstacles)
+    : null;
 
   const renderItem = (item: Item, index: number) => (
     <button

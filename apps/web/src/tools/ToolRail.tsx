@@ -116,6 +116,7 @@ export function ToolRail({ tool, onToolChange }: ToolRailProps) {
       aria-label="Tools"
       aria-orientation="vertical"
       className={styles.rail}
+      data-canvas-obstacle
       onKeyDown={onKeyDown}
     >
       {TOOLS.map(({ id, label, shortcut }, index) => (

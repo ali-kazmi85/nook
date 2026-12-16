@@ -50,4 +50,47 @@ describe('placeToolbar', () => {
     expect(placeToolbar(box(-400, 300, -10, 500), toolbar, canvas)).toBeNull();
     expect(placeToolbar(box(200, 710, 400, 900), toolbar, canvas)).toBeNull();
   });
+
+  describe('around the tool rail (#83)', () => {
+    // The rail at 390x844: x 24-90, most of the board's height.
+    const phone = { width: 390, height: 772 };
+    const rail = { minX: 24, minY: 96, maxX: 90, maxY: 676 };
+    const wide = { width: 343, height: 50 };
+
+    it('leaves a placement that clears the rail alone', () => {
+      expect(placeToolbar(box(200, 300, 300, 380), toolbar, canvas, [rail])).toEqual(
+        placeToolbar(box(200, 300, 300, 380), toolbar, canvas),
+      );
+    });
+
+    it('moves right past the rail when the toolbar fits there', () => {
+      expect(placeToolbar(box(40, 300, 200, 380), toolbar, canvas, [rail])).toMatchObject({
+        left: 90 + TOOLBAR_MARGIN,
+        top: 300 - GAP_ABOVE - 48,
+        side: 'above',
+      });
+    });
+
+    it('moves above or below the rail, whichever is nearer, when it cannot fit beside it', () => {
+      // Wanted at 300 - 36 - 50 = 214: above the rail (38) is nearer than below it (684).
+      expect(placeToolbar(box(100, 300, 300, 380), wide, phone, [rail])).toEqual({
+        left: 39,
+        top: 96 - TOOLBAR_MARGIN - 50,
+        side: 'above',
+      });
+      // Wanted at 600 - 86 = 514: below the rail is nearer.
+      expect(placeToolbar(box(100, 600, 300, 640), wide, phone, [rail])).toEqual({
+        left: 39,
+        top: 676 + TOOLBAR_MARGIN,
+        side: 'below',
+      });
+    });
+
+    it('stays put when there is no clear spot', () => {
+      const tall = { minX: 24, minY: 0, maxX: 90, maxY: 772 };
+      expect(placeToolbar(box(100, 300, 300, 380), wide, phone, [tall])).toEqual(
+        placeToolbar(box(100, 300, 300, 380), wide, phone),
+      );
+    });
+  });
 });
