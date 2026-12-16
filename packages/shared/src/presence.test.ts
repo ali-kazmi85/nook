@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_STROKE_POINTS } from './doc/limits';
 import { MAX_PRESENCE_STATE_BYTES, parsePresenceState } from './presence';
 
 describe('parsePresenceState', () => {
@@ -27,9 +28,29 @@ describe('parsePresenceState', () => {
       JSON.stringify({ cursor: { x: 'a', y: 1 } }),
       JSON.stringify({ selection: [1, 2] }),
       JSON.stringify({ editing: 'x'.repeat(65) }),
+      JSON.stringify({ drawing: { points: [0, 0, 1], color: 'ink', width: 3 } }),
+      JSON.stringify({ drawing: { points: [0, 0], color: '#000', width: 3 } }),
+      JSON.stringify({ drawing: { points: [0, 0, 1, 1], pressure: [1], color: 'ink', width: 3 } }),
     ]) {
       expect(parsePresenceState(json), json).toBeUndefined();
     }
+  });
+
+  it('accepts a stroke in progress, with or without pen pressure, and null when done', () => {
+    const drawing = { points: [0, 0, 10.5, -4], color: 'clay', width: 3 };
+    expect(parsePresenceState(JSON.stringify({ drawing }))).toEqual({ drawing });
+    const pressed = { ...drawing, pressure: [0.2, 0.9] };
+    expect(parsePresenceState(JSON.stringify({ drawing: pressed }))).toEqual({ drawing: pressed });
+    expect(parsePresenceState(JSON.stringify({ drawing: null }))).toEqual({ drawing: null });
+  });
+
+  it(`fits a full ${MAX_STROKE_POINTS}-point stroke in progress under the byte cap`, () => {
+    const points = Array.from({ length: MAX_STROKE_POINTS * 2 }, (_, i) => -12345.67 - i);
+    const pressure = Array.from({ length: MAX_STROKE_POINTS }, () => 0.123);
+    const drawing = { points, pressure, color: 'ink', width: 3 };
+    expect(parsePresenceState(JSON.stringify({ drawing }))).toEqual({ drawing });
+    const over = { ...drawing, points: [...points, 1, 2], pressure: [...pressure, 0.5] };
+    expect(parsePresenceState(JSON.stringify({ drawing: over }))).toBeUndefined();
   });
 
   it('counts the name in code points, like display-name validation', () => {

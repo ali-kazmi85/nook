@@ -1,14 +1,39 @@
 import { z } from 'zod';
 import { DISPLAY_NAME_MAX_LENGTH } from './boardName';
-import { MAX_OBJECTS } from './doc/limits';
+import { MAX_OBJECTS, MAX_STROKE_POINTS } from './doc/limits';
+import { INK_COLORS, pressureSchema } from './doc/schema';
 
 /**
  * Largest presence (awareness) state one participant may publish, as JSON bytes.
- * Room for a selection of every object on a full board (5,000 ids).
+ * Room for a selection of every object on a full board (5,000 ids), or a stroke in
+ * progress at its full 2,000 points with pressure.
  */
 export const MAX_PRESENCE_STATE_BYTES = 128 * 1024;
 
 const objectId = z.string().min(1).max(64);
+
+/**
+ * A stroke still being drawn, broadcast so others watch it appear (AC-04). Points are
+ * flat world coordinates; the stroke becomes a board object only when the pen lifts.
+ */
+export const drawingSchema = z
+  .object({
+    points: z
+      .array(z.number())
+      .min(2)
+      .max(MAX_STROKE_POINTS * 2)
+      .refine((points) => points.length % 2 === 0, 'points must be x/y pairs'),
+    pressure: pressureSchema.optional(),
+    color: z.enum(INK_COLORS),
+    width: z.number().positive().max(100),
+  })
+  .refine(
+    (drawing) =>
+      drawing.pressure === undefined || drawing.pressure.length * 2 === drawing.points.length,
+    'pressure needs one value per point',
+  );
+
+export type Drawing = z.infer<typeof drawingSchema>;
 
 /**
  * A participant's presence (PRD 4.4): ephemeral, relayed by the gateway and never
@@ -25,6 +50,7 @@ export const presenceStateSchema = z.looseObject({
   cursor: z.object({ x: z.number(), y: z.number() }).nullable().optional(),
   selection: z.array(objectId).max(MAX_OBJECTS).optional(),
   editing: objectId.nullable().optional(),
+  drawing: drawingSchema.nullable().optional(),
 });
 
 export type PresenceState = z.infer<typeof presenceStateSchema>;

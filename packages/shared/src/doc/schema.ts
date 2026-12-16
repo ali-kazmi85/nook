@@ -119,13 +119,23 @@ export const arrowSchema = z.strictObject({
   endArrowhead: z.boolean(),
 });
 
-export const strokeSchema = z.strictObject({
-  ...base,
-  type: z.literal('stroke'),
-  points: pointsSchema(1),
-  color: inkColorSchema,
-  width: z.number().positive().max(100),
-});
+/** Pen pressure per point, 0 to 1. Only for strokes drawn with a pressure-sensing pen. */
+export const pressureSchema = z.array(z.number().min(0).max(1)).max(MAX_STROKE_POINTS);
+
+export const strokeSchema = z
+  .strictObject({
+    ...base,
+    type: z.literal('stroke'),
+    points: pointsSchema(1),
+    pressure: pressureSchema.optional(),
+    color: inkColorSchema,
+    width: z.number().positive().max(100),
+  })
+  .refine(
+    (stroke) =>
+      stroke.pressure === undefined || stroke.pressure.length * 2 === stroke.points.length,
+    'pressure needs one value per point',
+  );
 
 export const boardObjectSchema = z.discriminatedUnion('type', [
   stickySchema,
@@ -147,8 +157,14 @@ type PropValue<T, K extends PropertyKey> = T extends Record<K, infer V> ? V : ne
 /** Input to `createObject`: the id and z-order are assigned by the helper. */
 export type NewBoardObject = DistributiveOmit<BoardObject, 'id' | 'z'>;
 
-/** Props `updateObject` may change. Text is edited through the object's Y.Text. */
-export type PatchableKey = Exclude<KeysOfUnion<BoardObject>, 'id' | 'type' | 'z' | 'text'>;
+/**
+ * Props `updateObject` may change. Text is edited through the object's Y.Text; stroke
+ * pressure, like stroke points, is fixed once the stroke is drawn (ADR-002).
+ */
+export type PatchableKey = Exclude<
+  KeysOfUnion<BoardObject>,
+  'id' | 'type' | 'z' | 'text' | 'pressure'
+>;
 
 export type ObjectPatch = { [K in PatchableKey]?: PropValue<BoardObject, K> };
 
