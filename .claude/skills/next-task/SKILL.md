@@ -29,7 +29,10 @@ Act on its report:
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
 
 ## 3. Verify: QA and review (max 3 rounds)
-QA and the reviewer each run in their **own git worktree**: launch them with `isolation: "worktree"`. They verify a fixed commit while the builder keeps working in the main tree, and they never rebuild a shared `dist`. Their worktrees are cleaned up automatically because they don't commit. Note `git rev-parse --short HEAD` as **this round's SHA**.
+QA and the reviewer each run in their **own git worktree**: launch them with `isolation: "worktree"`. They verify a fixed commit while the builder keeps working in the main tree, and they never rebuild a shared `dist`.
+- Note `git rev-parse --short HEAD` as **this round's SHA**, and pass it to both verifiers. A new worktree starts at `main`, and each verifier's first step checks out the given SHA.
+- If a verifier's report shows a different SHA, discard the report and relaunch it.
+- Worktrees whose HEAD moved aren't removed automatically, so clean them up in step 5.
 
 Each round:
 1. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
@@ -37,13 +40,15 @@ Each round:
    - Launch **`reviewer`** with the issue number and the SHA.
    - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff).
    - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
-   - **The last round before shipping** (QA is the only check still failing, or this is round 3): give QA `SCOPE: full`. A full QA has then always run on the final code.
-2. If QA is `PASS` and the reviewer is `APPROVE`, go to step 4.
+2. If QA is `PASS` and the reviewer is `APPROVE`:
+   - If that QA was `SCOPE: full`, or the task has no QA, go to step 4.
+   - If it was `SCOPE: delta`, run one more QA with `SCOPE: full` on the **same SHA**, with no reviewer. If it passes, go to step 4. If it fails, route its findings (step 3); that counts as a round. This way the shipped SHA has always had a full QA.
 3. Otherwise, route findings to the builder (via **SendMessage** to the saved builder id) as soon as each report arrives. Don't wait for the other verifier: its worktree is pinned to the round's SHA, so the builder can work in parallel.
    - Send the QA `BUGS` and failed criteria, and the reviewer's `MUST-FIX` items, verbatim.
    - Add any `SHOULD-FIX` items you judge cheap and in scope.
-   - If the second report arrives while the builder is still fixing, send it too. Its findings join the same round.
-   - Start the next round when the builder reports.
+   - When you send the first batch, tell the builder that a second batch may follow, and to commit and report once per batch.
+   - If the second report arrives while the builder is still fixing, send it as soon as it arrives. Its findings join the same round.
+   - **Start the next round only when** both of this round's verifiers have reported (or only the reviewer, for non-UI tasks), **and** the builder has reported after receiving the last batch. Never run two rounds' verifiers at once.
 
    If SendMessage is unavailable or the builder is gone, launch a fresh `builder` with the issue, the branch, and the findings. Tell it the earlier work is already committed on the branch.
 
@@ -60,7 +65,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
 - `gh pr checks --watch --fail-fast`. If CI fails, get the failing logs (`gh run view --log-failed`).
-  - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot (all-on-screen FPS ranges from 29 to 59 for the same code). First re-run the failed job once (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
+  - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot. All-on-screen FPS is usually 38 to 59 for the same code, and occasionally as low as 29 on a slow runner. Playwright already retries once on CI (`retries: 1`), so a failure means two slow samples on the same runner. First re-run the failed job once on a fresh runner (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
   - **Anything else:** send the logs to the builder, push its fix, and watch again.
   - Max 3 attempts (a perf re-run counts), then **Blocked**.
 - `gh pr merge --squash --delete-branch`.
@@ -69,7 +74,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 
 ### 4b. Verify production
 Merging to `main` deploys to production (https://nook-dun-five.vercel.app).
-- Wait for the Vercel status on the merge commit: `gh api repos/{owner}/{repo}/commits/$(git rev-parse HEAD)/status --jq '.statuses[] | select(.context=="Vercel") | .state'` until it's `success` (about 2–5 min). If it's `failure`, it's an incident (see below).
+- Wait for the Vercel status on the merge commit: `gh api repos/{owner}/{repo}/commits/$(git rev-parse HEAD)/status --jq '.statuses[] | select(.context=="Vercel") | .state'`. Poll every 30 s for up to 15 min (it's usually `success` within 2–5 min). `failure` or `error`, or no `success` by 15 min, is an incident (see below).
 - Then smoke-test with read-only requests: `/`, `/b/<any-slug>` and `/api/health` must return 200. Add a check specific to the task where one is cheap (for example, a string the new chunk must contain, or confirming the production bundle has no `__nookTest`). **Never POST to production**, because that creates real boards.
 - **If production is broken:**
   1. Don't revert on your own.
@@ -77,6 +82,13 @@ Merging to `main` deploys to production (https://nook-dun-five.vercel.app).
   3. Report it, end the loop, and stop.
 
 ## 5. Report
+First, remove leftover verifier worktrees. Verifiers detach HEAD, so they show as `detached` and not on their `worktree-agent-*` branch.
+1. Run `git worktree list --porcelain`.
+2. For each worktree other than the main checkout that is `detached` or on a `worktree-agent-*` branch, run `git worktree remove --force <path>`.
+3. Then run `git branch --list 'worktree-agent-*' | xargs -r git branch -D`.
+
+These worktrees are disposable and hold no commits. Leave any worktree that's on another branch alone.
+
 Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed.
 
 **Triage digest:** if 5 or more issues are labelled `factory:triage` (`gh issue list --label factory:triage --state open`), add a digest to the report. Give one line per issue: what it is in plain words, and your recommendation (promote with a priority, keep, or close). The user promotes them in batches. Don't change triage labels yourself.

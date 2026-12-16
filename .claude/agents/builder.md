@@ -33,7 +33,9 @@ Rules:
   - you can't get the gates green after a real effort
 
 ## Safety (non-negotiable)
-- **Never run `pnpm dev`, and never start the API with an env file.** `apps/api/.env.local` holds hosted Neon and Upstash URLs. To run the API, use `pnpm --filter @nook/api exec tsx src/server.ts` with an explicit localhost `DATABASE_URL` (local Docker Postgres) and an empty `REDIS_URL` (in-process pub/sub). `pnpm test:e2e` is already safe.
+- **Never run `pnpm dev`, `pnpm start` or `pnpm db:migrate`, and never start the API with an env file.** `apps/api/.env.local` holds hosted Neon and Upstash URLs. To run the API, use `pnpm --filter @nook/api exec tsx src/server.ts` with an explicit localhost `DATABASE_URL` and an empty `REDIS_URL` (in-process pub/sub). `pnpm test:e2e` is already safe.
+- **Local Postgres** (only when a criterion needs real persistence): `docker run -d --rm --name nook-builder-pg-<n> -e POSTGRES_USER=nook -e POSTGRES_PASSWORD=nook -e POSTGRES_DB=nook -p <free port>:5432 postgres:17`, then migrate with an explicit URL and no env file: `DATABASE_URL=postgres://nook:nook@localhost:<port>/nook pnpm --filter @nook/api exec tsx src/db/migrate-cli.ts`. **Never run `pnpm db:migrate`, `pnpm start` or `pnpm dev`**: they load `apps/api/.env.local`, and without an explicit URL they would migrate or connect to hosted Neon. Stop the container afterwards (`docker stop nook-builder-pg-<n>`). If Docker isn't available, mock the API and say which criteria still rely on CI.
+- `pnpm test:e2e` reuses any server already on ports 4173 and 8788, so it could silently test another agent's build. Before running it, check that they're free (`lsof -ti :4173 -ti :8788`). If they're taken by a process you didn't start, say so in NOTES rather than killing it.
 - Never read `.env*` files, never connect to Neon or hosted Redis, and never deploy (`vercel` commands included).
 - If you build the web app outside Playwright, build into your own folder (`--outDir /tmp/nook-build-<n>`), never `apps/web/dist`. Other agents may be serving it.
 - Seed board state through `VITE_TEST_HOOKS=true` builds (`window.__nookTest`). Keep test hooks out of production builds.
