@@ -1,6 +1,7 @@
 import { BoardDocError, type BoardObject } from '@nook/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type * as Y from 'yjs';
+import { historyFor } from '@/history/undoHistory';
 import { isTypingTarget } from './gestures';
 import { runSelectionShortcut, selectionShortcut } from './selectionShortcuts';
 import { exposeSelectionForTests } from './testHooks';
@@ -40,8 +41,12 @@ export function useSelection({ doc, objects, shortcuts, onError }: SelectionOpti
       const current = latest.current;
       if (shortcut.kind !== 'select-all' && current.selection.length === 0) return;
       event.preventDefault();
+      const run = () =>
+        runSelectionShortcut(current.doc, current.objects, current.selection, shortcut);
       try {
-        select(runSelectionShortcut(current.doc, current.objects, current.selection, shortcut));
+        // A burst of nudges undoes together, like a drag; the rest are steps of their own.
+        const history = historyFor(current.doc);
+        select(shortcut.kind === 'nudge' ? history.burst('nudge', run) : history.step(run));
       } catch (error) {
         if (!(error instanceof BoardDocError)) throw error;
         current.onError(error);

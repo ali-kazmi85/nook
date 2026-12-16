@@ -1,6 +1,6 @@
 import type { BoardDocError, BoardObject, NewBoardObject } from '@nook/shared';
 import type Konva from 'konva';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Layer, Stage } from 'react-konva';
 import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
@@ -18,6 +18,7 @@ import {
   type Size,
 } from './camera';
 import { useToast } from '@/components/toaster';
+import { historyFor } from '@/history/undoHistory';
 import { boardDocErrorMessage } from '@/messages';
 import { discardIfEmpty } from '@/tools/text';
 import { DEFAULT_TOOL, toolById, type ToolContext, type ToolId } from '@/tools/tools';
@@ -176,6 +177,22 @@ export function BoardCanvas({
     if (!selecting || editingId !== null) select([]);
   }, [selecting, editingId, select]);
 
+  // Undo and redo put back the selection a step had, when the selection is in use.
+  const selectionState = useRef({ selection, restorable: false });
+  useLayoutEffect(() => {
+    selectionState.current = { selection, restorable: selecting && editingId === null };
+  });
+  useEffect(
+    () =>
+      historyFor(doc).bindSelection({
+        get: () => selectionState.current.selection,
+        restore: (ids) => {
+          if (selectionState.current.restorable) select(ids);
+        },
+      }),
+    [doc, select],
+  );
+
   /** The objects as drawn: the doc's, with a gesture in progress shown on top. */
   const drawn = useMemo(
     () => (preview ? objects.map((object) => preview.get(object.id) ?? object) : objects),
@@ -198,6 +215,11 @@ export function BoardCanvas({
     },
     [doc, editingId, onStopEditing],
   );
+  // However editing ends, a text box drafted for it stops being a draft.
+  useEffect(() => {
+    if (editingId === null) return;
+    return () => historyFor(doc).endDraft(editingId);
+  }, [doc, editingId]);
   // The object went away (deleted elsewhere) while it was open: close the editor.
   useEffect(() => {
     if (editingId && !editing) onStopEditing('blur');

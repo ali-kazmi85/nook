@@ -10,6 +10,7 @@ import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { participantId } from '@/session/participantId';
 import { ToolRail } from '@/tools/ToolRail';
 import { DEFAULT_TOOL, type ToolId } from '@/tools/tools';
+import { useUndo } from '@/history/useUndo';
 import { useToolShortcuts } from '@/tools/useToolShortcuts';
 import { BoardNotice } from './BoardNotice';
 import { BoardTopBar } from './BoardTopBar';
@@ -38,6 +39,7 @@ export function BoardPage({ slug }: { slug: string }) {
 
   const interactive = joined && state.status === 'ready';
   useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
+  const history = useUndo(doc, interactive);
 
   const stopEditing = useCallback((reason: StopEditingReason) => {
     setEditingId(null);
@@ -72,7 +74,16 @@ export function BoardPage({ slug }: { slug: string }) {
             onEdit={setEditingId}
             onStopEditing={stopEditing}
           />
-          {interactive && <ToolRail tool={tool} onToolChange={setTool} />}
+          {interactive && (
+            <ToolRail
+              tool={tool}
+              onToolChange={setTool}
+              canUndo={history.canUndo}
+              canRedo={history.canRedo}
+              onUndo={history.undo}
+              onRedo={history.redo}
+            />
+          )}
           <BoardState slug={slug} state={state} retry={retry} create={create} />
         </main>
       </div>

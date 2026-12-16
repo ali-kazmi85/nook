@@ -118,4 +118,47 @@ describe('ToolGesture', () => {
     expect(errors).toHaveLength(1);
     expect(gesture.isActive(1)).toBe(false);
   });
+
+  it('brackets every gesture in one undo step, however it ends', () => {
+    const calls: string[] = [];
+    const tool = recordingTool();
+    const gesture = new ToolGesture(undefined, {
+      begin: () => calls.push('begin'),
+      end: () => calls.push('end'),
+    });
+    gesture.down(at(1), null, false, context);
+    expect(calls).toEqual([]);
+
+    gesture.down(at(1), tool, false, context);
+    gesture.move(at(1), context);
+    gesture.up(at(1), true, context);
+    gesture.down(at(2), tool, false, context);
+    gesture.up(at(2), false, context);
+    gesture.down(at(3), tool, false, context);
+    gesture.cancel(3, at(3), context);
+    gesture.down(at(4), tool, true, context);
+    gesture.down(at(5), tool, true, context);
+    gesture.down(at(6), tool, false, context);
+    gesture.abort(context);
+    expect(calls).toEqual(Array.from({ length: 5 }, () => ['begin', 'end']).flat());
+    // The step opens before the tool's first change and closes after its last.
+    expect(tool.calls[0]).toBe('down:1');
+  });
+
+  it('closes the step even when the final handler throws', () => {
+    const calls: string[] = [];
+    const gesture = new ToolGesture(undefined, {
+      begin: () => calls.push('begin'),
+      end: () => calls.push('end'),
+    });
+    const tool: Tool = {
+      ...recordingTool(),
+      onPointerUp: () => {
+        throw new Error('broken');
+      },
+    };
+    gesture.down(at(), tool, false, context);
+    expect(() => gesture.up(at(), true, context)).toThrow('broken');
+    expect(calls).toEqual(['begin', 'end']);
+  });
 });

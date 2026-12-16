@@ -3,6 +3,14 @@ import type { Tool, ToolContext, ToolPointerEvent } from '@/tools/tools';
 /** Runs a tool handler; the caller decides what to do with errors it throws. */
 export type RunHandler = (handle: () => void) => void;
 
+/** Brackets each gesture, so everything it changes is one undo step (ADR-005). */
+export interface GestureSteps {
+  begin(): void;
+  end(): void;
+}
+
+const NO_STEPS: GestureSteps = { begin: () => undefined, end: () => undefined };
+
 /**
  * The tool gesture state machine behind `useToolPointer`: one pointer at a time, from
  * pointerdown on the canvas to its release. Every gesture ends in exactly one of the
@@ -11,7 +19,19 @@ export type RunHandler = (handle: () => void) => void;
 export class ToolGesture {
   private active: { pointerId: number; tool: Tool; last: ToolPointerEvent } | null = null;
 
-  constructor(private readonly run: RunHandler = (handle) => handle()) {}
+  constructor(
+    private readonly run: RunHandler = (handle) => handle(),
+    private readonly steps: GestureSteps = NO_STEPS,
+  ) {}
+
+  /** Runs a handler that ends the gesture, then closes its step whatever happens. */
+  private finish(handle: () => void): void {
+    try {
+      this.run(handle);
+    } finally {
+      this.steps.end();
+    }
+  }
 
   isActive(pointerId: number): boolean {
     return this.active?.pointerId === pointerId;
@@ -29,6 +49,7 @@ export class ToolGesture {
     }
     if (!tool) return false;
     this.active = { pointerId: event.pointerId, tool, last: event };
+    this.steps.begin();
     this.run(() => tool.onPointerDown?.(event, context));
     return true;
   }
@@ -45,7 +66,7 @@ export class ToolGesture {
     const active = this.active;
     if (active?.pointerId !== event.pointerId) return;
     this.active = null;
-    this.run(() =>
+    this.finish(() =>
       onCanvas
         ? active.tool.onPointerUp?.(event, context)
         : active.tool.onPointerCancel?.(event, context, true),
@@ -57,7 +78,7 @@ export class ToolGesture {
     const active = this.active;
     if (active?.pointerId !== pointerId) return;
     this.active = null;
-    this.run(() => active.tool.onPointerCancel?.({ ...event, pointerId }, context, false));
+    this.finish(() => active.tool.onPointerCancel?.({ ...event, pointerId }, context, false));
   }
 
   /** The canvas is going away: cancel any open gesture where its pointer last was. */

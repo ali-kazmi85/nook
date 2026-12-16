@@ -83,6 +83,12 @@ export interface KeyInput {
   altKey: boolean;
 }
 
+/** The Latin letter typed with ⌘/Ctrl, or the physical key's on a non-Latin layout. */
+export function commandLetter({ key, code }: KeyInput): string {
+  if (/^[a-z]$/i.test(key)) return key.toLowerCase();
+  return /^Key([A-Z])$/.exec(code)?.[1]?.toLowerCase() ?? '';
+}
+
 export type ZoomShortcut = 'reset' | 'fit';
 
 /** `⌘0` / `Ctrl+0` resets to 100%; `⇧1` fits the content. */

@@ -4,6 +4,7 @@ import type { KonvaEventObject } from 'konva/lib/Node';
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { Group, Layer, Rect, Transformer } from 'react-konva';
 import type * as Y from 'yjs';
+import { historyFor, type UndoHistory } from '@/history/undoHistory';
 import type { Bounds, Camera } from './camera';
 import { LiveEdit, type PreviewObjects } from './liveEdit';
 import { applyNodeTransform, canResize, proxyBox } from './transform';
@@ -49,7 +50,8 @@ export function SelectionLayer({
   transformer,
 }: SelectionLayerProps) {
   const proxies = useRef<Konva.Group>(null);
-  const edit = useRef<LiveEdit | null>(null);
+  /** The transform in progress and the undo step holding it together. */
+  const edit = useRef<{ live: LiveEdit; history: UndoHistory } | null>(null);
   const latest = useRef({ selected, doc, preview, onError });
   useEffect(() => {
     latest.current = { selected, doc, preview, onError };
@@ -61,25 +63,33 @@ export function SelectionLayer({
     transformer.current?.nodes([...nodes]);
   }, [ids, transformer]);
 
+  /** Writes where the transform got to and closes its undo step. */
+  function endEdit() {
+    const current = edit.current;
+    edit.current = null;
+    if (!current) return;
+    try {
+      current.live.end();
+    } finally {
+      current.history.endStep();
+    }
+  }
+
   // Unmounting mid-transform still writes where it got to.
-  useEffect(
-    () => () => {
-      edit.current?.end();
-      edit.current = null;
-    },
-    [],
-  );
+  useEffect(() => endEdit, []);
 
   function onTransformStart() {
     const { selected: objects, doc: target, preview: show, onError: fail } = latest.current;
-    edit.current?.end();
+    endEdit();
     const base = new Map(objects.map((object) => [object.id, object]));
-    edit.current = new LiveEdit(target, base, show, fail);
+    const history = historyFor(target);
+    history.beginStep();
+    edit.current = { live: new LiveEdit(target, base, show, fail), history };
   }
 
   function onTransform(event: KonvaEventObject<Event>) {
     const tr = transformer.current;
-    const live = edit.current;
+    const live = edit.current?.live;
     if (!tr || !live) return;
     const nodes = tr.nodes();
     // The Transformer has placed every node before it fires one event per node, so the
@@ -101,11 +111,6 @@ export function SelectionLayer({
       next.set(updated.id, updated);
     }
     live.update(next);
-  }
-
-  function onTransformEnd() {
-    edit.current?.end();
-    edit.current = null;
   }
 
   const resizable = selected.every(canResize);
@@ -148,7 +153,7 @@ export function SelectionLayer({
         boundBoxFunc={keepBoxBigEnough}
         onTransformStart={onTransformStart}
         onTransform={onTransform}
-        onTransformEnd={onTransformEnd}
+        onTransformEnd={endEdit}
       />
       {marquee && (
         <Group {...scale} listening={false}>

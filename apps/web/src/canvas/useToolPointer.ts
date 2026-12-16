@@ -1,5 +1,6 @@
 import { BoardDocError } from '@nook/shared';
 import { useEffect, useRef } from 'react';
+import { historyFor, type UndoHistory } from '@/history/undoHistory';
 import { toolById, type ToolContext, type ToolId, type ToolPointerEvent } from '@/tools/tools';
 import { screenToWorld, type Camera, type Point } from './camera';
 import { localPoint } from './gestures';
@@ -50,7 +51,17 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
         latest.current.onError(error);
       }
     }
-    const gesture = new ToolGesture(run);
+    let step: UndoHistory | null = null;
+    const gesture = new ToolGesture(run, {
+      begin() {
+        step = historyFor(latest.current.context.doc);
+        step.beginStep();
+      },
+      end() {
+        step?.endStep();
+        step = null;
+      },
+    });
 
     function toolEvent(event: PointerEvent | MouseEvent, pointerId: number): ToolPointerEvent {
       const screen = localPoint(el, event);
@@ -119,7 +130,10 @@ export function useToolPointer(element: HTMLElement | null, state: ToolPointerSt
     function onDoubleClick(event: MouseEvent) {
       if (!reachesTool(event)) return;
       const tool = toolById(latest.current.tool);
-      run(() => tool.onDoubleClick?.(toolEvent(event, -1), latest.current.context));
+      const { context } = latest.current;
+      historyFor(context.doc).step(() =>
+        run(() => tool.onDoubleClick?.(toolEvent(event, -1), context)),
+      );
     }
 
     const listeners: [string, (event: never) => void][] = [

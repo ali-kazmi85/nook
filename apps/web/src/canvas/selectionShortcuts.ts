@@ -6,7 +6,7 @@ import {
   type BoardObject,
 } from '@nook/shared';
 import type * as Y from 'yjs';
-import type { KeyInput } from './gestures';
+import { commandLetter, type KeyInput } from './gestures';
 
 /** How far an arrow key nudges the selection, in canvas units; shift nudges further. */
 export const NUDGE = 1;
@@ -24,12 +24,6 @@ const ARROWS: Record<string, [number, number]> = {
   ArrowUp: [0, -1],
   ArrowDown: [0, 1],
 };
-
-/** The Latin letter typed with ⌘/Ctrl, or the physical key's on a non-Latin layout. */
-function commandLetter({ key, code }: KeyInput): string {
-  if (/^[a-z]$/i.test(key)) return key.toLowerCase();
-  return /^Key([A-Z])$/.exec(code)?.[1]?.toLowerCase() ?? '';
-}
 
 /**
  * The selection shortcut a key press means (CAN-06): Delete/Backspace, ⌘D / Ctrl+D
