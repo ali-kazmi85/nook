@@ -4,6 +4,13 @@
   background: var(--paper);
 }
 
+.centered {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
 .visuallyHidden {
   position: absolute;
   width: 1px;

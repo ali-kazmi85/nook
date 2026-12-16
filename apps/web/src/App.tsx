@@ -1,10 +1,14 @@
 import { lazy, Suspense, useEffect } from 'react';
+import { ChunkErrorBoundary } from '@/ChunkErrorBoundary';
+import { loadChunk } from '@/chunkReload';
 import { LandingPage } from '@/landing/LandingPage';
 import { replacePath, resolveLocation, usePathname } from '@/router';
 import styles from './App.module.css';
 
 // The board pulls in Konva and Yjs; the landing page shouldn't download them.
-const BoardPage = lazy(() => import('@/board/BoardPage').then((m) => ({ default: m.BoardPage })));
+const BoardPage = lazy(() =>
+  loadChunk(() => import('@/board/BoardPage')).then((m) => ({ default: m.BoardPage })),
+);
 
 /** Plain paper while the board's code loads, so the page doesn't flash white. */
 function BoardFallback() {
@@ -26,9 +30,11 @@ export function App() {
 
   if (route.name === 'board') {
     return (
-      <Suspense fallback={<BoardFallback />}>
-        <BoardPage key={route.slug} slug={route.slug} />
-      </Suspense>
+      <ChunkErrorBoundary>
+        <Suspense fallback={<BoardFallback />}>
+          <BoardPage key={route.slug} slug={route.slug} />
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   return <LandingPage />;
