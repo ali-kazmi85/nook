@@ -4,7 +4,7 @@ import type { Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
 import { BoardCanvas } from '@/canvas/BoardCanvas';
-import type { StopEditingReason } from '@/canvas/NoteEditor';
+import type { StopEditingReason } from '@/canvas/TextEditor';
 import { requestFailureMessage } from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { participantId } from '@/session/participantId';

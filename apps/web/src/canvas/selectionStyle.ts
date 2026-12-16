@@ -68,3 +68,57 @@ export function setFontSize(doc: Y.Doc, ids: readonly string[], step: FontSizeSt
     ids.map((id) => ({ id, patch: { fontSize } })),
   );
 }
+
+/** A toggle's state over a selection: on for all, off for all, or mixed. */
+export type ToggleState = boolean | 'mixed';
+
+function toggleState(values: readonly boolean[]): ToggleState {
+  if (values.every(Boolean)) return true;
+  return values.some(Boolean) ? 'mixed' : false;
+}
+
+/** Whether every selected object can be dashed (shapes, lines and arrows). */
+export function canDash(objects: readonly BoardObject[]): boolean {
+  return objects.length > 0 && objects.every((object) => 'dashed' in object);
+}
+
+export function dashedState(objects: readonly BoardObject[]): ToggleState {
+  return toggleState(objects.map((object) => 'dashed' in object && object.dashed));
+}
+
+/** Sets `dashed` on every listed object in one transaction. Throws like `updateObjects`. */
+export function setDashed(doc: Y.Doc, ids: readonly string[], dashed: boolean): void {
+  updateObjects(
+    doc,
+    ids.map((id) => ({ id, patch: { dashed } })),
+  );
+}
+
+/** Whether every selected object is a box shape, which can switch to an ellipse and back. */
+export function isShapeSelection(objects: readonly BoardObject[]): boolean {
+  return (
+    objects.length > 0 &&
+    objects.every((object) => object.type === 'rect' || object.type === 'ellipse')
+  );
+}
+
+export function ellipseState(objects: readonly BoardObject[]): ToggleState {
+  return toggleState(objects.map((object) => object.type === 'ellipse'));
+}
+
+export function isArrowSelection(objects: readonly BoardObject[]): boolean {
+  return objects.length > 0 && objects.every((object) => object.type === 'arrow');
+}
+
+/** Whether the selected arrows have a head at their end point. */
+export function arrowheadState(objects: readonly BoardObject[]): ToggleState {
+  return toggleState(objects.map((object) => object.type === 'arrow' && object.endArrowhead));
+}
+
+/** Sets the end arrowhead of every listed arrow in one transaction. */
+export function setEndArrowhead(doc: Y.Doc, ids: readonly string[], endArrowhead: boolean): void {
+  updateObjects(
+    doc,
+    ids.map((id) => ({ id, patch: { endArrowhead } })),
+  );
+}

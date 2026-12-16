@@ -1,27 +1,59 @@
-import { BoardDocError, type BoardObject, type InkColor, type NoteColor } from '@nook/shared';
-import { Copy, Trash2 } from 'lucide-react';
+import {
+  BoardDocError,
+  setShapeKind,
+  type BoardObject,
+  type InkColor,
+  type NoteColor,
+} from '@nook/shared';
+import { Circle, Copy, MoveRight, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type * as Y from 'yjs';
 import { commandKey } from '@/platform';
 import { rovingTarget } from '@/tools/rovingFocus';
 import { cachedObjectBounds } from './bounds';
+import { INK_CSS } from './inkCss';
 import { worldToScreen, type Bounds, type Camera, type Size } from './camera';
 import { runSelectionShortcut } from './selectionShortcuts';
 import {
+  arrowheadState,
+  canDash,
+  dashedState,
+  ellipseState,
   FONT_SIZE_STEPS,
   hasFontSize,
+  isArrowSelection,
+  isShapeSelection,
   paletteFor,
   setColor,
+  setDashed,
+  setEndArrowhead,
   setFontSize,
   sharedColor,
   sharedFontSizeStep,
   type FontSizeStep,
   type Palette,
+  type ToggleState,
 } from './selectionStyle';
 import { placeToolbar } from './toolbarPlacement';
 import styles from './SelectionToolbar.module.css';
 
 const ICON = { size: 18, strokeWidth: 1.75, 'aria-hidden': true } as const;
+
+/** A dashed stroke, for the dashed toggle (lucide has no plain dashed line). */
+function DashedIcon() {
+  return (
+    <svg width={18} height={18} viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M3 12h18"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeDasharray="3 4"
+        fill="none"
+      />
+    </svg>
+  );
+}
 
 const COLOR_NAMES: Record<NoteColor | InkColor, string> = {
   butter: 'Butter',
@@ -33,18 +65,12 @@ const COLOR_NAMES: Record<NoteColor | InkColor, string> = {
   blue: 'Blue',
 };
 
-/** Swatch fills from the design tokens (sage and blue inks are the participant green and blue). */
+/** Note swatch fills from the design tokens. */
 const NOTE_FILLS: Record<NoteColor, string> = {
   butter: 'var(--note-butter)',
   peach: 'var(--note-peach)',
   sage: 'var(--note-sage)',
   sky: 'var(--note-sky)',
-};
-const INK_FILLS: Record<InkColor, string> = {
-  ink: 'var(--ink)',
-  clay: 'var(--clay)',
-  sage: 'var(--participant-2)',
-  blue: 'var(--participant-3)',
 };
 
 interface Swatch {
@@ -56,7 +82,7 @@ function swatchesFor(palette: Palette | null): Swatch[] {
   if (!palette) return [];
   return palette.kind === 'note'
     ? palette.colors.map((color) => ({ color, fill: NOTE_FILLS[color] }))
-    : palette.colors.map((color) => ({ color, fill: INK_FILLS[color] }));
+    : palette.colors.map((color) => ({ color, fill: INK_CSS[color] }));
 }
 
 const SIZE_NAMES: Record<FontSizeStep, string> = { s: 'Small', m: 'Medium', l: 'Large' };
@@ -77,7 +103,7 @@ interface Item {
   label: string;
   title?: string;
   className: string | undefined;
-  pressed?: boolean;
+  pressed?: ToggleState;
   expanded?: boolean;
   onClick(): void;
   content: ReactNode;
@@ -96,6 +122,40 @@ function screenBounds(objects: readonly BoardObject[], camera: Camera): Bounds {
   return { minX: min.x, minY: min.y, maxX: max.x, maxY: max.y };
 }
 
+/**
+ * Bounds of the controls floating over the board (`data-canvas-obstacle`, the tool rail),
+ * relative to the toolbar's positioning parent. Measured when they first lay out and
+ * whenever the board or one of them resizes.
+ */
+function useObstacles(element: HTMLElement | null): readonly Bounds[] {
+  const [obstacles, setObstacles] = useState<readonly Bounds[]>([]);
+  useEffect(() => {
+    const board = element?.closest('main');
+    if (!element || !board) return;
+    const elements = () => [...board.querySelectorAll('[data-canvas-obstacle]')];
+    const measure = () => {
+      const parent = element.offsetParent;
+      if (!parent) return;
+      const origin = parent.getBoundingClientRect();
+      const found = elements().map((obstacle) => {
+        const rect = obstacle.getBoundingClientRect();
+        return {
+          minX: rect.left - origin.left,
+          minY: rect.top - origin.top,
+          maxX: rect.right - origin.left,
+          maxY: rect.bottom - origin.top,
+        };
+      });
+      setObstacles(found);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(board);
+    for (const obstacle of elements()) observer.observe(obstacle);
+    return () => observer.disconnect();
+  }, [element]);
+  return obstacles;
+}
+
 function useSize(element: HTMLElement | null): Size | null {
   const [size, setSize] = useState<Size | null>(null);
   useEffect(() => {
@@ -111,9 +171,11 @@ function useSize(element: HTMLElement | null): Size | null {
 
 /**
  * The floating toolbar over the selection (02-board-active.png): color swatches that
- * suit the selected objects, "Aa" font sizes for notes and text, duplicate and delete.
- * It follows the selection through pan and zoom and flips below it near the top. A
- * horizontal toolbar with one tab stop; arrow keys, Home and End move between items.
+ * suit the selected objects, "Aa" font sizes for notes and text, the ellipse, dashed and
+ * arrowhead switches for shapes and arrows (T16), duplicate and delete.
+ * It follows the selection through pan and zoom, flips below it near the top and keeps
+ * clear of the tool rail. A horizontal toolbar with one tab stop; arrow keys, Home and
+ * End move between items.
  * It stays mounted while the selection changes, so focus survives a duplicate.
  */
 export function SelectionToolbar({
@@ -126,6 +188,7 @@ export function SelectionToolbar({
 }: SelectionToolbarProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const size = useSize(element);
+  const obstacles = useObstacles(element);
   const [sizesOpen, setSizesOpen] = useState(false);
   /** The item holding the toolbar's one tab stop, by key: indices shift as the sizes open. */
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -153,6 +216,60 @@ export function SelectionToolbar({
   const sizable = hasFontSize(selected);
   const step = sharedFontSizeStep(selected);
   const command = commandKey();
+
+  /** An on/off switch for the whole selection; from mixed, it turns everything on. */
+  function toggle(
+    key: string,
+    label: string,
+    state: ToggleState,
+    set: (on: boolean) => void,
+    content: ReactNode,
+  ): Item {
+    return {
+      key,
+      label,
+      className: styles.button,
+      pressed: state,
+      onClick: () => run(() => set(state !== true)),
+      content,
+    };
+  }
+
+  const toggles: Item[] = [
+    ...(isShapeSelection(selected)
+      ? [
+          toggle(
+            'ellipse',
+            'Ellipse',
+            ellipseState(selected),
+            (on) => setShapeKind(doc, ids, on ? 'ellipse' : 'rect'),
+            <Circle {...ICON} />,
+          ),
+        ]
+      : []),
+    ...(canDash(selected)
+      ? [
+          toggle(
+            'dashed',
+            'Dashed',
+            dashedState(selected),
+            (on) => setDashed(doc, ids, on),
+            <DashedIcon />,
+          ),
+        ]
+      : []),
+    ...(isArrowSelection(selected)
+      ? [
+          toggle(
+            'arrowhead',
+            'Arrowhead',
+            arrowheadState(selected),
+            (on) => setEndArrowhead(doc, ids, on),
+            <MoveRight {...ICON} />,
+          ),
+        ]
+      : []),
+  ];
 
   const styleItems: Item[] = sizesOpen
     ? FONT_SIZE_STEPS.map((option) => ({
@@ -183,6 +300,7 @@ export function SelectionToolbar({
         ),
       }));
   const actions: Item[] = [
+    ...toggles,
     ...(sizable
       ? [
           {
@@ -240,7 +358,9 @@ export function SelectionToolbar({
     buttons[next]?.focus();
   }
 
-  const placement = size ? placeToolbar(screenBounds(selected, camera), size, canvas) : null;
+  const placement = size
+    ? placeToolbar(screenBounds(selected, camera), size, canvas, obstacles)
+    : null;
 
   const renderItem = (item: Item, index: number) => (
     <button

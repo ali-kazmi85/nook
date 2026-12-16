@@ -1,12 +1,21 @@
-import type { BoardDocError, BoardObject, Drawing } from '@nook/shared';
+import {
+  TEXT_OBJECT_TYPES,
+  type BoardDocError,
+  type BoardObject,
+  type Drawing,
+  type NewBoardObject,
+} from '@nook/shared';
 import type * as Y from 'yjs';
 import type { Bounds, Point } from '@/canvas/camera';
 import { objectAt } from '@/canvas/hitTest';
 import type { PreviewObjects } from '@/canvas/liveEdit';
+import { createArrowHandlers } from './arrow';
 import { createEraserHandlers } from './eraser';
 import { createPenHandlers } from './pen';
 import { createSelectHandlers } from './select';
+import { createShapeHandlers } from './shape';
 import { createNote } from './sticky';
+import { textPointerUp } from './text';
 
 export type ToolId =
   'select' | 'hand' | 'pen' | 'eraser' | 'text' | 'sticky' | 'rectangle' | 'arrow';
@@ -43,12 +52,13 @@ export interface ToolContext {
   fail(error: BoardDocError): void;
   /** Draws the stroke being drawn and shows it to others (AC-04), or removes it. */
   showDraft(drawing: Drawing | null): void;
+  /** Draws the shape or arrow being dragged out (local only), or removes it. */
+  showShapeDraft(object: NewBoardObject | null): void;
 }
 
 /**
  * The tool interface (architecture, "Client architecture"): each tool is a small state
- * machine driven by canvas pointer events, with its own cursor and shortcut. Tools that
- * create objects add their handlers in their own tasks (T12, T15, T16).
+ * machine driven by canvas pointer events, with its own cursor and shortcut.
  */
 export interface Tool {
   id: ToolId;
@@ -69,10 +79,13 @@ export interface Tool {
   onDoubleClick?(event: ToolPointerEvent, context: ToolContext): void;
 }
 
-/** Double-click: edit the note under the pointer, or add a note on empty canvas (T12). */
+/**
+ * Double-click: edit the text of the note, text box or shape label under the pointer,
+ * or add a note on empty canvas (T12, T16).
+ */
 function selectDoubleClick(event: ToolPointerEvent, context: ToolContext): void {
   const hit = objectAt(context.objects, event.world);
-  if (hit?.type === 'sticky') context.edit(hit.id);
+  if (hit && TEXT_OBJECT_TYPES.has(hit.type)) context.edit(hit.id);
   else if (!hit) context.edit(createNote(context.doc, event.world));
 }
 
@@ -97,7 +110,7 @@ export const TOOLS: readonly Tool[] = [
   { id: 'hand', label: 'Hand', shortcut: 'H', cursor: 'grab' },
   { id: 'pen', label: 'Pen', shortcut: 'P', cursor: 'crosshair', ...createPenHandlers() },
   { id: 'eraser', label: 'Eraser', shortcut: 'E', cursor: 'cell', ...createEraserHandlers() },
-  { id: 'text', label: 'Text', shortcut: 'T', cursor: 'text' },
+  { id: 'text', label: 'Text', shortcut: 'T', cursor: 'text', onPointerUp: textPointerUp },
   {
     id: 'sticky',
     label: 'Sticky note',
@@ -105,8 +118,14 @@ export const TOOLS: readonly Tool[] = [
     cursor: 'crosshair',
     onPointerUp: stickyPointerUp,
   },
-  { id: 'rectangle', label: 'Rectangle', shortcut: 'R', cursor: 'crosshair' },
-  { id: 'arrow', label: 'Arrow', shortcut: 'A', cursor: 'crosshair' },
+  {
+    id: 'rectangle',
+    label: 'Rectangle',
+    shortcut: 'R',
+    cursor: 'crosshair',
+    ...createShapeHandlers(),
+  },
+  { id: 'arrow', label: 'Arrow', shortcut: 'A', cursor: 'crosshair', ...createArrowHandlers() },
 ];
 
 export const DEFAULT_TOOL: ToolId = 'select';

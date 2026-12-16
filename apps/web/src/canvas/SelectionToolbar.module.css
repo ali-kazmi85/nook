@@ -93,3 +93,13 @@
   margin: 0 var(--space-1);
   background: var(--line);
 }
+
+/* Switches (ellipse, dashed, arrowhead): on like an active tool, mixed half-tinted. */
+.button[aria-pressed='true'] {
+  background: var(--clay);
+  color: var(--on-accent);
+}
+
+.button[aria-pressed='mixed'] {
+  background: var(--paper);
+}

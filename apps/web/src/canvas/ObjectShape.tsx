@@ -1,15 +1,19 @@
 import { coreColors, noteColors, type BoardObject, type BoardObjectOf } from '@nook/shared';
 import { memo } from 'react';
-import { Arrow, Ellipse, Group, Line, Rect, Text } from 'react-konva';
+import { Ellipse, Group, Line, Rect, Text } from 'react-konva';
+import { arrowheadPoints } from './arrowhead';
 import { coarsePoints } from './lod';
 import { fast, inkHex, StrokeShape } from './StrokeShape';
+import { LABEL_FONT_SIZE, LABEL_LINE_HEIGHT, LABEL_PADDING, TEXT_LINE_HEIGHT } from './textMetrics';
 
 const UI_FONT = 'Inter Variable, system-ui, sans-serif';
 /** The font notes are drawn in, as a CSS font shorthand for `document.fonts`. */
 export const NOTE_FONT = "400 16px 'Inter Variable'";
 const NOTE_PADDING = 20;
 const SHAPE_STROKE = 2;
-const DASH = [8, 6];
+/** Dash patterns measured from 02-board-active.png: the "Reconnect" box and its arrow. */
+const SHAPE_DASH = [5, 4];
+const SEGMENT_DASH = [6, 5];
 const SOLID: number[] = [];
 
 interface StickyProps {
@@ -69,12 +73,24 @@ function Sticky({ object, detail, editing, textKey }: StickyProps) {
   );
 }
 
+/**
+ * Outline and label colors of a box shape. A dashed shape in ink is drawn in muted ink,
+ * like the "Reconnect" box in 02-board-active.png, which reads as tentative.
+ */
+function shapeColors(object: BoardObjectOf<'rect' | 'ellipse'>) {
+  return {
+    outline: object.dashed && object.color === 'ink' ? coreColors.mutedInk : inkHex[object.color],
+    label: object.dashed ? coreColors.mutedInk : coreColors.ink,
+  };
+}
+
 interface LabelProps {
   object: BoardObjectOf<'rect' | 'ellipse'>;
+  color: string;
   textKey: number;
 }
 
-function Label({ object, textKey }: LabelProps) {
+function Label({ object, color, textKey }: LabelProps) {
   if (object.text === '') return null;
   return (
     <Text
@@ -85,10 +101,11 @@ function Label({ object, textKey }: LabelProps) {
       align="center"
       verticalAlign="middle"
       fontFamily={UI_FONT}
-      fontSize={18}
+      fontSize={LABEL_FONT_SIZE}
       fontStyle="500"
-      fill={coreColors.ink}
-      padding={12}
+      lineHeight={LABEL_LINE_HEIGHT}
+      fill={color}
+      padding={LABEL_PADDING}
       {...fast}
     />
   );
@@ -97,14 +114,17 @@ function Label({ object, textKey }: LabelProps) {
 interface ShapeProps {
   object: BoardObjectOf<'rect' | 'ellipse'>;
   detail: boolean;
+  /** The label is open in the editor overlay, which draws it instead. */
+  editing: boolean;
   textKey: number;
 }
 
-function Shape({ object, detail, textKey }: ShapeProps) {
+function Shape({ object, detail, editing, textKey }: ShapeProps) {
+  const colors = shapeColors(object);
   const outline = {
-    stroke: inkHex[object.color],
+    stroke: colors.outline,
     strokeWidth: SHAPE_STROKE,
-    dash: object.dashed ? DASH : SOLID,
+    dash: object.dashed ? SHAPE_DASH : SOLID,
     fill: coreColors.surface,
     ...fast,
   };
@@ -136,34 +156,33 @@ function Shape({ object, detail, textKey }: ShapeProps) {
           {...outline}
         />
       )}
-      <Label object={object} textKey={textKey} />
+      {!editing && <Label object={object} color={colors.label} textKey={textKey} />}
     </Group>
   );
 }
 
 function Segment({ object }: { object: BoardObjectOf<'line' | 'arrow'> }) {
-  const props = {
-    x: object.x,
-    y: object.y,
-    rotation: object.rotation,
-    points: object.points,
+  const stroke = {
     stroke: inkHex[object.color],
     strokeWidth: SHAPE_STROKE,
-    dash: object.dashed ? DASH : SOLID,
     lineCap: 'round',
     lineJoin: 'round',
     ...fast,
   } as const;
-  if (object.type === 'line') return <Line {...props} />;
+  const placed = { x: object.x, y: object.y, rotation: object.rotation };
+  const dash = object.dashed ? SEGMENT_DASH : SOLID;
+  if (object.type === 'line')
+    return <Line {...placed} points={object.points} dash={dash} {...stroke} />;
+  // Open chevrons, solid even on a dashed arrow, as in 02-board-active.png.
+  const heads = [
+    object.startArrowhead ? arrowheadPoints(object.points, 'start') : null,
+    object.endArrowhead ? arrowheadPoints(object.points, 'end') : null,
+  ];
   return (
-    <Arrow
-      {...props}
-      fill={inkHex[object.color]}
-      pointerLength={10}
-      pointerWidth={10}
-      pointerAtBeginning={object.startArrowhead}
-      pointerAtEnding={object.endArrowhead}
-    />
+    <Group {...placed} {...fast}>
+      <Line points={object.points} dash={dash} {...stroke} />
+      {heads.map((head, i) => head && <Line key={i} points={head} dash={SOLID} {...stroke} />)}
+    </Group>
   );
 }
 
@@ -191,7 +210,7 @@ function ObjectShapeImpl({ object, detail, editing = false, textKey = 0 }: Objec
     case 'sticky':
       return <Sticky object={object} detail={detail} editing={editing} textKey={textKey} />;
     case 'text':
-      if (!detail) return null;
+      if (!detail || editing) return null;
       return (
         <Text
           key={textKey}
@@ -202,14 +221,14 @@ function ObjectShapeImpl({ object, detail, editing = false, textKey = 0 }: Objec
           text={object.text}
           fontFamily={UI_FONT}
           fontSize={object.fontSize}
-          lineHeight={1.3}
+          lineHeight={TEXT_LINE_HEIGHT}
           fill={inkHex[object.color]}
           {...fast}
         />
       );
     case 'rect':
     case 'ellipse':
-      return <Shape object={object} detail={detail} textKey={textKey} />;
+      return <Shape object={object} detail={detail} editing={editing} textKey={textKey} />;
     case 'line':
     case 'arrow':
       return <Segment object={object} />;

@@ -120,7 +120,9 @@ test('shapes get ink swatches and no Aa; a mixed selection gets neither', async 
     toolbar(page)
       .getByRole('button')
       .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
-  await expect.poll(names).toEqual(['Ink', 'Clay', 'Sage', 'Blue', 'Duplicate', 'Delete']);
+  await expect
+    .poll(names)
+    .toEqual(['Ink', 'Clay', 'Sage', 'Blue', 'Ellipse', 'Dashed', 'Duplicate', 'Delete']);
   await toolbar(page).getByRole('button', { name: 'Clay' }).click();
   await expect.poll(async () => (await objects(page))[0]?.color).toBe('clay');
 

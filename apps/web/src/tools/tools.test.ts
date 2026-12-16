@@ -81,9 +81,9 @@ describe('tool handlers', () => {
     expect(edited).toEqual([id]);
   });
 
-  it('select: double-click on another kind of object does nothing yet', () => {
+  it('select: double-click on a shape or text box edits its text', () => {
     const { doc, ctx, edited } = context();
-    createObject(doc, {
+    const rect = createObject(doc, {
       type: 'rect',
       x: 0,
       y: 0,
@@ -94,8 +94,44 @@ describe('tool handlers', () => {
       color: 'ink',
       dashed: false,
     });
+    const text = createObject(doc, {
+      type: 'text',
+      x: 300,
+      y: 0,
+      w: 100,
+      h: 20,
+      rotation: 0,
+      text: 'Hi',
+      color: 'ink',
+      fontSize: 16,
+    });
+    toolById('select').onDoubleClick?.(at(50, 50), ctx);
+    toolById('select').onDoubleClick?.(at(310, 10), ctx);
+    expect(getObjectsSorted(doc)).toHaveLength(2);
+    expect(edited).toEqual([rect, text]);
+  });
+
+  it('select: double-click on an arrow does nothing', () => {
+    const { doc, ctx, edited } = context();
+    createObject(doc, {
+      type: 'arrow',
+      x: 0,
+      y: 50,
+      rotation: 0,
+      points: [0, 0, 100, 0],
+      color: 'ink',
+      dashed: false,
+      startArrowhead: false,
+      endArrowhead: true,
+    });
     toolById('select').onDoubleClick?.(at(50, 50), ctx);
     expect(getObjectsSorted(doc)).toHaveLength(1);
     expect(edited).toEqual([]);
+  });
+
+  it('text: ignores buttons other than the primary one', () => {
+    const { doc, ctx } = context();
+    toolById('text').onPointerUp?.(at(500, 300, 2), ctx);
+    expect(getObjectsSorted(doc)).toEqual([]);
   });
 });

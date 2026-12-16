@@ -30,3 +30,4 @@ export {
   type ValidateDocUpdateResult,
 } from './validateUpdate';
 export { diffText, editObjectText, type TextEdit } from './text';
+export { setShapeKind, type ShapeKind } from './shapeKind';

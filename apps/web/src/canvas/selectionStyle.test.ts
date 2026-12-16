@@ -2,8 +2,16 @@ import { BoardDocError, createObject, getObject, type NewBoardObject } from '@no
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
+  arrowheadState,
+  canDash,
+  dashedState,
+  ellipseState,
   FONT_SIZES,
   hasFontSize,
+  isArrowSelection,
+  isShapeSelection,
+  setDashed,
+  setEndArrowhead,
   paletteFor,
   setColor,
   setFontSize,
@@ -142,5 +150,60 @@ describe('setColor and setFontSize', () => {
     expect(() => setColor(doc, ids, 'clay')).toThrow(BoardDocError);
     expect(transactions()).toBe(0);
     expect(read().map((o) => o?.color)).toEqual(['butter', 'ink']);
+  });
+});
+
+const arrow = (extra: Partial<NewBoardObject> = {}) =>
+  ({
+    type: 'arrow',
+    x: 0,
+    y: 0,
+    rotation: 0,
+    points: [0, 0, 100, 0],
+    color: 'ink',
+    dashed: false,
+    startArrowhead: false,
+    endArrowhead: true,
+    ...extra,
+  }) as NewBoardObject;
+
+const objectsOf = (...inputs: NewBoardObject[]) =>
+  board(...inputs)
+    .read()
+    .flatMap((o) => o ?? []);
+
+describe('shape toggles', () => {
+  it('dash only selections of shapes, lines and arrows', () => {
+    expect(canDash(objectsOf(rect(), arrow(), rect({ type: 'ellipse' })))).toBe(true);
+    expect(canDash(objectsOf(rect(), text()))).toBe(false);
+    expect(canDash([])).toBe(false);
+  });
+
+  it('report dashed, ellipse and arrowhead as on, off or mixed', () => {
+    expect(dashedState(objectsOf(rect({ dashed: true }), arrow({ dashed: true })))).toBe(true);
+    expect(dashedState(objectsOf(rect(), arrow()))).toBe(false);
+    expect(dashedState(objectsOf(rect({ dashed: true }), arrow()))).toBe('mixed');
+    expect(ellipseState(objectsOf(rect({ type: 'ellipse' })))).toBe(true);
+    expect(ellipseState(objectsOf(rect(), rect({ type: 'ellipse' })))).toBe('mixed');
+    expect(arrowheadState(objectsOf(arrow(), arrow({ endArrowhead: false })))).toBe('mixed');
+    expect(arrowheadState(objectsOf(arrow({ endArrowhead: false })))).toBe(false);
+  });
+
+  it('offer the ellipse switch for box shapes and the arrowhead for arrows only', () => {
+    expect(isShapeSelection(objectsOf(rect(), rect({ type: 'ellipse' })))).toBe(true);
+    expect(isShapeSelection(objectsOf(rect(), arrow()))).toBe(false);
+    expect(isArrowSelection(objectsOf(arrow(), arrow()))).toBe(true);
+    expect(isArrowSelection(objectsOf(arrow(), rect()))).toBe(false);
+    expect(isShapeSelection([])).toBe(false);
+    expect(isArrowSelection([])).toBe(false);
+  });
+
+  it('set dashed and the arrowhead on every listed object in one transaction', () => {
+    const { doc, ids, read, transactions } = board(rect(), arrow());
+    setDashed(doc, ids, true);
+    expect(transactions()).toBe(1);
+    expect(read().map((o) => o && 'dashed' in o && o.dashed)).toEqual([true, true]);
+    setEndArrowhead(doc, ids.slice(1), false);
+    expect(read()[1]).toMatchObject({ endArrowhead: false });
   });
 });

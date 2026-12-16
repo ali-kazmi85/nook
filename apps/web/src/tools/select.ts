@@ -19,7 +19,8 @@ type SelectGesture =
     }
   | { kind: 'marquee'; start: ToolPointerEvent; keep: readonly string[]; active: boolean };
 
-function travelled(from: Point, to: Point): boolean {
+/** Whether a press has moved far enough on screen to count as a drag. */
+export function travelled(from: Point, to: Point): boolean {
   return Math.hypot(to.x - from.x, to.y - from.y) >= DRAG_THRESHOLD;
 }
 
