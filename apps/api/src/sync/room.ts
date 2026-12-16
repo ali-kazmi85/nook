@@ -15,7 +15,7 @@ import {
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import type { Bus, BusMessage, Unsubscribe } from './bus';
-import { BoardPeers, decodeControlFrame, HELLO_FRAME, SkippedUpdates, welcomeFrame } from './peers';
+import { BoardPeers, decodeControlFrame, HELLO_FRAME, MissedUpdates, welcomeFrame } from './peers';
 import {
   awarenessFrame,
   decodeFrame,
@@ -80,7 +80,7 @@ export class Room {
   private readonly channel: string;
   private readonly awareness = new Awareness(new Y.Doc());
   private readonly peers: BoardPeers;
-  private readonly skipped = new SkippedUpdates();
+  private readonly unsent = new MissedUpdates();
   private catchUpQueued = false;
   /** Awareness client ids each socket has announced, removed when it leaves. */
   private readonly controlled = new Map<WebSocket, Set<number>>();
@@ -303,7 +303,7 @@ export class Room {
       return;
     }
     const frame = updateFrame(effective);
-    const missed = () => this.skipped.note(effective);
+    const missed = () => this.unsent.note(effective);
     if (!this.publish(frame, missed)) missed();
     this.broadcast(frame, ws);
     this.log({
@@ -469,9 +469,9 @@ export class Room {
     this.queue = this.queue
       .then(async () => {
         // Load the doc only if there is something to send from it.
-        const doc = this.skipped.pending ? await this.ready().catch(() => null) : null;
+        const doc = this.unsent.pending ? await this.ready().catch(() => null) : null;
         this.catchUpQueued = false;
-        const taken = doc && !this.closed ? this.skipped.take(doc) : null;
+        const taken = doc && !this.closed ? this.unsent.take(doc) : null;
         // A catch-up that reaches no peer is itself missed and sent again (#92 for size).
         if (taken) this.publishNow(updateFrame(taken.update), taken.restore);
         const presence = this.localPresence();
@@ -545,7 +545,7 @@ export class Room {
         (receivers) => {
           if (receivers <= 1) missed?.();
           // Someone listens again (e.g. Redis recovered): send what they missed.
-          else if (this.skipped.pending) this.catchUpPeers();
+          else if (this.unsent.pending) this.catchUpPeers();
         },
         (error: unknown) => {
           missed?.();

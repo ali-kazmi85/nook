@@ -59,7 +59,7 @@ export function decodeControlFrame(data: Uint8Array): ControlFrame | null {
  * loads the board only after those replies, so an update a lone instance persisted
  * without publishing is usually in the store by then. That wait only saves a round
  * trip: whenever an instance stops being alone, its room catches the peers up on
- * what it skipped (`onChange(false)`), which is what keeps them correct when a hello
+ * what they missed (`onChange(false)`), which is what keeps them correct when a hello
  * was missed, came late or the receiver count was short.
  *
  * A lone instance still publishes one frame per `probeMs`, so it notices a peer
@@ -155,27 +155,27 @@ export class BoardPeers {
 }
 
 /**
- * Doc updates a lone instance didn't publish, kept as the lowest clock it skipped
- * per client rather than as the updates themselves, so memory doesn't grow while
- * an instance stays alone.
+ * Doc updates no peer received: their PUBLISH was skipped, counted at most this
+ * instance, or failed. Kept as the lowest missed clock per client rather than as the
+ * updates themselves, so memory doesn't grow while an instance stays alone.
  */
-export class SkippedUpdates {
+export class MissedUpdates {
   private from: Map<number, number> | null = null;
 
-  /** Whether any skipped update is waiting for a catch-up. */
+  /** Whether any missed update is waiting for a catch-up. */
   get pending(): boolean {
     return this.from !== null;
   }
 
-  /** Records an update that was stored but not published. */
+  /** Records an update that was stored but reached no peer. */
   note(update: Uint8Array): void {
     this.merge(Y.parseUpdateMeta(update).from);
   }
 
   /**
-   * Everything in `doc` from the lowest skipped clocks on, plus its whole delete set
-   * (which covers skipped deletions), then forgets them. `restore` remembers them
-   * again, for when the catch-up couldn't be published. Null if nothing was skipped.
+   * Everything in `doc` from the lowest missed clocks on, plus its whole delete set
+   * (which covers missed deletions), then forgets them. `restore` remembers them
+   * again, for when the catch-up itself reached no peer. Null if nothing was missed.
    */
   take(doc: Y.Doc): { update: Uint8Array; restore: () => void } | null {
     const from = this.from;

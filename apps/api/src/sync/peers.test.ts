@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { addNote, noteTexts } from '../test/board';
 import { awarenessFrame, updateFrame } from './protocol';
-import { BoardPeers, decodeControlFrame, HELLO_FRAME, SkippedUpdates, welcomeFrame } from './peers';
+import { BoardPeers, decodeControlFrame, HELLO_FRAME, MissedUpdates, welcomeFrame } from './peers';
 
 const LONG = 60_000;
 
@@ -143,7 +143,7 @@ describe('BoardPeers', () => {
   });
 });
 
-describe('SkippedUpdates', () => {
+describe('MissedUpdates', () => {
   /** A doc whose updates are captured, like the ones a room stores. */
   function capturing() {
     const doc = new Y.Doc();
@@ -153,7 +153,7 @@ describe('SkippedUpdates', () => {
   }
 
   it('has nothing to send when nothing was skipped', () => {
-    expect(new SkippedUpdates().take(new Y.Doc())).toBeNull();
+    expect(new MissedUpdates().take(new Y.Doc())).toBeNull();
   });
 
   it('sends what was skipped, not what peers already got, then forgets it', () => {
@@ -161,7 +161,7 @@ describe('SkippedUpdates', () => {
     const peer = new Y.Doc();
     addNote(doc, 'published');
     for (const update of updates.splice(0)) Y.applyUpdate(peer, update);
-    const skipped = new SkippedUpdates();
+    const skipped = new MissedUpdates();
     addNote(doc, 'skipped one');
     addNote(doc, 'skipped two');
     for (const update of updates.splice(0)) skipped.note(update);
@@ -180,7 +180,7 @@ describe('SkippedUpdates', () => {
 
   it('remembers a catch-up again when it could not be published', () => {
     const { doc, updates } = capturing();
-    const skipped = new SkippedUpdates();
+    const skipped = new MissedUpdates();
     addNote(doc, 'first try failed');
     for (const update of updates.splice(0)) skipped.note(update);
     skipped.take(doc)?.restore();
@@ -197,7 +197,7 @@ describe('SkippedUpdates', () => {
     const peer = new Y.Doc();
     addNote(doc, 'doomed');
     for (const update of updates.splice(0)) Y.applyUpdate(peer, update);
-    const skipped = new SkippedUpdates();
+    const skipped = new MissedUpdates();
     doc.getMap('objects').clear();
     for (const update of updates.splice(0)) skipped.note(update);
 
