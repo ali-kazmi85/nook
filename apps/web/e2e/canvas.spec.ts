@@ -236,3 +236,102 @@ test('the zoom card matches the design', async ({ page }) => {
   expect(viewport.height - (box.y + box.height)).toBe(24);
   await expect(card).toHaveCSS('border-radius', '16px');
 });
+
+interface WorldRect {
+  kind: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Each object's outline node in world units: the note paper, the rect and the ellipse. */
+function outlines(page: Page): Promise<WorldRect[]> {
+  return page.evaluate(() => {
+    interface Node {
+      getClassName(): string;
+      getAttr(name: string): unknown;
+      getClientRect(options: { skipShadow: boolean }): {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      };
+    }
+    const win = window as unknown as {
+      Konva: { stages: { getLayers(): { find(selector: string): Node[] }[] }[] };
+      __nookTest: TestHooks;
+    };
+    const layer = win.Konva.stages[0]?.getLayers()[1];
+    if (!layer) throw new Error('no objects layer');
+    const camera = win.__nookTest.camera();
+    return [...layer.find('Rect'), ...layer.find('Ellipse')].map((node) => {
+      const rect = node.getClientRect({ skipShadow: true });
+      const kind =
+        node.getClassName() === 'Ellipse' ? 'ellipse' : node.getAttr('stroke') ? 'rect' : 'note';
+      return {
+        kind,
+        x: (rect.x - camera.x) / camera.zoom,
+        y: (rect.y - camera.y) / camera.zoom,
+        width: rect.width / camera.zoom,
+        height: rect.height / camera.zoom,
+      };
+    });
+  });
+}
+
+test('objects keep their geometry when zoom crosses the detail threshold', async ({ page }) => {
+  await openBoard(page);
+  await seed(page, [
+    { ...note(100, 100), rotation: 2 },
+    {
+      type: 'rect',
+      x: 400,
+      y: 120,
+      w: 210,
+      h: 76,
+      rotation: -1.5,
+      text: 'Step',
+      color: 'ink',
+      dashed: false,
+    },
+    {
+      type: 'ellipse',
+      x: 700,
+      y: 100,
+      w: 180,
+      h: 120,
+      rotation: 10,
+      text: 'Loop',
+      color: 'clay',
+      dashed: true,
+    },
+  ]);
+  for (let i = 0; i < 3; i++) await zoomOut(page).click();
+  await expect(percent(page)).toHaveText('25%');
+
+  // ctrl+wheel zooms by exp(-deltaY / 100): to just below, then just above, 30%.
+  const box = await boardBox(page);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const zoomTo = async (target: number) => {
+    const { zoom } = await camera(page);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -100 * Math.log(target / zoom));
+    await page.keyboard.up('Control');
+    await expect.poll(async () => (await camera(page)).zoom).toBeCloseTo(target, 3);
+  };
+
+  await zoomTo(0.29);
+  const flat = await outlines(page);
+  await zoomTo(0.31);
+  const detailed = await outlines(page);
+
+  expect(flat.map((o) => o.kind).sort()).toEqual(['ellipse', 'note', 'rect']);
+  for (const before of flat) {
+    const after = detailed.find((o) => o.kind === before.kind);
+    if (!after) throw new Error(`${before.kind} missing above the threshold`);
+    for (const key of ['x', 'y', 'width', 'height'] as const) {
+      expect(Math.abs(after[key] - before[key]), `${before.kind} ${key}`).toBeLessThanOrEqual(1);
+    }
+  }
+});

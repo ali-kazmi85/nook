@@ -66,7 +66,7 @@ function Sticky({ object, detail, editing, textKey }: StickyProps) {
         shadowForStrokeEnabled={false}
         {...fast}
       />
-      {detail && !editing && (
+      {!editing && (
         <Text
           key={textKey}
           x={NOTE_PADDING}
@@ -153,7 +153,7 @@ function Shape({ object, detail, textKey }: ShapeProps) {
           {...outline}
         />
       )}
-      {detail && <Label object={object} textKey={textKey} />}
+      <Label object={object} textKey={textKey} />
     </Group>
   );
 }
@@ -187,8 +187,9 @@ function Segment({ object }: { object: BoardObjectOf<'line' | 'arrow'> }) {
 export interface ObjectShapeProps {
   object: BoardObject;
   /**
-   * False when zoomed out so far that text is unreadable: text and shadows are
-   * skipped, which keeps panning smooth with many objects on screen.
+   * False when zoomed out so far that text is unreadable. Objects then draw flat: one
+   * node each, with no text, shadows or sub-pixel note corners, and strokes thinned
+   * (`coarsePoints`), which keeps panning smooth with many objects on screen.
    */
   detail: boolean;
   /** The object's text is being edited in place, so the canvas leaves it out. */

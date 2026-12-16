@@ -1,9 +1,9 @@
 /**
  * Level of detail for zoomed-out drawing (below `DETAIL_ZOOM`, 0.3). At that zoom a
  * world unit is under a third of a pixel, so a stroke's dense pen points can be thinned
- * to ones at least `COARSE_STEP` apart (under 2.4 px on screen) without a visible change.
+ * to ones at least `COARSE_STEP` apart (under 1.2 px on screen) without a visible change.
  */
-export const COARSE_STEP = 8;
+export const COARSE_STEP = 4;
 
 const cache = new WeakMap<readonly number[], readonly number[]>();
 

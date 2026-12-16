@@ -3,9 +3,9 @@ import { COARSE_STEP, coarsePoints } from './lod';
 
 describe('coarsePoints', () => {
   it('keeps points at least COARSE_STEP apart, plus the first and last', () => {
-    const points = Array.from({ length: 11 }, (_, i) => [i * 2, 0]).flat();
-    expect(coarsePoints(points)).toEqual([0, 0, 8, 0, 16, 0, 20, 0]);
-    expect(COARSE_STEP).toBe(8);
+    const points = Array.from({ length: 6 }, (_, i) => [i * 1.5, 0]).flat();
+    expect(coarsePoints(points)).toEqual([0, 0, 4.5, 0, 7.5, 0]);
+    expect(COARSE_STEP).toBe(4);
   });
 
   it('leaves sparse and tiny strokes alone', () => {
