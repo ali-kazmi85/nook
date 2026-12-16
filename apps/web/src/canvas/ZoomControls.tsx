@@ -1,5 +1,6 @@
 import { Maximize, Minus, Plus } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
+import { commandKey } from '@/platform';
 import { MAX_ZOOM, MIN_ZOOM, zoomLabel } from './camera';
 import styles from './ZoomControls.module.css';
 
@@ -7,10 +8,6 @@ import styles from './ZoomControls.module.css';
 const ANNOUNCE_DELAY_MS = 300;
 
 const ICON = { size: 18, strokeWidth: 1.75, 'aria-hidden': true } as const;
-
-function commandKey(): string {
-  return /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl+';
-}
 
 export interface ZoomControlsProps {
   zoom: number;
