@@ -1,5 +1,6 @@
 import { createObject, getObjectsSorted, getObjectText, LOCAL_ORIGIN } from '@nook/shared';
 import { describe, expect, it } from 'vitest';
+import { historyFor } from '@/history/undoHistory';
 import { testToolContext } from '@/test/toolContext';
 import { TEXT_LINE_HEIGHT } from '@/canvas/textMetrics';
 import { discardIfEmpty, newText, TEXT_FONT_SIZE, TEXT_WIDTH, textPointerUp } from './text';
@@ -81,5 +82,29 @@ describe('discardIfEmpty', () => {
     expect(discardIfEmpty(doc, note)).toBe(false);
     expect(discardIfEmpty(doc, 'missing')).toBe(false);
     expect(getObjectsSorted(doc)).toHaveLength(2);
+  });
+
+  it('leaves no undo step behind for a text box added by a click and left empty', () => {
+    const { doc, ctx } = testToolContext();
+    const history = historyFor(doc);
+    textPointerUp(at(300, 200), ctx);
+    const [text] = getObjectsSorted(doc);
+    expect(history.getSnapshot().canUndo).toBe(true);
+    expect(discardIfEmpty(doc, text?.id ?? '')).toBe(true);
+    expect(history.getSnapshot()).toEqual({ canUndo: false, canRedo: false });
+    expect(history.undo()).toBe(false);
+    expect(getObjectsSorted(doc)).toEqual([]);
+  });
+
+  it('keeps a typed text box from a click as one undo step', () => {
+    const { doc, ctx } = testToolContext();
+    const history = historyFor(doc);
+    textPointerUp(at(300, 200), ctx);
+    const [text] = getObjectsSorted(doc);
+    getObjectText(doc, text?.id ?? '')?.insert(0, 'Hi');
+    expect(discardIfEmpty(doc, text?.id ?? '')).toBe(false);
+    expect(history.undo()).toBe(true);
+    expect(getObjectsSorted(doc)).toEqual([]);
+    expect(history.undo()).toBe(false);
   });
 });

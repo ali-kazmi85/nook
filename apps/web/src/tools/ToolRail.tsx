@@ -33,6 +33,10 @@ const ICON = { size: 18, strokeWidth: 1.75, 'aria-hidden': true } as const;
 export interface ToolRailProps {
   tool: ToolId;
   onToolChange(tool: ToolId): void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo(): void;
+  onRedo(): void;
 }
 
 interface RailButtonProps {
@@ -83,7 +87,7 @@ function isClipped(item: HTMLElement, scroller: HTMLElement): boolean {
  * The left tool rail (02-board-active.png): the tools, a divider, then undo and redo.
  * A vertical toolbar with one tab stop; arrow keys, Home and End move between items.
  */
-export function ToolRail({ tool, onToolChange }: ToolRailProps) {
+export function ToolRail({ tool, onToolChange, canUndo, canRedo, onUndo, onRedo }: ToolRailProps) {
   const [focusIndex, setFocusIndex] = useState(() => TOOLS.findIndex(({ id }) => id === tool));
   const command = commandKey();
   const railRef = useRef<HTMLDivElement>(null);
@@ -132,19 +136,22 @@ export function ToolRail({ tool, onToolChange }: ToolRailProps) {
         />
       ))}
       <span className={styles.divider} aria-hidden="true" />
-      {/* Undo and redo are wired to the participant's UndoManager by T17 (#17). */}
       <RailButton
         label="Undo"
         shortcut={`${command}Z`}
+        keyshortcuts="Meta+Z Control+Z"
         Icon={Undo2}
-        disabled
+        disabled={!canUndo}
+        onClick={onUndo}
         {...itemProps(TOOLS.length)}
       />
       <RailButton
         label="Redo"
         shortcut={`⇧${command}Z`}
+        keyshortcuts="Shift+Meta+Z Shift+Control+Z Meta+Y Control+Y"
         Icon={Redo2}
-        disabled
+        disabled={!canRedo}
+        onClick={onRedo}
         {...itemProps(TOOLS.length + 1)}
       />
     </div>

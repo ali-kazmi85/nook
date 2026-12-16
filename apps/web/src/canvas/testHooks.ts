@@ -1,7 +1,6 @@
 import {
   createObject,
   getObjectsSorted,
-  LOCAL_ORIGIN,
   type BoardObject,
   type NewBoardObject,
 } from '@nook/shared';
@@ -17,6 +16,7 @@ import type { Camera } from './camera';
  * on a board, to read the camera from outside, or to receive others' presence.
  */
 export interface NookTestHooks {
+  /** Puts objects on the board as if they were already there: not in the undo history. */
   createObjects(objects: readonly NewBoardObject[]): string[];
   /** The board's objects as the doc holds them, back to front. */
   objects(): BoardObject[];
@@ -38,6 +38,8 @@ declare global {
 }
 
 const enabled = import.meta.env.VITE_TEST_HOOKS === 'true';
+/** Seeded objects are the board as found, so this participant's undo skips them. */
+const SEED_ORIGIN = Symbol('nook.test-seed');
 let doc: Y.Doc | null = null;
 let awareness: Awareness | null = null;
 let camera: Camera | null = null;
@@ -61,8 +63,8 @@ function install(): void {
       if (!doc) throw new Error('No board is open');
       const target = doc;
       return target.transact(
-        () => objects.map((object) => createObject(target, object)),
-        LOCAL_ORIGIN,
+        () => objects.map((object) => createObject(target, object, SEED_ORIGIN)),
+        SEED_ORIGIN,
       );
     },
     objects() {

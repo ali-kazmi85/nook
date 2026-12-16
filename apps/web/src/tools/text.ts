@@ -9,6 +9,7 @@ import type * as Y from 'yjs';
 import type { Point } from '@/canvas/camera';
 import { objectAt } from '@/canvas/hitTest';
 import { roundHundredths as round } from '@/canvas/precision';
+import { historyFor } from '@/history/undoHistory';
 import { FONT_SIZES } from '@/canvas/selectionStyle';
 import { TEXT_LINE_HEIGHT } from '@/canvas/textMetrics';
 import type { ToolContext, ToolPointerEvent } from './tools';
@@ -35,20 +36,29 @@ export function newText(at: Point): Extract<NewBoardObject, { type: 'text' }> {
 
 /**
  * The text tool (T): a click adds a text box and opens it for typing, or opens the text
- * box under the pointer. Either way the rail goes back to select.
+ * box under the pointer. Either way the rail goes back to select. A new box is a draft
+ * in the undo history until editing ends (`discardIfEmpty`).
  */
 export function textPointerUp(event: ToolPointerEvent, context: ToolContext): void {
   if (event.button !== 0) return;
   const hit = objectAt(context.objects, event.world);
-  const id =
-    hit?.type === 'text' ? hit.id : createObject(context.doc, newText(event.world), LOCAL_ORIGIN);
+  let id = hit?.type === 'text' ? hit.id : null;
+  if (id === null) {
+    id = createObject(context.doc, newText(event.world), LOCAL_ORIGIN);
+    historyFor(context.doc).beginDraft(id);
+  }
   context.setTool('select');
   context.edit(id);
 }
 
-/** A text box left with no visible text when editing ends is removed. Returns whether it was. */
+/**
+ * Editing ended: a text box left with no visible text is removed. Returns whether it
+ * was. A draft removed this way leaves no undo step behind.
+ */
 export function discardIfEmpty(doc: Y.Doc, id: string): boolean {
   const object = getObject(doc, id);
-  if (object?.type !== 'text' || object.text.trim() !== '') return false;
-  return deleteObjects(doc, [id], LOCAL_ORIGIN) > 0;
+  const empty = object?.type === 'text' && object.text.trim() === '';
+  const removed = empty && deleteObjects(doc, [id], LOCAL_ORIGIN) > 0;
+  historyFor(doc).endDraft(id, removed);
+  return removed;
 }

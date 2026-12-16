@@ -8,6 +8,7 @@ import {
 import { Circle, Copy, MoveRight, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type * as Y from 'yjs';
+import { historyFor } from '@/history/undoHistory';
 import { commandKey } from '@/platform';
 import { rovingTarget } from '@/tools/rovingFocus';
 import { cachedObjectBounds } from './bounds';
@@ -202,9 +203,10 @@ export function SelectionToolbar({
     setSizesOpen(false);
   }
 
+  /** Each toolbar change is its own undo step. */
   function run(change: () => void) {
     try {
-      change();
+      historyFor(doc).step(change);
     } catch (error) {
       if (!(error instanceof BoardDocError)) throw error;
       onError(error);
