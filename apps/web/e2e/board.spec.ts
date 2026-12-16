@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { stubGateway } from './syncStub';
 
 /** The board route (PRD 3.3, 3.4, WB-05): join card, board metadata and the top bar. */
 
@@ -16,6 +17,7 @@ const toasts = (page: Page) => page.getByRole('region', { name: 'Notifications' 
 
 /** Serves `GET /api/boards/:slug` with the given board, or the given status. */
 async function mockLookup(page: Page, response: { displayName: string } | { status: number }) {
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) => {
     const slug = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? '');
     return 'status' in response
@@ -229,6 +231,7 @@ test('an unknown path goes to the landing page', async ({ page }) => {
 
 test('a failed lookup can be retried', async ({ page }) => {
   let calls = 0;
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     ++calls === 1
       ? route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'Down' } } })

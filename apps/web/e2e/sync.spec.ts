@@ -1,11 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import { createObject, getObjectsMap, SyncMessage } from '@nook/shared';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
-import pg from 'pg';
 import * as sync from 'y-protocols/sync';
 import * as Y from 'yjs';
+import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
 
 /**
  * The gateway's wire protocol through real browsers: each participant is its own
@@ -14,26 +13,7 @@ import * as Y from 'yjs';
  * provider is covered by realtime.spec.ts.
  */
 
-const databaseUrl = process.env.DATABASE_URL;
-const isLocalDb = (url: string | undefined) =>
-  !!url && ['localhost', '127.0.0.1'].includes(new URL(url).hostname);
-
-test.skip(
-  !isLocalDb(databaseUrl) && !process.env.CI,
-  'needs a local, migrated DATABASE_URL (CI provides one)',
-);
-
-async function createBoard(): Promise<string> {
-  const slug = `e2e-${randomUUID().slice(0, 8)}`;
-  const client = new pg.Client({ connectionString: databaseUrl });
-  await client.connect();
-  try {
-    await client.query('INSERT INTO boards (slug, display_name) VALUES ($1, $1)', [slug]);
-  } finally {
-    await client.end();
-  }
-  return slug;
-}
+test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
 
 type E2EWindow = Window & { nook: { ws: WebSocket; frames: number[][] } };
 

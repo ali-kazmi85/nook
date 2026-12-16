@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { stubGateway } from './syncStub';
 
 /**
  * WebKit smoke for Safari's pinch events. Playwright can't drive a real trackpad or
@@ -21,6 +22,7 @@ const camera = (page: Page) =>
   );
 
 async function openBoard(page: Page) {
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug: 'safari', displayName: 'Safari' } }),
   );

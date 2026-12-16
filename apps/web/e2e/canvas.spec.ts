@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { NewBoardObject } from '@nook/shared';
+import { stubGateway } from './syncStub';
 
 /** The canvas stage (CAN-01, CAN-08): pan, zoom, zoom controls and fit-to-content. */
 
@@ -32,6 +33,7 @@ const seed = (page: Page, objects: NewBoardObject[]) =>
   );
 
 async function openBoard(page: Page) {
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug: 'canvas', displayName: 'Canvas' } }),
   );

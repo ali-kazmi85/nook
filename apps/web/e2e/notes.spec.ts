@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
 import { expectNoteTextRemeasuredAfterFontLoad } from './fontRemeasure';
+import { stubGateway } from './syncStub';
 
 /** Sticky notes (#12): creating, editing in place, persistence and how they look. */
 
@@ -60,6 +61,7 @@ async function openBoard(
   slug = 'notes',
   { waitUntil = 'load' }: { waitUntil?: 'load' | 'domcontentloaded' } = {},
 ) {
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug, displayName: 'Notes' } }),
   );

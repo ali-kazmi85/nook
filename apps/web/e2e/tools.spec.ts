@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { stubGateway } from './syncStub';
 
 /** The tool rail (#11): tools, their shortcuts and the active-tool state. */
 
@@ -35,6 +36,7 @@ const camera = (page: Page) =>
   page.evaluate(() => (window as unknown as HookedWindow).__nookTest.camera());
 
 async function openBoard(page: Page, { joined = true } = {}) {
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug: 'tools', displayName: 'Tools' } }),
   );
