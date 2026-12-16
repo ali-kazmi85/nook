@@ -19,6 +19,8 @@ export interface NookTestHooks {
   /** The board's objects as the doc holds them, back to front. */
   objects(): BoardObject[];
   camera(): Camera;
+  /** Ids of the selected objects. */
+  selection(): readonly string[];
   /** Resolves once every doc change so far is written to IndexedDB. */
   persisted(): Promise<void>;
 }
@@ -32,6 +34,7 @@ declare global {
 const enabled = import.meta.env.VITE_TEST_HOOKS === 'true';
 let doc: Y.Doc | null = null;
 let camera: Camera | null = null;
+let selection: readonly string[] = [];
 let persistence: IndexeddbPersistence | null = null;
 
 /** IndexedDB runs read-write transactions on a store in order, so an empty one ends last. */
@@ -63,6 +66,9 @@ function install(): void {
       if (!camera) throw new Error('No canvas is mounted');
       return camera;
     },
+    selection() {
+      return selection;
+    },
     persisted() {
       if (!persistence) return Promise.reject(new Error('No board is open'));
       return flush(persistence);
@@ -85,5 +91,11 @@ export function exposeCameraForTests(current: Camera): void {
 export function exposePersistenceForTests(current: IndexeddbPersistence): void {
   if (!enabled) return;
   persistence = current;
+  install();
+}
+
+export function exposeSelectionForTests(current: readonly string[]): void {
+  if (!enabled) return;
+  selection = current;
   install();
 }

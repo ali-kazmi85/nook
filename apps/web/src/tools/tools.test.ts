@@ -1,15 +1,9 @@
 import { createObject, getObjectsSorted } from '@nook/shared';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
+import { testToolContext } from '@/test/toolContext';
 import { createNote } from './sticky';
-import {
-  DEFAULT_TOOL,
-  toolById,
-  TOOLS,
-  type ToolContext,
-  type ToolId,
-  type ToolPointerEvent,
-} from './tools';
+import { DEFAULT_TOOL, toolById, TOOLS, type ToolPointerEvent } from './tools';
 
 describe('TOOLS', () => {
   it('lists the rail tools in design order', () => {
@@ -42,17 +36,8 @@ describe('TOOLS', () => {
 
 describe('tool handlers', () => {
   function context(doc = new Y.Doc()) {
-    const edited: string[] = [];
-    const tools: ToolId[] = [];
-    const ctx: ToolContext = {
-      doc,
-      get objects() {
-        return getObjectsSorted(doc);
-      },
-      edit: (id) => edited.push(id),
-      setTool: (id) => tools.push(id),
-    };
-    return { doc, ctx, edited, tools };
+    const { ctx, state } = testToolContext(doc);
+    return { doc, ctx, edited: state.edited, tools: state.tools };
   }
 
   const at = (x: number, y: number, button = 0): ToolPointerEvent => ({

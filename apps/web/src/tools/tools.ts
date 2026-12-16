@@ -1,7 +1,9 @@
-import type { BoardObject } from '@nook/shared';
+import type { BoardDocError, BoardObject } from '@nook/shared';
 import type * as Y from 'yjs';
-import type { Point } from '@/canvas/camera';
+import type { Bounds, Point } from '@/canvas/camera';
 import { objectAt } from '@/canvas/hitTest';
+import type { PreviewObjects } from '@/canvas/liveEdit';
+import { createSelectHandlers } from './select';
 import { createNote } from './sticky';
 
 export type ToolId =
@@ -24,6 +26,15 @@ export interface ToolContext {
   /** Opens the in-place editor for an object's text. */
   edit(id: string): void;
   setTool(id: ToolId): void;
+  /** Ids of the selected objects. */
+  selection: readonly string[];
+  select(ids: readonly string[]): void;
+  /** Draws the selection marquee (world coordinates), or removes it. */
+  showMarquee(marquee: Bounds | null): void;
+  /** Shows a gesture's objects in place of the doc's until it ends (`LiveEdit`). */
+  preview: PreviewObjects;
+  /** A change made outside a handler (a throttled live edit) was refused by the doc. */
+  fail(error: BoardDocError): void;
 }
 
 /**
@@ -72,6 +83,7 @@ export const TOOLS: readonly Tool[] = [
     label: 'Select',
     shortcut: 'V',
     cursor: 'default',
+    ...createSelectHandlers(),
     onDoubleClick: selectDoubleClick,
   },
   { id: 'hand', label: 'Hand', shortcut: 'H', cursor: 'grab' },

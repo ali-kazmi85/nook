@@ -1,9 +1,11 @@
 import type { BoardDocError, BoardObject } from '@nook/shared';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import type Konva from 'konva';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Layer, Stage } from 'react-konva';
 import type * as Y from 'yjs';
 import { cachedObjectBounds, contentBounds, intersects } from './bounds';
 import {
+  type Bounds,
   fitBounds,
   INITIAL_CAMERA,
   steppedZoom,
@@ -11,6 +13,7 @@ import {
   visibleWorldBounds,
   zoomAt,
   type Camera,
+  type Point,
   type Size,
 } from './camera';
 import { useToast } from '@/components/toaster';
@@ -21,9 +24,11 @@ import { isTypingTarget, zoomShortcut } from './gestures';
 import { NoteEditor, type StopEditingReason } from './NoteEditor';
 import { NOTE_FONT, ObjectShape } from './ObjectShape';
 import { createListStabilizer } from './stableList';
+import { SelectionLayer } from './SelectionLayer';
 import { exposeCameraForTests } from './testHooks';
 import { useFontsVersion } from './useFontsVersion';
 import { usePanZoom } from './usePanZoom';
+import { useSelection } from './useSelection';
 import { useToolPointer } from './useToolPointer';
 import { useYObjects } from './useYObjects';
 import { ZoomControls } from './ZoomControls';
@@ -112,21 +117,62 @@ export function BoardCanvas({
   const fontsVersion = useFontsVersion(NOTE_FONT);
   const toast = useToast();
   const { spaceHeld, panning } = usePanZoom(element, camera, setCamera, tool === 'hand');
-  const context = useMemo<ToolContext>(
-    () => ({ doc, objects, edit: onEdit, setTool: onToolChange }),
-    [doc, objects, onEdit, onToolChange],
-  );
   const showError = useCallback(
     (error: BoardDocError) => toast.show(boardDocErrorMessage(error), { tone: 'error' }),
     [toast],
   );
+  const selecting = interactive && tool === 'select';
+  const { selection, select } = useSelection({
+    doc,
+    objects,
+    shortcuts: selecting && editingId === null,
+    onError: showError,
+  });
+  const [marquee, setMarquee] = useState<Bounds | null>(null);
+  const [preview, setPreview] = useState<ReadonlyMap<string, BoardObject> | null>(null);
+  const transformer = useRef<Konva.Transformer>(null);
+  const context = useMemo<ToolContext>(
+    () => ({
+      doc,
+      objects,
+      edit: onEdit,
+      setTool: onToolChange,
+      selection,
+      select,
+      showMarquee: setMarquee,
+      preview: setPreview,
+      fail: showError,
+    }),
+    [doc, objects, onEdit, onToolChange, selection, select, showError],
+  );
+  const claimedByCanvas = useCallback((screen: Point) => {
+    const handles = transformer.current;
+    const shape = handles?.getStage()?.getIntersection(screen);
+    return shape != null && shape.getParent() === handles;
+  }, []);
   useToolPointer(interactive ? element : null, {
     camera,
     tool,
     spaceHeld,
     context,
     onError: showError,
+    claimedByCanvas,
   });
+
+  // Other tools and the note editor work without a selection.
+  useEffect(() => {
+    if (!selecting || editingId !== null) select([]);
+  }, [selecting, editingId, select]);
+
+  /** The objects as drawn: the doc's, with a gesture in progress shown on top. */
+  const drawn = useMemo(
+    () => (preview ? objects.map((object) => preview.get(object.id) ?? object) : objects),
+    [objects, preview],
+  );
+  const selected = useMemo(() => {
+    const ids = new Set(selection);
+    return drawn.filter((object) => ids.has(object.id));
+  }, [drawn, selection]);
 
   const editing = useMemo(() => {
     const object = editingId ? objects.find((candidate) => candidate.id === editingId) : null;
@@ -177,8 +223,8 @@ export function BoardCanvas({
       maxX: view.maxX + margin,
       maxY: view.maxY + margin,
     };
-    return stableVisible(objects.filter((object) => intersects(cachedObjectBounds(object), area)));
-  }, [objects, camera, size, stableVisible]);
+    return stableVisible(drawn.filter((object) => intersects(cachedObjectBounds(object), area)));
+  }, [drawn, camera, size, stableVisible]);
 
   const detail = camera.zoom >= DETAIL_ZOOM;
   const cursor = panning ? 'grabbing' : spaceHeld ? 'grab' : toolById(tool).cursor;
@@ -202,6 +248,17 @@ export function BoardCanvas({
               textKey={fontsVersion}
             />
           </Layer>
+          {interactive && (
+            <SelectionLayer
+              doc={doc}
+              camera={camera}
+              selected={selected}
+              marquee={marquee}
+              preview={setPreview}
+              onError={showError}
+              transformer={transformer}
+            />
+          )}
         </Stage>
       )}
       {interactive && editing && (

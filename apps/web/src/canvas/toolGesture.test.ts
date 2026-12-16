@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
-import * as Y from 'yjs';
-import type { Tool, ToolContext, ToolPointerEvent } from '@/tools/tools';
+import { describe, expect, it } from 'vitest';
+import { testToolContext } from '@/test/toolContext';
+import type { Tool, ToolPointerEvent } from '@/tools/tools';
 import { ToolGesture } from './toolGesture';
 
-const context: ToolContext = { doc: new Y.Doc(), objects: [], edit: vi.fn(), setTool: vi.fn() };
+const { ctx: context } = testToolContext();
 
 const at = (pointerId = 1): ToolPointerEvent => ({
   pointerId,
