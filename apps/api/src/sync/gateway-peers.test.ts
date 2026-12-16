@@ -193,15 +193,18 @@ describe('gateway with no other instance on the board (#36)', () => {
       });
       const a = await joined(first);
 
+      // Silent: no presence that would tell the first instance about the second.
       const started = performance.now();
-      const b = await joined(second);
+      await connect(second);
       expect(performance.now() - started).toBeGreaterThanOrEqual(140);
       addNote(a.doc, 'skipped');
       await settle(1_100);
       addNote(a.doc, 'probe');
 
-      await b.until(() => noteTexts(b.doc).includes('probe'));
-      await b.until(() => noteTexts(b.doc).includes('skipped'));
+      // A client joining now syncs from the second instance's live doc.
+      const late = await joined(second);
+      await late.until(() => noteTexts(late.doc).includes('probe'));
+      await late.until(() => noteTexts(late.doc).includes('skipped'));
     });
 
     it('when the hello arrives after the reply timeout, as soon as it arrives', async () => {
@@ -216,10 +219,12 @@ describe('gateway with no other instance on the board (#36)', () => {
       });
       const a = await joined(first);
 
-      const b = await joined(second);
+      await connect(second);
       addNote(a.doc, 'in the gap');
+      await settle(500);
 
-      await b.until(() => noteTexts(b.doc).includes('in the gap'));
+      const late = await joined(second);
+      await late.until(() => noteTexts(late.doc).includes('in the gap'));
     });
   });
 
