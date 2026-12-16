@@ -117,3 +117,15 @@ export function fitBounds(bounds: Bounds, viewport: Size, padding = FIT_PADDING)
 export function zoomLabel(zoom: number): string {
   return `${Math.round(zoom * 100)}%`;
 }
+
+/**
+ * CSS transform (with `transform-origin: 0 0`) that lays a DOM overlay over an object
+ * drawn at `x`/`y` with `rotation` degrees, matching Konva's transform for the node.
+ */
+export function overlayTransform(
+  camera: Camera,
+  object: { x: number; y: number; rotation: number },
+): string {
+  const { x, y } = worldToScreen(camera, object);
+  return `translate(${x}px, ${y}px) rotate(${object.rotation}deg) scale(${camera.zoom})`;
+}

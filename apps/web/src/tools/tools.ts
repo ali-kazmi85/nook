@@ -1,4 +1,8 @@
+import type { BoardObject } from '@nook/shared';
+import type * as Y from 'yjs';
 import type { Point } from '@/canvas/camera';
+import { objectAt } from '@/canvas/hitTest';
+import { createNote } from './sticky';
 
 export type ToolId =
   'select' | 'hand' | 'pen' | 'eraser' | 'text' | 'sticky' | 'rectangle' | 'arrow';
@@ -10,6 +14,16 @@ export interface ToolPointerEvent {
   screen: Point;
   world: Point;
   shiftKey: boolean;
+}
+
+/** What a tool can read and do while handling a canvas event. */
+export interface ToolContext {
+  doc: Y.Doc;
+  /** The board's objects, back to front. */
+  objects: readonly BoardObject[];
+  /** Opens the in-place editor for an object's text. */
+  edit(id: string): void;
+  setTool(id: ToolId): void;
 }
 
 /**
@@ -24,19 +38,53 @@ export interface Tool {
   shortcut: string;
   /** CSS cursor over the canvas while the tool is active. */
   cursor: string;
-  onPointerDown?(event: ToolPointerEvent): void;
-  onPointerMove?(event: ToolPointerEvent): void;
-  onPointerUp?(event: ToolPointerEvent): void;
+  onPointerDown?(event: ToolPointerEvent, context: ToolContext): void;
+  onPointerMove?(event: ToolPointerEvent, context: ToolContext): void;
+  onPointerUp?(event: ToolPointerEvent, context: ToolContext): void;
+  /**
+   * The gesture ended without a release on the canvas: released over the rail, top
+   * bar or a control, outside the window, cancelled by the browser, or turned into a
+   * pinch. Tools drop any half-made state here.
+   */
+  onPointerCancel?(event: ToolPointerEvent, context: ToolContext): void;
+  onDoubleClick?(event: ToolPointerEvent, context: ToolContext): void;
+}
+
+/** Double-click: edit the note under the pointer, or add a note on empty canvas (T12). */
+function selectDoubleClick(event: ToolPointerEvent, context: ToolContext): void {
+  const hit = objectAt(context.objects, event.world);
+  if (hit?.type === 'sticky') context.edit(hit.id);
+  else if (!hit) context.edit(createNote(context.doc, event.world));
+}
+
+/** A click adds a note there and opens it for typing; the rail goes back to select. */
+function stickyPointerUp(event: ToolPointerEvent, context: ToolContext): void {
+  if (event.button !== 0) return;
+  const id = createNote(context.doc, event.world);
+  context.setTool('select');
+  context.edit(id);
 }
 
 /** The rail's tools, in design order (design system, "Left tool rail"). */
 export const TOOLS: readonly Tool[] = [
-  { id: 'select', label: 'Select', shortcut: 'V', cursor: 'default' },
+  {
+    id: 'select',
+    label: 'Select',
+    shortcut: 'V',
+    cursor: 'default',
+    onDoubleClick: selectDoubleClick,
+  },
   { id: 'hand', label: 'Hand', shortcut: 'H', cursor: 'grab' },
   { id: 'pen', label: 'Pen', shortcut: 'P', cursor: 'crosshair' },
   { id: 'eraser', label: 'Eraser', shortcut: 'E', cursor: 'cell' },
   { id: 'text', label: 'Text', shortcut: 'T', cursor: 'text' },
-  { id: 'sticky', label: 'Sticky note', shortcut: 'S', cursor: 'crosshair' },
+  {
+    id: 'sticky',
+    label: 'Sticky note',
+    shortcut: 'S',
+    cursor: 'crosshair',
+    onPointerUp: stickyPointerUp,
+  },
   { id: 'rectangle', label: 'Rectangle', shortcut: 'R', cursor: 'crosshair' },
   { id: 'arrow', label: 'Arrow', shortcut: 'A', cursor: 'crosshair' },
 ];

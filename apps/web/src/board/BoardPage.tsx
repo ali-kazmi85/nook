@@ -1,11 +1,10 @@
 import { participantColor } from '@nook/shared';
-import { useEffect, useRef, useState } from 'react';
-import * as Y from 'yjs';
+import { useCallback, useRef, useState } from 'react';
 import type { Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
 import { BoardCanvas } from '@/canvas/BoardCanvas';
-import { exposeDocForTests } from '@/canvas/testHooks';
+import type { StopEditingReason } from '@/canvas/NoteEditor';
 import { requestFailureMessage } from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { participantId } from '@/session/participantId';
@@ -15,6 +14,7 @@ import { useToolShortcuts } from '@/tools/useToolShortcuts';
 import { BoardNotice } from './BoardNotice';
 import { BoardTopBar } from './BoardTopBar';
 import { JoinCard } from './JoinCard';
+import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
 import styles from './BoardPage.module.css';
 
@@ -26,10 +26,10 @@ export function BoardPage({ slug }: { slug: string }) {
   const [displayName, setDisplayName] = useState(loadSessionDisplayName);
   const [selfId] = useState(() => participantId());
   const { state, retry, create } = useBoardInfo(slug);
-  // A local doc until the sync client (#20) connects it to the board.
-  const [doc] = useState(() => new Y.Doc());
+  const doc = useBoardDoc(slug);
   const canvas = useRef<HTMLElement>(null);
   const [tool, setTool] = useState<ToolId>(DEFAULT_TOOL);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const joined = displayName !== '';
   const title = state.status === 'ready' ? state.board.displayName : slug;
   const participants: Participant[] = joined
@@ -37,9 +37,13 @@ export function BoardPage({ slug }: { slug: string }) {
     : [];
 
   const interactive = joined && state.status === 'ready';
-  useToolShortcuts({ enabled: interactive, onTool: setTool });
+  useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
 
-  useEffect(() => exposeDocForTests(doc), [doc]);
+  const stopEditing = useCallback((reason: StopEditingReason) => {
+    setEditingId(null);
+    // Escape hands the keyboard back to the board, so shortcuts work again.
+    if (reason === 'escape') canvas.current?.focus();
+  }, []);
 
   function join(name: string) {
     saveDisplayName(name);
@@ -58,7 +62,15 @@ export function BoardPage({ slug }: { slug: string }) {
           aria-label="Board"
           aria-busy={state.status === 'loading'}
         >
-          <BoardCanvas doc={doc} interactive={interactive} tool={tool} />
+          <BoardCanvas
+            doc={doc}
+            interactive={interactive}
+            tool={tool}
+            onToolChange={setTool}
+            editingId={editingId}
+            onEdit={setEditingId}
+            onStopEditing={stopEditing}
+          />
           {interactive && <ToolRail tool={tool} onToolChange={setTool} />}
           <BoardState slug={slug} state={state} retry={retry} create={create} />
         </main>

@@ -1,5 +1,11 @@
 import { clampZoom, panBy, wheelZoomFactor, zoomAt, type Camera, type Point } from './camera';
 
+/** A pointer's position relative to the element's top-left corner, in CSS pixels. */
+export function localPoint(element: Element, event: { clientX: number; clientY: number }): Point {
+  const rect = element.getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
 /** Pixels per line for wheel events reported in lines (Firefox with a mouse wheel). */
 const LINE_HEIGHT = 16;
 

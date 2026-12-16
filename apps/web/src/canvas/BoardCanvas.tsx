@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { BoardDocError, BoardObject } from '@nook/shared';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Layer, Stage } from 'react-konva';
 import type * as Y from 'yjs';
 import { cachedObjectBounds, contentBounds, intersects } from './bounds';
@@ -12,12 +13,18 @@ import {
   type Camera,
   type Size,
 } from './camera';
-import { DEFAULT_TOOL, toolById, type ToolId } from '@/tools/tools';
+import { useToast } from '@/components/toaster';
+import { boardDocErrorMessage } from '@/messages';
+import { DEFAULT_TOOL, toolById, type ToolContext, type ToolId } from '@/tools/tools';
 import { DotGrid } from './DotGrid';
 import { isTypingTarget, zoomShortcut } from './gestures';
-import { ObjectShape } from './ObjectShape';
+import { NoteEditor, type StopEditingReason } from './NoteEditor';
+import { NOTE_FONT, ObjectShape } from './ObjectShape';
+import { createListStabilizer } from './stableList';
 import { exposeCameraForTests } from './testHooks';
+import { useFontsVersion } from './useFontsVersion';
 import { usePanZoom } from './usePanZoom';
+import { useToolPointer } from './useToolPointer';
 import { useYObjects } from './useYObjects';
 import { ZoomControls } from './ZoomControls';
 import styles from './BoardCanvas.module.css';
@@ -46,20 +53,89 @@ export interface BoardCanvasProps {
   doc: Y.Doc;
   /** Show the zoom controls and take zoom shortcuts (the board is open and joined). */
   interactive: boolean;
-  /** The active tool: sets the canvas cursor; with the hand tool, primary drags pan. */
+  /** The active tool: sets the canvas cursor and gets the canvas's pointer events. */
   tool?: ToolId;
+  onToolChange?(tool: ToolId): void;
+  /** The object whose text is open in the in-place editor, if any. */
+  editingId?: string | null;
+  onEdit?(id: string): void;
+  onStopEditing?(reason: StopEditingReason): void;
 }
+
+const ignore = () => undefined;
+
+interface ObjectListProps {
+  objects: readonly BoardObject[];
+  detail: boolean;
+  editingId: string | null;
+  textKey: number;
+}
+
+/**
+ * The visible objects. Memoized as a whole: while panning over an unchanged visible
+ * set, only the layer's transform changes and React skips every shape.
+ */
+const ObjectList = memo(function ObjectList({
+  objects,
+  detail,
+  editingId,
+  textKey,
+}: ObjectListProps) {
+  return objects.map((object) => (
+    <ObjectShape
+      key={object.id}
+      object={object}
+      detail={detail}
+      editing={object.id === editingId}
+      textKey={textKey}
+    />
+  ));
+});
 
 /**
  * The infinite canvas (CAN-01, CAN-08): a react-konva stage filling the board area,
  * rendering the board doc's objects through a local camera that is never synced.
  */
-export function BoardCanvas({ doc, interactive, tool = DEFAULT_TOOL }: BoardCanvasProps) {
+export function BoardCanvas({
+  doc,
+  interactive,
+  tool = DEFAULT_TOOL,
+  onToolChange = ignore,
+  editingId = null,
+  onEdit = ignore,
+  onStopEditing = ignore,
+}: BoardCanvasProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const size = useElementSize(element);
   const [camera, setCamera] = useState<Camera>(INITIAL_CAMERA);
   const objects = useYObjects(doc);
+  const fontsVersion = useFontsVersion(NOTE_FONT);
+  const toast = useToast();
   const { spaceHeld, panning } = usePanZoom(element, camera, setCamera, tool === 'hand');
+  const context = useMemo<ToolContext>(
+    () => ({ doc, objects, edit: onEdit, setTool: onToolChange }),
+    [doc, objects, onEdit, onToolChange],
+  );
+  const showError = useCallback(
+    (error: BoardDocError) => toast.show(boardDocErrorMessage(error), { tone: 'error' }),
+    [toast],
+  );
+  useToolPointer(interactive ? element : null, {
+    camera,
+    tool,
+    spaceHeld,
+    context,
+    onError: showError,
+  });
+
+  const editing = useMemo(() => {
+    const object = editingId ? objects.find((candidate) => candidate.id === editingId) : null;
+    return object?.type === 'sticky' ? object : null;
+  }, [objects, editingId]);
+  // The note went away (deleted elsewhere) while it was open: close the editor.
+  useEffect(() => {
+    if (editingId && !editing) onStopEditing('blur');
+  }, [editingId, editing, onStopEditing]);
 
   const zoomTo = useCallback(
     (zoom: (current: number) => number) => {
@@ -90,8 +166,9 @@ export function BoardCanvas({ doc, interactive, tool = DEFAULT_TOOL }: BoardCanv
 
   useEffect(() => exposeCameraForTests(camera), [camera]);
 
+  const [stableVisible] = useState(() => createListStabilizer<BoardObject>());
   const visible = useMemo(() => {
-    if (!size) return [];
+    if (!size) return stableVisible([]);
     const view = visibleWorldBounds(camera, size);
     const margin = CULL_MARGIN / camera.zoom;
     const area = {
@@ -100,8 +177,8 @@ export function BoardCanvas({ doc, interactive, tool = DEFAULT_TOOL }: BoardCanv
       maxX: view.maxX + margin,
       maxY: view.maxY + margin,
     };
-    return objects.filter((object) => intersects(cachedObjectBounds(object), area));
-  }, [objects, camera, size]);
+    return stableVisible(objects.filter((object) => intersects(cachedObjectBounds(object), area)));
+  }, [objects, camera, size, stableVisible]);
 
   const detail = camera.zoom >= DETAIL_ZOOM;
   const cursor = panning ? 'grabbing' : spaceHeld ? 'grab' : toolById(tool).cursor;
@@ -118,11 +195,17 @@ export function BoardCanvas({ doc, interactive, tool = DEFAULT_TOOL }: BoardCanv
             scaleY={camera.zoom}
             listening={false}
           >
-            {visible.map((object) => (
-              <ObjectShape key={object.id} object={object} detail={detail} />
-            ))}
+            <ObjectList
+              objects={visible}
+              detail={detail}
+              editingId={editing?.id ?? null}
+              textKey={fontsVersion}
+            />
           </Layer>
         </Stage>
+      )}
+      {interactive && editing && (
+        <NoteEditor doc={doc} note={editing} camera={camera} onStop={onStopEditing} />
       )}
       {interactive && (
         <ZoomControls

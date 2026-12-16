@@ -27,3 +27,4 @@ export {
   type DocUpdateError,
   type ValidateDocUpdateResult,
 } from './validateUpdate';
+export { diffText, editObjectText, type TextEdit } from './text';
