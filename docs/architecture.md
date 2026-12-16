@@ -62,6 +62,8 @@ Implemented by #19 (`apps/api/src/sync/`):
 - **Admission**: normalized slug (400), at most 8 open sockets per IP per instance (429), connection rate limit (429), board must exist (404). The upgrade never creates boards; that's the boards API (#6).
 - **Still preview-only.** The limits are per connection or per instance, and every awareness frame is an Upstash PUBLISH. A few hundred sockets spread over instances could exhaust the shared monthly quota in minutes, and no production client connects yet (#20, #46). This matches the T04 conclusion that cursor traffic must be coalesced and single-instance boards must skip Redis before real use. The production gate is lifted only once awareness coalescing (#52), the single-instance PUBLISH skip (#36) and a cross-instance cap on concurrent sockets per IP exist.
 
+Implemented by #46 (`apps/web/src/sync/heartbeat.ts`, client side of point 7; the gateway side came with #19): `startHeartbeat(socket, { onDead })` sends `[4]` every 10 s once the socket is open. Any inbound frame counts as a sign of life. After 25 s with nothing received, and with a heartbeat unanswered for at least 15 s (so a background tab whose timers fire late isn't mistaken for a dead socket), it calls `close(4408, 'heartbeat timeout')` and `onDead`. A dead connection may never fire `close`, so the sync provider (#20) treats `onDead` as the disconnect and reconnects with its normal backoff.
+
 ### ADR-004: Persistence: append-only update log plus snapshots. *Accepted*
 Tables (Drizzle, Neon):
 - `boards(id uuid pk, slug text unique, display_name text, created_at, updated_at, last_seq bigint)`
