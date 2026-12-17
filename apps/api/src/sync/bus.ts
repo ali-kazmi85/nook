@@ -223,7 +223,7 @@ export function createRedisBusFromClients(
 
   // ioredis emits 'ready' after it has resent the commands a drop interrupted.
   subscriber.on('ready', () => {
-    for (const channel of abandoned) if (!handlers.has(channel)) forget(channel);
+    for (const channel of abandoned) forget(channel);
     if (resubscribing) resubscribe(connection);
   });
 
