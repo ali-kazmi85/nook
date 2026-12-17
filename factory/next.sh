@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Picks the next factory task deterministically.
-# Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"..."}
+# Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"...","criteria":true|false}
+#   criteria (resume/ready only) - the body has an acceptance-criteria heading
+#             ("## Acceptance criteria" or "**Acceptance criteria**") followed by a list item.
+#             false means the builder must post proposed criteria before building.
 #   resume  - an issue is already labeled factory:in-progress (a previous run didn't finish)
 #   ready   - highest-priority open factory issue (factory:p1 > p2 > p3; unlabeled = p2),
 #             lowest number first within a priority, not blocked, awaiting triage or
@@ -16,10 +19,11 @@ closed=$(gh issue list --label factory --state closed --limit 300 --json number 
 jq -c --argjson closed "$closed" '
   def labels: [.labels[].name];
   def prio: (labels | if index("factory:p1") then 1 elif index("factory:p3") then 3 else 2 end);
+  def criteria: (.body // "") | test("(?m)^(#{1,6}[ \\t]*|\\*\\*)acceptance criteria(\\*\\*)?[ \\t:]*\\r?\\n\\s*([-*]|[0-9]+\\.)[ \\t]+\\S"; "i");
   def deps: ((.body | capture("(?m)^\\*\\*Depends on:\\*\\*(?<d>.*)$").d // "") | [scan("#([0-9]+)")[] | tonumber]);
   (sort_by(.number)) as $open
   | ($open | map(select(labels | index("factory:in-progress"))) | first) as $wip
-  | if $wip then {status:"resume", number:$wip.number, title:$wip.title}
+  | if $wip then {status:"resume", number:$wip.number, title:$wip.title, criteria:($wip | criteria)}
     elif ($open | length) == 0 then {status:"empty"}
     else
       ($open
@@ -27,7 +31,7 @@ jq -c --argjson closed "$closed" '
         | map(select(deps | all(. as $d | $closed | index($d))))
         | sort_by(prio, .number)
         | first) as $next
-      | if $next then {status:"ready", number:$next.number, title:$next.title}
+      | if $next then {status:"ready", number:$next.number, title:$next.title, criteria:($next | criteria)}
         else {status:"blocked", open: ($open | map(.number))} end
     end
 ' <<<"$open_json"

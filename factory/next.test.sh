@@ -34,6 +34,12 @@ check "triage and blocked are skipped" '"number":3' '[]' "$(issue 9 'factory:p1 
 check "awaiting human merge is skipped" '"number":3' '[]' "$(issue 9 'factory:p1 factory:needs-human-merge')" "$(issue 3 factory:p3)"
 check "only awaiting human merge → blocked" '"status":"blocked"' '[]' "$(issue 9 factory:needs-human-merge)"
 check "in-progress resumes regardless of priority" '"status":"resume","number":12' '[]' "$(issue 9 factory:p1)" "$(issue 12 'factory:p3 factory:in-progress')"
+check "## Acceptance criteria with a list → criteria true" '"criteria":true' '[]' "$(issue 3 '' '**Depends on:** none\n\n## Acceptance criteria\n- [ ] it works')"
+check "**Acceptance criteria** with a list → criteria true" '"criteria":true' '[]' "$(issue 3 '' 'Intro\n**Acceptance criteria**\n\n1. it works')"
+check "no criteria section → criteria false" '"criteria":false' '[]' "$(issue 3 '' '**Depends on:** none\n\nPossible approach: do it.')"
+check "criteria heading with no list → criteria false" '"criteria":false' '[]' "$(issue 3 '' '## Acceptance criteria\nTBD')"
+check "criteria mentioned in prose only → criteria false" '"criteria":false' '[]' "$(issue 3 '' 'Add acceptance criteria:\n- later')"
+check "resume reports criteria too" '"status":"resume","number":12,"title":"t12","criteria":false' '[]' "$(issue 12 factory:in-progress 'no list')"
 check "only waiting issues → blocked" '"status":"blocked"' '[]' "$(issue 9 factory:blocked)"
 echo '[]' > "$tmp/open.json"
 out=$(PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED='[]' "$here/next.sh")
