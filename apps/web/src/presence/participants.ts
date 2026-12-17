@@ -1,13 +1,9 @@
-import {
-  cursorSchema,
-  participantIdentitySchema,
-  type ParticipantColor,
-  type ParticipantIdentity,
-} from '@nook/shared';
+import type { ParticipantColor, ParticipantIdentity } from '@nook/shared';
 import type { Awareness } from 'y-protocols/awareness';
 import type { Participant } from '@/components/AvatarStack';
 import type { Point } from '@/canvas/camera';
 import { SELF_COLOR, SHARED_COLORS, pickParticipantColor } from './colors';
+import { parsedState } from './parsedState';
 
 /** Someone else's tab on the board, once it has joined (published who it is). */
 export interface RemotePresence extends ParticipantIdentity {
@@ -31,10 +27,8 @@ export function remotePresences(awareness: Awareness): RemotePresence[] {
   const result: RemotePresence[] = [];
   for (const [clientId, state] of awareness.getStates()) {
     if (clientId === awareness.clientID) continue;
-    const identity = participantIdentitySchema.safeParse(state);
-    if (!identity.success) continue;
-    const cursor = cursorSchema.safeParse((state as { cursor?: unknown }).cursor);
-    result.push({ ...identity.data, clientId, cursor: cursor.success ? cursor.data : null });
+    const { identity, cursor } = parsedState(state);
+    if (identity) result.push({ ...identity, clientId, cursor });
   }
   return result;
 }
@@ -62,10 +56,11 @@ export function participantsOf(
 }
 
 /**
- * The color this tab should publish. A first pick reuses the color of this participant's
- * other tab if there is one, else avoids colors others use. Afterwards the color is kept
- * unless someone else has it and wins the tie (lower awareness client id, the same rule
- * on every client, so two simultaneous joiners never both move), and a free color exists.
+ * The color this tab should publish. All of a participant's tabs follow the one with the
+ * lowest awareness client id (its lead), so they look the same. The lead picks first a
+ * color others don't use, then keeps it unless another participant has it and wins the
+ * tie (one of their tabs has a lower client id, the same rule on every client, so two
+ * simultaneous joiners never both move) and a free color exists.
  */
 export function resolveColor(
   current: ParticipantColor | null,
@@ -75,6 +70,13 @@ export function resolveColor(
 ): ParticipantColor {
   const others = remotes.filter((remote) => remote.participantId !== selfId);
   const taken = others.map((remote) => remote.color);
+  const lead = remotes
+    .filter((remote) => remote.participantId === selfId && remote.clientId < ownClientId)
+    .reduce<RemotePresence | null>(
+      (lowest, remote) => (lowest && lowest.clientId < remote.clientId ? lowest : remote),
+      null,
+    );
+  if (lead) return lead.color;
   if (current === null) {
     const twin = remotes.find((remote) => remote.participantId === selfId);
     return twin?.color ?? pickParticipantColor(taken);

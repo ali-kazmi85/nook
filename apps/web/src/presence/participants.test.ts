@@ -138,6 +138,24 @@ describe('resolveColor', () => {
     expect(resolveColor(null, full, 10, 'p-me')).toBe(sage);
   });
 
+  it('keeps one participant’s tabs in one color when someone else clashes with them', () => {
+    // Alice's tabs are clients 3 and 9; Bob (5) joined with her color at the same time.
+    const tab1 = remote(3, 'p-alice', sage);
+    const tab2 = remote(9, 'p-alice', sage);
+    const bob = remote(5, 'p-bob', sage);
+    const aliceColor = resolveColor(sage, [tab2, bob], tab1.clientId, 'p-alice');
+    const bobColor = resolveColor(sage, [tab1, tab2], bob.clientId, 'p-bob');
+    expect(resolveColor(sage, [tab1, bob], tab2.clientId, 'p-alice')).toBe(aliceColor);
+    expect(aliceColor).toBe(sage);
+    expect(bobColor).toBe(blue);
+  });
+
+  it('follows its lead tab (lowest client id) when that tab changes color', () => {
+    const lead = remote(3, 'p-alice', plum);
+    expect(resolveColor(sage, [lead, remote(1, 'p-bob', blue)], 9, 'p-alice')).toBe(plum);
+    expect(resolveColor(null, [remote(12, 'p-alice', ochre), lead], 9, 'p-alice')).toBe(plum);
+  });
+
   it('settles two tabs that joined with the same color: only the later client id moves', () => {
     const early = remote(3, 'p-early', sage);
     const late = remote(9, 'p-late', sage);
