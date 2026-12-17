@@ -9,7 +9,7 @@ Claude Code builds Nook one backlog task at a time. The main session acts as a t
 | Constitution | `CLAUDE.md` | Stack, rules and conventions loaded by every run |
 | Specs | `context/nook-prd.md`, `docs/design/*.png`, `docs/design-system.md`, `docs/architecture.md` | What to build, how it looks, and decisions already made (ADRs) |
 | Backlog | GitHub Issues labeled `factory` (source: `factory/backlog.md`) | Tasks with acceptance criteria and `**Depends on:** #n` lines |
-| Picker | `factory/next.sh` (tests: `factory/next.test.sh`) | Deterministic choice: resume in-progress work, otherwise the highest-priority open task whose deps are closed, lowest number first within a priority. Skips blocked, triage and needs-human-merge issues. Also reports whether the issue has an acceptance-criteria section |
+| Picker | `factory/next.sh` (tests: `factory/next.test.sh`) | Deterministic choice: resume in-progress work, otherwise the open task with the highest effective priority whose deps are closed (see [Labels](#labels) for priority and tie-breaks). Skips blocked, triage and needs-human-merge issues. Also reports whether the issue has an acceptance-criteria section |
 | Coordinator | `.claude/skills/next-task/SKILL.md` | The procedure: pick → builder → QA + review → PR → CI → merge → reflect (only after friction). It writes no code |
 | Proposals tracker | The pinned issue labelled `factory:proposals` | Improvements proposed by runs that hit friction, waiting for a human to approve or reject them. See [Reflection](#reflection) |
 | Builder | `.claude/agents/builder.md` | Fresh subagent per task. If the issue has no acceptance criteria, first posts proposed ones as an issue comment (or reports blocked if they need a product decision); QA and the reviewer then verify against that comment. Implements the issue with tests until the gates pass, runs a self-check (each criterion has a test whose assertion fails when its code path is broken, plus common review findings), and fixes findings routed back to it. It never pushes or merges |
@@ -38,7 +38,9 @@ Watch progress on the GitHub issues and PRs. Each issue gets the `factory:in-pro
 - `factory:needs-human-merge`: the PR changes the factory itself. CI and review have passed; a human reviews and merges it. The picker skips the issue until the merge closes it.
 - `factory:proposals`: only the pinned proposals tracker. It isn't a task.
 - `area:factory`: the task changes the factory itself (filed from a `process` proposal).
-- `factory:p1` / `factory:p2` / `factory:p3`: priority. `p1` runs before everything else that's ready, and `p3` runs last. Unlabelled counts as `p2`. Within a priority, lower issue numbers run first.
+- `factory:p1` / `factory:p2` / `factory:p3`: priority. `p1` runs before everything else that's ready, and `p3` runs last. Unlabelled counts as `p2`.
+  - **Label the feature; its prerequisites follow.** An open issue runs at its *effective* priority: the highest of its own and that of every open issue depending on it through `**Depends on:**` lines, directly or transitively. So a `p1` issue's unlabelled or `p3` prerequisites run as `p1`, and its own label never lowers an issue. Issues awaiting triage pass nothing down (nor through them); blocked issues do, since their prerequisites are what unblocks them. When an issue inherits its priority, the picker's output names the dependent in `inherited_from`.
+  - **Ties:** within a `p1` or `p3` priority, the issue whose label was applied first runs first. An inherited priority counts from when the dependent got its label. Issues without a label time, and every `p2` tie (explicit `p2` equals unlabelled), go by lowest issue number. The picker reads label times from the issue events API, only for the issues tied at the top.
 
 ## Steering
 
