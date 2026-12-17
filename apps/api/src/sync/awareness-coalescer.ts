@@ -15,6 +15,7 @@ export class AwarenessCoalescer {
   private readonly dirty = new Set<number>();
   private lastFlush = Number.NEGATIVE_INFINITY;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
   private readonly intervalMs: number;
   private readonly send: (clients: number[]) => void;
 
@@ -25,6 +26,7 @@ export class AwarenessCoalescer {
 
   /** Marks these clients' presence as changed, to be published within one interval. */
   add(clients: Iterable<number>): void {
+    if (this.closed) return;
     for (const id of clients) this.dirty.add(id);
     if (this.dirty.size === 0 || this.timer) return;
     const wait = this.lastFlush + this.intervalMs - performance.now();
@@ -43,8 +45,9 @@ export class AwarenessCoalescer {
     this.send(clients);
   }
 
-  /** Drops pending changes and the timer. */
+  /** Drops pending changes and the timer; later changes are ignored. */
   close(): void {
+    this.closed = true;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.dirty.clear();

@@ -77,6 +77,16 @@ describe('AwarenessCoalescer (#52)', () => {
     expect(sent).toEqual([[1]]);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('ignores changes after close, starting no timer', () => {
+    coalescer.close();
+
+    coalescer.add([1]);
+    vi.advanceTimersByTime(1_000);
+
+    expect(sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('encodeAwarenessChunks (#52)', () => {
