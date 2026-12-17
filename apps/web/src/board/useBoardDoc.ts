@@ -65,9 +65,9 @@ async function attachCache(slug: string, doc: Y.Doc): Promise<DocAttachment | nu
 
 /**
  * The board's Y.Doc, cached in IndexedDB (y-indexeddb) so it survives a reload and
- * works offline, and its Awareness. Until the sync client (#20) connects them, this
- * local copy is the whole board and presence reaches no one. The doc, its awareness
- * and its cache are destroyed together when the board closes.
+ * works offline, and its Awareness. `useBoardSync` keeps both in sync with everyone
+ * else on the board; edits made offline stay in the cache until it reconnects. The
+ * doc, its awareness and its cache are destroyed together when the board closes.
  */
 export function useBoardDoc(slug: string): BoardDoc {
   const [session] = useState(() => new BoardDocSession((doc) => attachCache(slug, doc)));

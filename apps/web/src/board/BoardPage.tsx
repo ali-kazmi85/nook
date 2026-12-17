@@ -1,12 +1,11 @@
-import { participantColor } from '@nook/shared';
-import { useCallback, useRef, useState } from 'react';
-import type { Participant } from '@/components/AvatarStack';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
 import { BoardCanvas } from '@/canvas/BoardCanvas';
 import type { StopEditingReason } from '@/canvas/TextEditor';
 import { requestFailureMessage } from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
+import { usePresence } from '@/presence/usePresence';
 import { participantId } from '@/session/participantId';
 import { ToolRail } from '@/tools/ToolRail';
 import { DEFAULT_TOOL, type ToolId } from '@/tools/tools';
@@ -17,6 +16,7 @@ import { BoardTopBar } from './BoardTopBar';
 import { JoinCard } from './JoinCard';
 import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
+import { SYNC_ENABLED, useBoardSync } from './useBoardSync';
 import styles from './BoardPage.module.css';
 
 /**
@@ -27,17 +27,25 @@ export function BoardPage({ slug }: { slug: string }) {
   const [displayName, setDisplayName] = useState(loadSessionDisplayName);
   const [selfId] = useState(() => participantId());
   const { state, retry, create } = useBoardInfo(slug);
-  const { doc, awareness } = useBoardDoc(slug);
+  const board = useBoardDoc(slug);
+  const { doc, awareness } = board;
   const canvas = useRef<HTMLElement>(null);
   const [tool, setTool] = useState<ToolId>(DEFAULT_TOOL);
   const [editingId, setEditingId] = useState<string | null>(null);
   const joined = displayName !== '';
   const title = state.status === 'ready' ? state.board.displayName : slug;
-  const participants: Participant[] = joined
-    ? [{ id: selfId, name: displayName, color: participantColor(0) }]
-    : [];
 
   const interactive = joined && state.status === 'ready';
+  const status = useBoardSync(slug, board, state.status === 'ready');
+  // Others' presence is known once the board has synced (the gateway sends it first),
+  // so this participant's color can avoid theirs. Without the gateway, nobody else is here.
+  const [synced, setSynced] = useState(false);
+  if (status === 'live' && !synced) setSynced(true);
+  const self = useMemo(
+    () => (joined ? { id: selfId, name: displayName } : null),
+    [joined, selfId, displayName],
+  );
+  const participants = usePresence(awareness, self, synced || !SYNC_ENABLED);
   useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
   const history = useUndo(doc, interactive);
 
@@ -56,7 +64,7 @@ export function BoardPage({ slug }: { slug: string }) {
   return (
     <div className={styles.page}>
       <div className={joined ? styles.shell : `${styles.shell} ${styles.blurred}`} inert={!joined}>
-        <BoardTopBar slug={slug} title={title} participants={participants} />
+        <BoardTopBar slug={slug} title={title} status={status} participants={participants} />
         <main
           ref={canvas}
           className={styles.canvas}
@@ -67,6 +75,7 @@ export function BoardPage({ slug }: { slug: string }) {
           <BoardCanvas
             doc={doc}
             awareness={awareness}
+            selfId={self?.id ?? null}
             interactive={interactive}
             tool={tool}
             onToolChange={setTool}

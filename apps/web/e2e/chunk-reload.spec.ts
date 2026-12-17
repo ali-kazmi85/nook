@@ -1,10 +1,12 @@
 import { expect, test } from '@playwright/test';
+import { stubGateway } from './syncStub';
 
 /**
  * A tab opened before a deploy asks for a board chunk that no longer exists. It
  * reloads once, then offers a Reload button instead of a blank page.
  */
 test('a missing board chunk reloads once, then offers Reload', async ({ page }) => {
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug: 'retro', displayName: 'Retro' } }),
   );

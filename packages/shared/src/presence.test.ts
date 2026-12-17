@@ -5,8 +5,9 @@ import { MAX_PRESENCE_STATE_BYTES, parsePresenceState } from './presence';
 describe('parsePresenceState', () => {
   it('accepts a typical presence state, extra fields, and null (left)', () => {
     const state = {
+      participantId: 'V1StGXR8_Z5jdHi6B-myT',
       name: 'Ada',
-      color: '#B44E29',
+      color: '#4D7958',
       cursor: { x: 1.5, y: -20 },
       selection: ['a1', 'b2'],
       editing: null,
@@ -25,6 +26,11 @@ describe('parsePresenceState', () => {
       '[]',
       JSON.stringify({ name: '' }),
       JSON.stringify({ name: 'x'.repeat(33) }),
+      JSON.stringify({ participantId: '' }),
+      JSON.stringify({ participantId: 'has spaces' }),
+      JSON.stringify({ participantId: 'x'.repeat(65) }),
+      JSON.stringify({ color: '#123456' }),
+      JSON.stringify({ color: 'url(https://example.com/pixel)' }),
       JSON.stringify({ cursor: { x: 'a', y: 1 } }),
       JSON.stringify({ selection: [1, 2] }),
       JSON.stringify({ editing: 'x'.repeat(65) }),

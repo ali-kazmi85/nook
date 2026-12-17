@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import type { NewBoardObject } from '@nook/shared';
+import { stubGateway } from './syncStub';
 
 /**
  * Shared by the Chromium and WebKit projects: note text drawn before Inter loads is
@@ -39,6 +40,7 @@ export async function expectNoteTextRemeasuredAfterFontLoad(page: Page): Promise
     await fontGate;
     await route.continue();
   });
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug: 'fonts', displayName: 'Fonts' } }),
   );

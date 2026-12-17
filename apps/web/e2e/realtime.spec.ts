@@ -1,0 +1,407 @@
+import { participantColors, type BoardObject } from '@nook/shared';
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type WebSocketRoute,
+} from '@playwright/test';
+import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
+import { strokeFills } from './penBoard';
+
+/**
+ * The sync provider (#20) and presence (#21) against the real gateway: every
+ * participant is its own browser context, connected through the Vite proxy (AC-02,
+ * AC-03, AC-04, AC-05, AC-07, RT-03, RT-04, RT-06, RT-07, RT-10).
+ */
+
+test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
+// One test at a time: the gateway allows 8 open sockets per IP, and every
+// participant here is a socket from the same machine.
+test.describe.configure({ mode: 'default' });
+
+interface TestHooks {
+  objects(): BoardObject[];
+  persisted(): Promise<void>;
+}
+type HookedWindow = Window & { __nookTest: TestHooks; __statusLog: string[] };
+
+const DESKTOP = { width: 1440, height: 900 };
+const PHONE = { width: 390, height: 844 };
+
+const board = (page: Page) => page.getByRole('main', { name: 'Board' });
+const pill = (page: Page) => page.getByRole('banner').getByRole('status');
+const dot = (page: Page) =>
+  page.getByRole('banner').getByRole('img', { name: /^(Live|Reconnecting|Offline)$/ });
+
+const objects = (page: Page) =>
+  page.evaluate(() => (window as unknown as HookedWindow).__nookTest.objects());
+const persisted = (page: Page) =>
+  page.evaluate(() => (window as unknown as HookedWindow).__nookTest.persisted());
+const texts = async (page: Page) =>
+  (await objects(page)).map((o) => ('text' in o ? o.text : o.type)).sort();
+/** The statuses the top bar has shown since it first said Live (how fast that was varies). */
+const statusesSinceLive = async (page: Page) => {
+  const log = await page.evaluate(() => (window as unknown as HookedWindow).__statusLog);
+  return log.slice(log.indexOf('live'));
+};
+
+interface JoinOptions {
+  viewport?: { width: number; height: number };
+  /** The display name to join as. */
+  name?: string;
+  /** The tab's participant id, to open the same participant in another context. */
+  participantId?: string;
+  /** Runs on the new context before the board opens (e.g. to route its sockets). */
+  setup?: (context: BrowserContext) => Promise<void>;
+}
+
+/** Opens the board in a new browser context as someone who already joined. */
+async function joinBoard(browser: Browser, slug: string, options: JoinOptions = {}) {
+  const context = await browser.newContext({ viewport: options.viewport ?? DESKTOP });
+  await options.setup?.(context);
+  const page = await context.newPage();
+  await page.addInitScript(
+    ({ name, participantId }) => {
+      sessionStorage.setItem('nook:display-name', name);
+      if (participantId) sessionStorage.setItem('nook:participant-id', participantId);
+      // Every status the top bar shows, in order, with repeats collapsed.
+      const log: string[] = [];
+      Object.assign(window, { __statusLog: log });
+      const record = () => {
+        const status = document.querySelector('header [data-status]')?.getAttribute('data-status');
+        if (status && log.at(-1) !== status) log.push(status);
+      };
+      new MutationObserver(record).observe(document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['data-status'],
+      });
+    },
+    { name: options.name ?? 'Ali', participantId: options.participantId },
+  );
+  await page.goto(`/b/${slug}`);
+  await expect(board(page)).toBeVisible();
+  return page;
+}
+
+/** Places a sticky note with the tool rail and types `text` into it. */
+async function addNote(page: Page, x: number, y: number, text: string) {
+  await page
+    .getByRole('toolbar', { name: 'Tools' })
+    .getByRole('button', { name: 'Sticky note', exact: true })
+    .click();
+  const box = await board(page).boundingBox();
+  if (!box) throw new Error('board not visible');
+  await page.mouse.click(box.x + x, box.y + y);
+  const editor = page.getByRole('textbox', { name: 'Note text' });
+  await expect(editor).toBeFocused();
+  await editor.pressSequentially(text);
+  await page.keyboard.press('Escape');
+}
+
+/** Waits until the participant's status reads `label`, on the pill or (phones) the dot. */
+async function expectStatus(page: Page, label: 'Live' | 'Offline', phone: boolean) {
+  if (phone) {
+    await expect(dot(page)).toBeVisible();
+    await expect(dot(page)).toHaveAccessibleName(label);
+    await expect(pill(page)).toBeHidden();
+  } else {
+    await expect(pill(page)).toHaveText(label);
+  }
+}
+
+test('a second participant sees the same canvas (AC-02)', async ({ browser }) => {
+  const slug = await createBoard();
+  const alice = await joinBoard(browser, slug);
+  await expect(pill(alice)).toHaveText('Live');
+  await addNote(alice, 400, 300, 'hello from alice');
+
+  const bob = await joinBoard(browser, slug);
+  await expect(pill(bob)).toHaveText('Live');
+  await expect.poll(() => texts(bob)).toEqual(['hello from alice']);
+  expect(await objects(bob)).toEqual(await objects(alice));
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('notes created at the same time both survive, for both (AC-03)', async ({ browser }) => {
+  const slug = await createBoard();
+  const [alice, bob] = await Promise.all([joinBoard(browser, slug), joinBoard(browser, slug)]);
+  await Promise.all([expect(pill(alice)).toHaveText('Live'), expect(pill(bob)).toHaveText('Live')]);
+
+  await Promise.all([addNote(alice, 300, 300, 'from alice'), addNote(bob, 700, 300, 'from bob')]);
+
+  for (const page of [alice, bob]) {
+    await expect.poll(() => texts(page)).toEqual(['from alice', 'from bob']);
+  }
+  expect(await objects(bob)).toEqual(await objects(alice));
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+for (const phone of [false, true]) {
+  test(`edits made apart converge after a network loss, with the status ${
+    phone ? 'dot at 390×844' : 'pill'
+  } going Live → Offline → Live (AC-07)`, async ({ browser }) => {
+    const slug = await createBoard();
+    const alice = await joinBoard(browser, slug, { viewport: phone ? PHONE : DESKTOP });
+    const bob = await joinBoard(browser, slug);
+    await expectStatus(alice, 'Live', phone);
+    await addNote(bob, 300, 200, 'before');
+    await expect.poll(() => texts(alice)).toEqual(['before']);
+
+    await alice.context().setOffline(true);
+    await expectStatus(alice, 'Offline', phone);
+    await addNote(bob, 300, 500, 'bob while alice is away');
+    await addNote(alice, 200, 400, 'alice offline');
+    await expect.poll(() => texts(bob)).toEqual(['before', 'bob while alice is away']);
+    expect(await texts(alice)).toEqual(['alice offline', 'before']);
+
+    await alice.context().setOffline(false);
+    await expectStatus(alice, 'Live', phone);
+    const all = ['alice offline', 'before', 'bob while alice is away'];
+    for (const page of [alice, bob]) await expect.poll(() => texts(page)).toEqual(all);
+    expect(await objects(bob)).toEqual(await objects(alice));
+    expect(await statusesSinceLive(alice)).toEqual(['live', 'offline', 'live']);
+
+    // The server holds each edit once: a newcomer loads exactly the same board.
+    const carol = await joinBoard(browser, slug);
+    await expect.poll(() => texts(carol)).toEqual(all);
+    expect(await objects(carol)).toEqual(await objects(alice));
+    await Promise.all([alice, bob, carol].map((page) => page.context().close()));
+  });
+}
+
+test('a planned server close (4000) reconnects without any status change', async ({ browser }) => {
+  const slug = await createBoard();
+  const sockets: { page: WebSocketRoute; server: WebSocketRoute }[] = [];
+  // Passes every frame through to the real gateway, so the test can close the page side.
+  const alice = await joinBoard(browser, slug, {
+    setup: (context) =>
+      context.routeWebSocket(/\/api\/sync\//, (page) => {
+        sockets.push({ page, server: page.connectToServer() });
+      }),
+  });
+  const bob = await joinBoard(browser, slug);
+  await expect(pill(alice)).toHaveText('Live');
+  await expect.poll(() => sockets.length).toBe(1);
+
+  const [rotated] = sockets;
+  if (!rotated) throw new Error('no socket');
+  await rotated.page.close({ code: 4000, reason: 'rotate' });
+  await rotated.server.close();
+  await expect.poll(() => sockets.length).toBe(2);
+
+  await addNote(bob, 400, 300, 'after the rotation');
+  await expect.poll(() => texts(alice)).toEqual(['after the rotation']);
+  await addNote(alice, 700, 300, 'alice after it too');
+  await expect.poll(() => texts(bob)).toEqual(['after the rotation', 'alice after it too']);
+  // Well past the 1 s after which a real disconnect would show.
+  await alice.waitForTimeout(1_500);
+  expect(await statusesSinceLive(alice)).toEqual(['live']);
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('edits cached while the gateway is out of reach survive a reload and sync once it is back', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  let reachable = false;
+  const alice = await joinBoard(browser, slug, {
+    setup: (context) =>
+      context.routeWebSocket(/\/api\/sync\//, (socket) => {
+        if (reachable) socket.connectToServer();
+        else void socket.close();
+      }),
+  });
+  await addNote(alice, 400, 300, 'kept in the cache');
+  await persisted(alice);
+  await alice.reload();
+  await expect(alice.getByRole('toolbar', { name: 'Tools' })).toBeVisible();
+  await expect.poll(() => texts(alice)).toEqual(['kept in the cache']);
+  await expect(pill(alice)).not.toHaveText('Live');
+
+  const bob = await joinBoard(browser, slug);
+  await expect(pill(bob)).toHaveText('Live');
+  expect(await texts(bob)).toEqual([]);
+
+  reachable = true;
+  await expect(pill(alice)).toHaveText('Live', { timeout: 15_000 });
+  await expect.poll(() => texts(bob)).toEqual(['kept in the cache']);
+  expect(await objects(bob)).toEqual(await objects(alice));
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+// Presence (#21). Everyone here joins one after another, each once Live, so each one's
+// color can avoid those already on the board: sage, then blue, then plum.
+const [CLAY, SAGE, BLUE, PLUM] = participantColors;
+
+/** The top bar's avatar stack, named "N here: names" (desktop). */
+const stack = (page: Page) => page.getByRole('banner').getByRole('group', { name: / here|so far/ });
+/** The top bar's avatar count (phones). */
+const count = (page: Page) =>
+  page.getByRole('banner').getByRole('img', { name: /^(\d+ here|Just you so far)$/ });
+const cursorOf = (page: Page, name: string) => page.locator(`[data-remote-cursor="${name}"]`);
+
+/** Joins as `name` and waits until Live, so whoever joins next knows this one's color. */
+async function joinLive(browser: Browser, slug: string, name: string, options: JoinOptions = {}) {
+  const page = await joinBoard(browser, slug, { ...options, name });
+  await expectStatus(page, 'Live', options.viewport === PHONE);
+  return page;
+}
+
+/** Avatar colors in the stack, by name, as hex. */
+async function avatarColors(page: Page): Promise<Record<string, string>> {
+  return stack(page)
+    .locator('li[title]')
+    .evaluateAll((items) =>
+      Object.fromEntries(
+        items.map((item) => {
+          const [r, g, b] = (getComputedStyle(item).backgroundColor.match(/\d+/g) ?? []).map(
+            Number,
+          );
+          const hex = [r, g, b].map((v) => (v ?? 0).toString(16).padStart(2, '0')).join('');
+          return [item.getAttribute('title') ?? '', `#${hex.toUpperCase()}`];
+        }),
+      ),
+    );
+}
+
+/** Where a remote cursor's tip is drawn, relative to the board. */
+async function cursorPoint(page: Page, name: string) {
+  return cursorOf(page, name).evaluate((el) => {
+    const matrix = new DOMMatrix(getComputedStyle(el).transform);
+    return { x: Math.round(matrix.e), y: Math.round(matrix.f) };
+  });
+}
+
+/** Moves the mouse to board point (x, y). */
+async function pointAt(page: Page, x: number, y: number) {
+  const box = await board(page).boundingBox();
+  if (!box) throw new Error('board not visible');
+  await page.mouse.move(box.x + x, box.y + y, { steps: 4 });
+}
+
+test('three participants see each other’s names, colors and moving cursors; one who leaves goes (AC-05, RT-03, RT-04)', async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const slug = await createBoard();
+  const alice = await joinLive(browser, slug, 'Alice');
+  const bob = await joinLive(browser, slug, 'Bob');
+  const carol = await joinLive(browser, slug, 'Carol');
+  const everyone = { Alice: alice, Bob: bob, Carol: carol };
+
+  for (const [name, page] of Object.entries(everyone)) {
+    await expect(stack(page)).toHaveAccessibleName(/^3 here: /);
+    await expect(stack(page)).toContainText('3 here');
+    // This participant first, in clay; the others in the colors they picked.
+    expect(await avatarColors(page)).toEqual({
+      Alice: name === 'Alice' ? CLAY : SAGE,
+      Bob: name === 'Bob' ? CLAY : BLUE,
+      Carol: name === 'Carol' ? CLAY : PLUM,
+    });
+  }
+
+  for (const [name, page] of Object.entries(everyone)) {
+    const watchers = Object.entries(everyone).filter(([other]) => other !== name);
+    for (const [x, y] of [
+      [300, 250],
+      [700, 450],
+    ] as const) {
+      await pointAt(page, x, y);
+      for (const [, watcher] of watchers) {
+        await expect(cursorOf(watcher, name)).toBeVisible();
+        await expect(cursorOf(watcher, name)).toContainText(name);
+        await expect.poll(() => cursorPoint(watcher, name)).toEqual({ x, y });
+      }
+    }
+    // Off the canvas (onto the top bar), the cursor goes for everyone else.
+    await page.getByRole('banner').hover();
+    for (const [, watcher] of watchers) await expect(cursorOf(watcher, name)).toHaveCount(0);
+  }
+  // Nobody sees their own cursor drawn back at them.
+  for (const [name, page] of Object.entries(everyone)) {
+    await expect(cursorOf(page, name)).toHaveCount(0);
+  }
+
+  await carol.context().close();
+  for (const page of [alice, bob]) {
+    await expect(stack(page)).toHaveAccessibleName(/^2 here: /, { timeout: 35_000 });
+    expect(Object.keys(await avatarColors(page)).sort()).toEqual(['Alice', 'Bob']);
+  }
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('a stroke shows for others in the drawer’s color before the pen lifts (AC-04)', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  const alice = await joinLive(browser, slug, 'Alice');
+  const bob = await joinLive(browser, slug, 'Bob');
+  await expect(stack(alice)).toHaveAccessibleName(/^2 here: /);
+
+  await alice.keyboard.press('p');
+  const box = await board(alice).boundingBox();
+  if (!box) throw new Error('board not visible');
+  await alice.mouse.move(box.x + 300, box.y + 300);
+  await alice.mouse.down();
+  for (let i = 1; i <= 8; i++)
+    await alice.mouse.move(box.x + 300 + i * 30, box.y + 300 + (i % 2) * 40);
+
+  // Bob sees it in Alice's color (sage), while it is not yet on the board.
+  await expect.poll(async () => (await strokeFills(bob)).drafts).toEqual([SAGE]);
+  expect((await objects(bob)).filter((o) => o.type === 'stroke')).toEqual([]);
+
+  await alice.mouse.up();
+  await expect.poll(async () => (await strokeFills(bob)).drafts).toBeNull();
+  await expect.poll(async () => (await objects(bob)).map((o) => o.type)).toEqual(['stroke']);
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('the same participant in two tabs counts once', async ({ browser }) => {
+  const slug = await createBoard();
+  const participantId = 'e2e-same-person-twice';
+  const first = await joinLive(browser, slug, 'Alice', { participantId });
+  const bob = await joinLive(browser, slug, 'Bob');
+  const second = await joinLive(browser, slug, 'Alice', { participantId });
+
+  for (const page of [first, second, bob]) {
+    await expect(stack(page)).toHaveAccessibleName(/^2 here: /);
+  }
+  // Both of Alice's tabs show as her one color to Bob, and her other tab's pointer
+  // isn't a stranger's cursor to her.
+  expect(await avatarColors(bob)).toEqual({ Bob: CLAY, Alice: SAGE });
+  await pointAt(second, 400, 300);
+  await expect(cursorOf(bob, 'Alice')).toBeVisible();
+  await expect(cursorOf(first, 'Alice')).toHaveCount(0);
+  await Promise.all([first, second, bob].map((page) => page.context().close()));
+});
+
+test('on a phone (390×844) the top bar counts who is here, and the count drops as they leave', async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const slug = await createBoard();
+  const alice = await joinLive(browser, slug, 'Alice', { viewport: PHONE });
+  await expect(count(alice)).toHaveAccessibleName('Just you so far');
+  await expect(count(alice)).toHaveText('1');
+  await expect(stack(alice)).toBeHidden();
+
+  const bob = await joinLive(browser, slug, 'Bob', { viewport: PHONE });
+  const carol = await joinLive(browser, slug, 'Carol', { viewport: PHONE });
+  for (const page of [alice, bob, carol]) {
+    await expect(count(page)).toHaveAccessibleName('3 here');
+    await expect(count(page)).toHaveText('3');
+  }
+
+  await carol.context().close();
+  for (const page of [alice, bob]) {
+    await expect(count(page)).toHaveAccessibleName('2 here', { timeout: 35_000 });
+    await expect(count(page)).toHaveText('2');
+  }
+  await bob.context().close();
+  await expect(count(alice)).toHaveAccessibleName('Just you so far', { timeout: 35_000 });
+  await alice.context().close();
+});

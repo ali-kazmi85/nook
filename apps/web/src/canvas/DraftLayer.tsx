@@ -14,9 +14,9 @@ interface DraftLayerProps {
 }
 
 /**
- * Strokes still being drawn: others' (remote presence) under this participant's own,
- * and the shape this participant is dragging out. A layer of its own, so redrawing on
- * every pointer move leaves the object layer's canvas alone.
+ * Strokes still being drawn: others' (remote presence, in their participant colors) under
+ * this participant's own, and the shape this participant is dragging out. A layer of its
+ * own, so redrawing on every pointer move leaves the object layer's canvas alone.
  */
 export function DraftLayer({ camera, draft, remote, shape }: DraftLayerProps) {
   if (!draft && !shape && remote.length === 0) return null;
@@ -29,8 +29,8 @@ export function DraftLayer({ camera, draft, remote, shape }: DraftLayerProps) {
       scaleY={camera.zoom}
       listening={false}
     >
-      {remote.map(({ clientId, drawing }) => (
-        <DrawingShape key={clientId} drawing={drawing} />
+      {remote.map(({ clientId, drawing, color }) => (
+        <DrawingShape key={clientId} drawing={drawing} fill={color ?? undefined} />
       ))}
       {draft && <DrawingShape drawing={draft} />}
       {shape && <ObjectShape object={{ ...shape, id: 'draft', z: 'a0' }} detail />}

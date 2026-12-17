@@ -1,6 +1,7 @@
 import { errorSummary } from '../log';
 import {
   applyValidatedUpdate,
+  HEARTBEAT_FRAME,
   MAX_SNAPSHOT_BYTES,
   parsePresenceState,
   SyncCloseCode,
@@ -19,7 +20,6 @@ import { BoardPeers, decodeControlFrame, HELLO_FRAME, MissedUpdates, welcomeFram
 import {
   awarenessFrame,
   decodeFrame,
-  HEARTBEAT_FRAME,
   decodeAwarenessUpdate,
   encodeAwarenessEntries,
   syncStep1Frame,

@@ -258,6 +258,44 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all));
   });
 
+  it('never stores presence: only doc edits reach board_updates (PRD 4.4, T21)', async () => {
+    const { id, slug } = await board();
+    const [first, second] = [await instance(), await instance()];
+    const a = await joined(first, slug);
+    const b = await joined(second, slug);
+    const marker = `presence-${randomUUID().slice(0, 8)}`;
+    const presence = {
+      participantId: marker,
+      name: marker,
+      color: '#4D7958',
+      cursor: { x: 12.5, y: -40 },
+      selection: [marker],
+      editing: marker,
+      drawing: { points: [0, 0, 10, 10], color: 'ink', width: 3 },
+    };
+    for (let step = 0; step < 5; step++) {
+      a.awareness.setLocalState({ ...presence, cursor: { x: step, y: step } });
+      await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.cursor?.x === step);
+    }
+    addNote(a.doc, 'the only edit');
+    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(['the only edit']));
+    a.awareness.setLocalState(null);
+    await b.until(() => !b.awareness.getStates().has(a.doc.clientID));
+
+    const rows = await handle.db
+      .select({ update: boardUpdates.update })
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, id));
+    expect(rows).toHaveLength(1);
+    const snapshots = await handle.db
+      .select({ state: boardSnapshots.state })
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, id));
+    for (const bytes of [...rows.map((r) => r.update), ...snapshots.map((s) => s.state)]) {
+      expect(Buffer.from(bytes).includes(marker)).toBe(false);
+    }
+  });
+
   it('compacts into a snapshot after N updates without changing the board (ADR-004)', async () => {
     const { id, slug } = await board();
     const background: Promise<unknown>[] = [];

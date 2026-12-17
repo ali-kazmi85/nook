@@ -26,12 +26,24 @@ export {
 } from './boardName';
 export * from './doc';
 export * from './boards';
-export { SyncMessage, SyncCloseCode, type SyncMessageType, type SyncCloseCodeValue } from './sync';
+export {
+  SyncMessage,
+  SyncCloseCode,
+  HEARTBEAT_FRAME,
+  type SyncMessageType,
+  type SyncCloseCodeValue,
+} from './sync';
 export {
   presenceStateSchema,
+  participantIdentitySchema,
+  participantIdSchema,
+  participantColorSchema,
+  cursorSchema,
   drawingSchema,
   parsePresenceState,
   MAX_PRESENCE_STATE_BYTES,
   type PresenceState,
+  type ParticipantIdentity,
+  type ParticipantColor,
   type Drawing,
 } from './presence';

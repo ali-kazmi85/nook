@@ -111,6 +111,9 @@ importers:
       konva:
         specifier: ^10.14.0
         version: 10.14.0
+      lib0:
+        specifier: ^0.2.121
+        version: 0.2.121
       lucide-react:
         specifier: ^1.91.0
         version: 1.91.0(@types/react@19.3.3)(react@19.3.1)
@@ -157,9 +160,6 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.3.1
         version: 6.3.1(vite@8.4.3(@types/node@24.19.5)(esbuild@0.28.2)(tsx@4.23.16))
-      lib0:
-        specifier: ^0.2.121
-        version: 0.2.121
       pg:
         specifier: ^8.23.1
         version: 8.23.1

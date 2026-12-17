@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DISPLAY_NAME_MAX_LENGTH } from './boardName';
+import { participantColors } from './design';
 import { MAX_OBJECTS, MAX_STROKE_POINTS } from './doc/limits';
 import { INK_COLORS, pressureSchema } from './doc/schema';
 
@@ -11,6 +12,34 @@ import { INK_COLORS, pressureSchema } from './doc/schema';
 export const MAX_PRESENCE_STATE_BYTES = 128 * 1024;
 
 const objectId = z.string().min(1).max(64);
+
+/** A tab's participant id (PRD 3.4): one person in two tabs of a board shares it. */
+export const participantIdSchema = z.string().regex(/^[\w-]{1,64}$/);
+
+/**
+ * Colors come from the participant palette only: they are painted as CSS backgrounds,
+ * so a free-form value could carry `url(...)` and make every viewer fetch it.
+ */
+export const participantColorSchema = z.enum(participantColors);
+
+export type ParticipantColor = z.infer<typeof participantColorSchema>;
+
+const displayNameSchema = z
+  .string()
+  .min(1)
+  .refine((name) => [...name].length <= DISPLAY_NAME_MAX_LENGTH);
+
+/** Who a presence state belongs to. A state without all three isn't shown as a participant. */
+export const participantIdentitySchema = z.object({
+  participantId: participantIdSchema,
+  name: displayNameSchema,
+  color: participantColorSchema,
+});
+
+export type ParticipantIdentity = z.infer<typeof participantIdentitySchema>;
+
+/** Where a participant's pointer is on the board, in world coordinates. */
+export const cursorSchema = z.object({ x: z.number(), y: z.number() });
 
 /**
  * A stroke still being drawn, broadcast so others watch it appear (AC-04). Points are
@@ -41,13 +70,11 @@ export type Drawing = z.infer<typeof drawingSchema>;
  * grow, and the byte cap bounds the whole state.
  */
 export const presenceStateSchema = z.looseObject({
-  name: z
-    .string()
-    .min(1)
-    .refine((name) => [...name].length <= DISPLAY_NAME_MAX_LENGTH)
-    .optional(),
-  color: z.string().max(32).optional(),
-  cursor: z.object({ x: z.number(), y: z.number() }).nullable().optional(),
+  participantId: participantIdSchema.optional(),
+  name: displayNameSchema.optional(),
+  color: participantColorSchema.optional(),
+  /** Null while the pointer is off the canvas (RT-03). */
+  cursor: cursorSchema.nullable().optional(),
   selection: z.array(objectId).max(MAX_OBJECTS).optional(),
   editing: objectId.nullable().optional(),
   drawing: drawingSchema.nullable().optional(),

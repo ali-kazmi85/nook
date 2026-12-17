@@ -12,8 +12,8 @@ import type { Camera } from './camera';
 
 /**
  * Handles for Playwright, only in builds made with `VITE_TEST_HOOKS=true` (the e2e
- * build). Until the sync client (#20) exists there is no other way to put objects
- * on a board, to read the camera from outside, or to receive others' presence.
+ * build): to put objects on a board and read them back, read the camera from outside,
+ * and feed in others' presence without a second browser.
  */
 export interface NookTestHooks {
   /** Puts objects on the board as if they were already there: not in the undo history. */

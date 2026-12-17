@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { NewBoardObject } from '@nook/shared';
+import { stubGateway } from './syncStub';
 
 /**
  * Panning stays at 60 FPS with 1,000 objects (T10). Frame times come from a
@@ -128,6 +129,7 @@ function measurePan(page: Page): Promise<Sample> {
 
 test('pans at 60 FPS with 1,000 objects', async ({ page }, testInfo) => {
   test.slow();
+  await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug: 'perf', displayName: 'Perf' } }),
   );
