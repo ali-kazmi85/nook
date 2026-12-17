@@ -13,7 +13,16 @@ export type Unsubscribe = () => Promise<void>;
 
 /** Cross-instance fan-out (ADR-003). Redis in deployments, in-process otherwise. */
 export interface Bus {
-  subscribe(channel: string, handler: BusHandler): Promise<Unsubscribe>;
+  /**
+   * `onResubscribed` runs once the channel is subscribed again after the bus lost its
+   * subscription to it, e.g. a Redis reconnect. Messages published in between were
+   * never delivered (#90). A bus that can't lose its subscription never calls it.
+   */
+  subscribe(
+    channel: string,
+    handler: BusHandler,
+    onResubscribed?: () => void,
+  ): Promise<Unsubscribe>;
   /**
    * Resolves to how many subscriptions received the message, counting this bus's
    * own subscription to the channel if it has one (Redis PUBLISH semantics, #36).
@@ -85,7 +94,8 @@ export function createRedisBusFromClients(
   subscriber: RedisSubscriber,
   onError = logInvalidFrame,
 ): Bus {
-  const handlers = new Map<string, Set<BusHandler>>();
+  /** Per channel, each handler and what it runs once the channel is subscribed again. */
+  const handlers = new Map<string, Map<BusHandler, (() => void) | undefined>>();
   /** SUBSCRIBEs in flight; later subscribers to the channel wait for the same one. */
   const subscribing = new Map<string, Promise<unknown>>();
 
@@ -102,14 +112,24 @@ export function createRedisBusFromClients(
   subscriber.on('ready', () => {
     if (!resubscribing) return;
     const current = connection;
-    const done = () => {
-      if (current === connection) resubscribing = false;
-    };
     const channels = [...handlers.keys()];
-    if (channels.length === 0) return done();
+    if (channels.length === 0) {
+      resubscribing = false;
+      return;
+    }
     // On failure the flag stays set (counting itself errs towards publishing); ioredis
-    // reports the connection error itself and retries on the next reconnect.
-    subscriber.subscribe(...channels).then(done, () => undefined);
+    // reports the connection error itself and retries on the next reconnect, whose
+    // resubscribe then tells the handlers. So does a drop before this one resolves.
+    subscriber.subscribe(...channels).then(
+      () => {
+        if (current !== connection) return;
+        resubscribing = false;
+        for (const channel of channels) {
+          for (const onResubscribed of handlers.get(channel)?.values() ?? []) onResubscribed?.();
+        }
+      },
+      () => undefined,
+    );
   });
 
   subscriber.on('messageBuffer', (channelBuffer: Buffer, frame: Buffer) => {
@@ -123,14 +143,14 @@ export function createRedisBusFromClients(
       onError(error);
       return;
     }
-    for (const handler of set) handler(message);
+    for (const handler of set.keys()) handler(message);
   });
 
   return {
-    async subscribe(channel, handler) {
+    async subscribe(channel, handler, onResubscribed) {
       let set = handlers.get(channel);
       if (!set) {
-        const fresh = new Set<BusHandler>();
+        const fresh = new Map<BusHandler, (() => void) | undefined>();
         set = fresh;
         handlers.set(channel, fresh);
         const subscribed = subscriber.subscribe(channel);
@@ -147,7 +167,7 @@ export function createRedisBusFromClients(
       } else {
         await subscribing.get(channel);
       }
-      set.add(handler);
+      set.set(handler, onResubscribed);
       return async () => {
         const current = handlers.get(channel);
         if (!current?.delete(handler) || current.size > 0) return;
