@@ -1,11 +1,6 @@
-import {
-  drawingSchema,
-  MAX_STROKE_POINTS,
-  participantColorSchema,
-  type Drawing,
-  type ParticipantColor,
-} from '@nook/shared';
+import { MAX_STROKE_POINTS, type Drawing, type ParticipantColor } from '@nook/shared';
 import type { Awareness } from 'y-protocols/awareness';
+import { parsedState } from '@/presence/parsedState';
 import { simplifyIndices } from '@/tools/simplify';
 import { roundHundredths as round } from './precision';
 
@@ -47,11 +42,8 @@ export function remoteDrawings(awareness: Awareness): readonly RemoteDrawing[] {
   const result: RemoteDrawing[] = [];
   for (const [clientId, state] of awareness.getStates()) {
     if (clientId === awareness.clientID) continue;
-    const { drawing, color } = state as { drawing?: unknown; color?: unknown };
-    const parsed = drawingSchema.safeParse(drawing);
-    if (!parsed.success) continue;
-    const tint = participantColorSchema.safeParse(color);
-    result.push({ clientId, drawing: parsed.data, color: tint.success ? tint.data : null });
+    const { drawing, color } = parsedState(state);
+    if (drawing) result.push({ clientId, drawing, color });
   }
   return result.length > 0 ? result : NONE;
 }
