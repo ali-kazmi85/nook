@@ -36,6 +36,7 @@ Act on its report:
   - `CRITERIA_SOURCE` is `issue` only if the issue body really has an acceptance-criteria section. Otherwise it's the URL of a `## Proposed acceptance criteria` comment.
   - `CRITERIA` match the criteria at that source one for one.
   - For a comment, the first (not `(amended)`) proposed-criteria comment was created before the branch's first commit. Compare its `created_at` (`gh api repos/{owner}/{repo}/issues/<n>/comments --jq '.[] | select(.body | startswith("## Proposed acceptance criteria")) | .created_at'`, first line) with `git log --reverse --format=%cI main..HEAD | head -1`.
+- `STATUS: DONE` but a `CRITERIA` row has no test, or its Code path cell is neither a `file:symbol` (one per clause) nor `n/a: not a code path` / `n/a: shown by later runs` → send it back once: "every criterion needs a test and a code path confirmed to fail it". Still not → **Blocked**.
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
 
 ## 3. Verify: QA and review (max 3 rounds)
@@ -70,7 +71,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
   - a summary
-  - each acceptance criterion with the test that covers it, from the builder report, in the wording of its `CRITERIA_SOURCE`. If the criteria came from a proposed-criteria comment, link it (`CRITERIA_SOURCE`)
+  - the builder report's full `CRITERIA` table (criterion → test → code path checked), in the wording of its `CRITERIA_SOURCE`, so the `n/a` rows can be audited. If the criteria came from a proposed-criteria comment, link it (`CRITERIA_SOURCE`)
   - the gate results
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
