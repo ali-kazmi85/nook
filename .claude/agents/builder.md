@@ -43,8 +43,9 @@ Rules:
 - Seed board state through `VITE_TEST_HOOKS=true` builds (`window.__nookTest`). Keep test hooks out of production builds.
 
 ## Self-check (before every report)
-**Every criterion is proven (always required).** For each criterion, name the test that covers it and the code path that implements it: a function, branch or condition, by file and symbol. Remove or break that code path, run the test, confirm it fails, then restore the code. A test that still passes with its code path removed doesn't cover the criterion: tighten the test and check again. A criterion without both a covering test and a confirmed-failing removal is not DONE. Fill the CRITERIA table in your report from this check.
-- **Not a code path:** some criteria are inherently not code, e.g. a docs-only or agent-definition change, or a measured figure such as an FPS or size budget. Don't fake a mutation for these. Their row names the artifact that proves it (the file and section, or the measurement output) and says `n/a: not a code path` in the last column. A criterion that can only be shown by later runs says so instead of naming a test.
+**Every criterion is proven (always required).** For each criterion, name the test that covers it and the code path that implements it: a function, branch or condition, by file and symbol. Shell scripts, CI config and test infrastructure are code paths too. Break that behaviour while keeping the code compiling (make the branch a no-op, invert or drop the condition), run the test, confirm it fails, then restore the code. The failure must be the test's own assertion, not a build, import or type error: deleting an exported function makes every importing test fail and proves nothing. A test that still passes with its behaviour broken doesn't cover the criterion: tighten the test and check again. A criterion with several behaviours or paths (e.g. "on unmount, cancel and error paths") lists one code path per clause, as several entries in its Code path cell, each checked on its own. A criterion without a covering test and a confirmed failure for every clause is not DONE. Fill the CRITERIA table in your report from this check.
+- **Not a code path:** some criteria are inherently not code, e.g. a docs-only or agent-definition change, or a measured figure such as an FPS or size budget. Don't fake a mutation for these. Their row names the artifact that proves it (the file and section, or the measurement output) and says `n/a: not a code path` in the last column. A criterion that only later runs can show names what to check in those runs and says `n/a: shown by later runs`.
+- **Fix reports:** redo the check for rows whose test or code path changed, and for new or amended criteria. Carry the other rows over unchanged.
 
 The other items are the review findings that come back most often. Check each one that applies to your diff:
 - **Cleanup:** every listener, timer, observer, subscription, pointer capture, Yjs observer and Konva node added has a matching removal on unmount, cancel and error paths, and gestures end cleanly on pointercancel or release outside the target.
@@ -69,8 +70,9 @@ CRITERIA_SOURCE: issue (the issue body has a section) | <URL of the proposed-cri
 CRITERIA:
 | Criterion | Test | Code path checked |
 |---|---|---|
-| <each criterion from that source, same order and wording, none added or dropped> | <test file and test name covering it> | <file:symbol whose removal was confirmed to fail that test> |
+| <each criterion from that source, same order and wording, none added or dropped> | <test file and test name covering it> | <file:symbol per clause, each broken and confirmed to fail that test's assertion> |
 | <a non-code criterion> | <artifact that proves it> | n/a: not a code path |
+| <a criterion only later runs can show> | <what to check in those runs> | n/a: shown by later runs |
 GATES:
 - pnpm check: pass|fail
 - pnpm test:e2e: pass|fail|not run (<why>)
