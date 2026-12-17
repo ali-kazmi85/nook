@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { Redis } from 'ioredis';
 import { errorSummary } from './log';
 
@@ -54,7 +55,10 @@ redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return 1
 `;
 
-/** Redis sliding window shared by every instance, keyed `rl:<prefix>:<key>`. */
+/**
+ * Redis sliding window shared by every instance, keyed `rl:<prefix>:<key>`. The
+ * connection belongs to the caller: `close` leaves it open.
+ */
 export function createRedisRateLimiter(
   redis: Redis,
   { limit, windowMs }: RateLimit,
@@ -75,9 +79,7 @@ export function createRedisRateLimiter(
       );
       return allowed === 1;
     },
-    async close() {
-      await redis.quit();
-    },
+    async close() {},
   };
 }
 
@@ -107,26 +109,68 @@ export function withFallback(
 }
 
 /**
- * Redis (falling back to in-process on errors) when `REDIS_URL` is set and
- * non-empty, otherwise in-process.
+ * A connection for Redis commands (not pub/sub). No offline queue: while Redis is
+ * unreachable, commands fail fast to their in-process fallback instead of stalling
+ * every request. Connection errors surface through the failed commands.
  */
-export function createRateLimiterFromEnv(
+export function createCommandRedis(url: string): Redis {
+  const redis = new Redis(url, { maxRetriesPerRequest: 2, enableOfflineQueue: false });
+  redis.on('error', () => undefined);
+  return redis;
+}
+
+/** Closes `redis`, waiting for replies to commands already sent; drops it if it is down. */
+export async function quitRedis(redis: Redis): Promise<void> {
+  if (redis.status === 'end') return;
+  const ended = once(redis, 'end');
+  // quit() refuses while disconnected (no offline queue); drop the connection then.
+  await redis.quit().catch(() => redis.disconnect());
+  await ended;
+}
+
+function logFallback(prefix: string) {
+  return (error: unknown) =>
+    console.log(JSON.stringify({ event: 'rate_limit_fallback', prefix, ...errorSummary(error) }));
+}
+
+/**
+ * Redis on `redis` (falling back to in-process on errors), or in-process without
+ * it. Closing the limiter leaves `redis` open.
+ */
+export function createRateLimiterOn(
+  redis: Redis | null,
   rate: RateLimit,
   prefix: string,
-  env: NodeJS.ProcessEnv = process.env,
-  onError: (error: unknown) => void = (error) =>
-    console.log(JSON.stringify({ event: 'rate_limit_fallback', prefix, ...errorSummary(error) })),
+  onError: (error: unknown) => void = logFallback(prefix),
 ): RateLimiter {
-  if (!env.REDIS_URL) return createMemoryRateLimiter(rate);
-  // No offline queue: while Redis is unreachable, hits fail fast to the fallback
-  // instead of stalling every upgrade. Connection errors surface through `onError`.
-  const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 2, enableOfflineQueue: false });
-  redis.on('error', () => undefined);
+  if (!redis) return createMemoryRateLimiter(rate);
   return withFallback(
     createRedisRateLimiter(redis, rate, prefix),
     createMemoryRateLimiter(rate),
     onError,
   );
+}
+
+/**
+ * Redis (falling back to in-process on errors) on its own connection when
+ * `REDIS_URL` is set and non-empty, otherwise in-process.
+ */
+export function createRateLimiterFromEnv(
+  rate: RateLimit,
+  prefix: string,
+  env: NodeJS.ProcessEnv = process.env,
+  onError: (error: unknown) => void = logFallback(prefix),
+): RateLimiter {
+  if (!env.REDIS_URL) return createMemoryRateLimiter(rate);
+  const redis = createCommandRedis(env.REDIS_URL);
+  const limiter = createRateLimiterOn(redis, rate, prefix, onError);
+  return {
+    hit: (key) => limiter.hit(key),
+    async close() {
+      await limiter.close();
+      await quitRedis(redis);
+    },
+  };
 }
 
 /** A token bucket for one connection: up to `capacity` at once, refilled at `perSecond`. */
