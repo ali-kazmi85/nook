@@ -751,7 +751,9 @@ export class Room {
 
   private send(ws: WebSocket, frame: Uint8Array): void {
     if (ws.readyState !== ws.OPEN) return;
-    if (ws.bufferedAmount + frame.byteLength > this.ctx.maxBufferedBytes) {
+    // A frame to a socket with nothing queued always goes, however large: a sync step 2
+    // carries the whole board, up to the 20 MB snapshot limit (ADR-007, #24).
+    if (ws.bufferedAmount > 0 && ws.bufferedAmount + frame.byteLength > this.ctx.maxBufferedBytes) {
       // Don't let one slow receiver grow memory without bound; it re-syncs on reconnect.
       this.log({ event: 'ws_slow_consumer', buffered: ws.bufferedAmount });
       ws.close(SyncCloseCode.slowConsumer, 'slow consumer');

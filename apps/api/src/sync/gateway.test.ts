@@ -469,6 +469,18 @@ describe('sync gateway', () => {
     expect(fast.ws?.readyState).toBe(WebSocket.OPEN);
   });
 
+  it('sends a joiner a board larger than the buffer cap, since nothing is queued yet (#24)', async () => {
+    const { store, board, server } = setup({ maxBufferedBytes: 64 * 1024 });
+    const seed = new Y.Doc();
+    for (let i = 0; i < 20; i++) addNote(seed, `${i}${'x'.repeat(9_000)}`);
+    await store.append(board.id, Y.encodeStateAsUpdate(seed), 'seed');
+
+    const late = await joined(`${(await server).url}/api/sync/room`);
+
+    expect(noteTexts(late.doc)).toHaveLength(20);
+    expect(late.ws?.readyState).toBe(WebSocket.OPEN);
+  });
+
   it('subscribes to board:<id> once and unsubscribes when the last socket leaves', async () => {
     const bus = createMemoryBus();
     const subscribed: string[] = [];
