@@ -16,6 +16,7 @@ import {
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import type { Bus, BusMessage, Unsubscribe } from './bus';
+import { BoardPeers, decodeControlFrame, HELLO_FRAME, MissedUpdates, welcomeFrame } from './peers';
 import {
   awarenessFrame,
   decodeFrame,
@@ -45,6 +46,10 @@ export interface RoomContext {
   reloadIntervalMs: number;
   /** Keeps the function alive for background work, e.g. Vercel's `waitUntil`. */
   waitUntil: (promise: Promise<unknown>) => void;
+  /** How long a new room waits for other instances to answer its hello before loading (#36). */
+  peerReplyTimeoutMs: number;
+  /** While no other instance serves the board, PUBLISH at most one frame this often (#36). */
+  aloneProbeMs: number;
 }
 
 /** Re-syncs a socket may need for `missing-deps` before it is closed instead. */
@@ -68,11 +73,18 @@ export class Room {
   readonly sockets = new Set<WebSocket>();
   /** Upgrades in progress that will join this room. */
   pending = 0;
+  /** Subscribed to the board's channel and heard back from the other instances serving it. */
   readonly subscription: Promise<Unsubscribe>;
 
   private readonly ctx: RoomContext;
   private readonly channel: string;
   private readonly awareness = new Awareness(new Y.Doc());
+  private readonly peers: BoardPeers;
+  private readonly unsent = new MissedUpdates();
+  private catchUpQueued = false;
+  /** When a catch-up last reached no peer; the next waits `aloneProbeMs` from then. */
+  private catchUpMissedAt = Number.NEGATIVE_INFINITY;
+  private catchUpRetry: ReturnType<typeof setTimeout> | undefined;
   /** Awareness client ids each socket has announced, removed when it leaves. */
   private readonly controlled = new Map<WebSocket, Set<number>>();
   private readonly resyncs = new WeakMap<WebSocket, number>();
@@ -96,7 +108,11 @@ export class Room {
     this.channel = boardChannel(ctx.board.id);
     this.awareness.setLocalState(null);
     this.awareness.on('update', this.onAwarenessUpdate);
-    this.subscription = ctx.bus.subscribe(this.channel, (message) => this.onBusMessage(message));
+    this.peers = new BoardPeers(ctx.aloneProbeMs, (alone, receivers) => {
+      this.log({ event: 'bus_alone', alone, receivers });
+      if (!alone) this.catchUpPeers();
+    });
+    this.subscription = this.subscribe();
   }
 
   get idle(): boolean {
@@ -167,12 +183,33 @@ export class Room {
   /** Frees the doc and presence state and unsubscribes from the bus. */
   async close(): Promise<void> {
     this.closed = true;
+    this.peers.close();
+    clearTimeout(this.catchUpRetry);
+    this.catchUpRetry = undefined;
     this.awareness.off('update', this.onAwarenessUpdate);
     this.awareness.destroy();
     this.awareness.doc.destroy();
     this.doc?.destroy();
     this.doc = null;
     await this.subscription.then((unsubscribe) => unsubscribe()).catch(() => undefined);
+  }
+
+  /**
+   * Subscribes, then announces this instance to the others serving the board and
+   * waits for their replies. Loading only after that means a lone instance that
+   * skipped publishing an update had already stored it (#36).
+   */
+  private async subscribe(): Promise<Unsubscribe> {
+    const unsubscribe = await this.ctx.bus.subscribe(this.channel, (message) =>
+      this.onBusMessage(message),
+    );
+    try {
+      await this.peers.announce(() => this.busPublish(HELLO_FRAME), this.ctx.peerReplyTimeoutMs);
+    } catch (error) {
+      // Without an answer, the room keeps assuming peers and publishes everything.
+      this.log({ event: 'bus_publish_fail', ...errorSummary(error) });
+    }
+    return unsubscribe;
   }
 
   private async load(): Promise<Y.Doc> {
@@ -271,7 +308,8 @@ export class Room {
       return;
     }
     const frame = updateFrame(effective);
-    this.publish(frame);
+    const missed = () => this.unsent.note(effective);
+    if (!this.publish(frame, missed)) missed();
     this.broadcast(frame, ws);
     this.log({
       event: 'doc_update',
@@ -388,9 +426,14 @@ export class Room {
 
   private onBusMessage({ origin, data }: BusMessage): void {
     if (origin === this.ctx.instanceId) return;
+    const control = decodeControlFrame(data);
+    if (control?.type === 'hello') return this.welcome(origin);
+    if (control?.type === 'welcome') return this.onWelcome(control.to, control.awareness);
     const frame = decodeFrame(data);
+    /** What local sockets get; null when the frame holds nothing new for them. */
+    let relayed: Uint8Array | null = data;
     try {
-      if (frame?.type === 'doc-update') this.applyFromBus(frame.update);
+      if (frame?.type === 'doc-update') relayed = this.applyFromBus(frame.update, data);
       else if (frame?.type === 'awareness') {
         applyAwarenessUpdate(this.awareness, frame.update, FROM_BUS);
       } else throw new Error('unknown frame');
@@ -399,24 +442,145 @@ export class Room {
       this.log({ event: 'bus_frame_invalid', ...errorSummary(error) });
       return;
     }
-    this.broadcast(data);
+    this.peers.seen();
+    if (relayed) this.broadcast(relayed);
   }
 
-  /** Another instance validated and persisted this update before publishing it. */
-  private applyFromBus(update: Uint8Array): void {
-    if (this.doc) {
-      Y.applyUpdate(this.doc, update, FROM_BUS);
-      this.stateBytes += update.byteLength;
-      this.countUpdate(update.byteLength);
-    } else if (this.loading) {
-      this.backlog.push(update);
+  /**
+   * Answers another instance's hello, with the presence of this instance's own
+   * sockets: a lone instance hasn't been publishing it, and the newcomer has none.
+   */
+  private welcome(newcomer: string): void {
+    this.peers.seen();
+    this.publishNow(welcomeFrame(newcomer, this.localPresence()));
+  }
+
+  /** The presence states this instance's own sockets announced, or null if none. */
+  private localPresence(): Uint8Array | null {
+    const local = [...this.owners.keys()].filter((id) => this.awareness.getStates().has(id));
+    return local.length > 0 ? encodeAwarenessUpdate(this.awareness, local) : null;
+  }
+
+  /**
+   * Publishes the doc updates no other instance got, and this instance's local
+   * presence, so a peer that loaded before them still converges (#36). Runs when the
+   * instance stops being alone, and after any PUBLISH that reached a peer, or found a
+   * peer arriving while it was in flight, while missed updates wait. Queued behind
+   * in-flight updates, so only stored updates go out, and at most once in the queue at
+   * a time. Peers drop what they already have.
+   *
+   * A catch-up that reached no peer is retried no sooner than `aloneProbeMs` later, so
+   * one that Redis keeps rejecting (e.g. too large, #92) costs one attempt per interval
+   * instead of looping on the PUBLISHes that do get through, its own presence included.
+   */
+  private catchUpPeers(): void {
+    if (this.closed || this.catchUpQueued || this.catchUpRetry || this.peers.alone) return;
+    const wait = this.catchUpMissedAt + this.ctx.aloneProbeMs - performance.now();
+    if (wait > 0) {
+      this.catchUpRetry = setTimeout(() => {
+        this.catchUpRetry = undefined;
+        this.catchUpPeers();
+      }, wait);
+      return;
     }
+    this.catchUpQueued = true;
+    this.queue = this.queue
+      .then(async () => {
+        // Load the doc only if there is something to send from it.
+        const doc = this.unsent.pending ? await this.ready().catch(() => null) : null;
+        this.catchUpQueued = false;
+        const taken = doc && !this.closed ? this.unsent.take(doc) : null;
+        // A catch-up that reaches no peer is itself missed and sent again later (#92 for size).
+        if (taken) {
+          this.publishNow(updateFrame(taken.update), () => {
+            taken.restore();
+            this.catchUpMissedAt = performance.now();
+            this.catchUpPeers();
+          });
+        }
+        const presence = this.localPresence();
+        if (presence) this.publishNow(awarenessFrame(presence));
+      })
+      // Keep the queue alive for the updates behind it.
+      .catch((error: unknown) => {
+        this.catchUpQueued = false;
+        this.log({ event: 'catch_up_fail', ...errorSummary(error) });
+      });
   }
 
-  private publish(frame: Uint8Array): void {
-    this.ctx.bus
-      .publish(this.channel, { origin: this.ctx.instanceId, data: frame })
-      .catch((error: unknown) => this.log({ event: 'bus_publish_fail', ...errorSummary(error) }));
+  private onWelcome(to: string, presence: Uint8Array | null): void {
+    if (to !== this.ctx.instanceId) return this.peers.seen();
+    this.peers.welcomed();
+    if (!presence) return;
+    try {
+      applyAwarenessUpdate(this.awareness, presence, FROM_BUS);
+    } catch (error) {
+      this.log({ event: 'bus_frame_invalid', ...errorSummary(error) });
+      return;
+    }
+    this.broadcast(awarenessFrame(presence));
+  }
+
+  /**
+   * Another instance validated and persisted this update before publishing it.
+   * Returns the frame to relay to local sockets: only what was new to the live doc,
+   * or null if nothing was, since a catch-up repeats updates (#36) and can be large.
+   * Without a live doc there is nothing to compare with, so `frame` is relayed as is.
+   */
+  private applyFromBus(update: Uint8Array, frame: Uint8Array): Uint8Array | null {
+    if (!this.doc) {
+      if (this.loading) this.backlog.push(update);
+      return frame;
+    }
+    const applied: Uint8Array[] = [];
+    const capture = (effective: Uint8Array) => applied.push(effective);
+    this.doc.on('update', capture);
+    try {
+      Y.applyUpdate(this.doc, update, FROM_BUS);
+    } finally {
+      this.doc.off('update', capture);
+    }
+    const [first] = applied;
+    if (!first) return null;
+    const effective = applied.length === 1 ? first : Y.mergeUpdates(applied);
+    this.stateBytes += effective.byteLength;
+    this.countUpdate(effective.byteLength);
+    return updateFrame(effective);
+  }
+
+  /**
+   * Publishes a frame for the other instances, unless none serves this board (#36).
+   * Returns whether it was published.
+   */
+  private publish(frame: Uint8Array, missed?: () => void): boolean {
+    if (this.peers.skip()) return false;
+    this.publishNow(frame, missed);
+    return true;
+  }
+
+  /**
+   * Publishes a frame. `missed` runs if it reached no other instance: the PUBLISH
+   * counted at most this instance (a peer's subscriber may have been down) or failed.
+   */
+  private publishNow(frame: Uint8Array, missed?: () => void): void {
+    this.peers
+      .publish(() => this.busPublish(frame))
+      .then(
+        (receivers) => {
+          if (receivers <= 1) missed?.();
+          // Someone listens again (e.g. Redis recovered), or the count was short but a
+          // peer showed up while it was in flight (still not alone): send what they missed.
+          if (this.unsent.pending) this.catchUpPeers();
+        },
+        (error: unknown) => {
+          missed?.();
+          this.log({ event: 'bus_publish_fail', ...errorSummary(error) });
+        },
+      );
+  }
+
+  private busPublish(data: Uint8Array): Promise<number> {
+    return this.ctx.bus.publish(this.channel, { origin: this.ctx.instanceId, data });
   }
 
   private broadcast(frame: Uint8Array, except?: WebSocket): void {

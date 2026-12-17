@@ -10,7 +10,8 @@ import { addNote, noteTexts } from '../test/board';
 import { localRedisUrl } from '../test/redis';
 import { serveGateway, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
-import { createRedisBus, type Bus } from './bus';
+import { Redis } from 'ioredis';
+import { createRedisBus, createRedisBusFromClients, type Bus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { createDbStore } from './store';
 import WebSocket from 'ws';
@@ -46,7 +47,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
   });
 
   async function instance(options: Partial<GatewayOptions> = {}): Promise<TestServer> {
-    const bus = createRedisBus(redisUrl ?? '');
+    const bus = options.bus ?? createRedisBus(redisUrl ?? '');
     buses.push(bus);
     const gateway = createSyncGateway({
       bus,
@@ -121,6 +122,63 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
 
     expect(noteTexts(late.doc)).toEqual(['one', 'three', 'two']);
   });
+
+  it('a lone instance skips Redis PUBLISH until a second instance joins the board (#36)', async () => {
+    const { slug } = await board();
+    let published = 0;
+    const events: Record<string, unknown>[] = [];
+    const first = await instance({ log: (event) => events.push(event) });
+    const bus = buses[0];
+    if (!bus) throw new Error('no bus');
+    const publish = bus.publish.bind(bus);
+    bus.publish = (channel, message) => {
+      published += 1;
+      return publish(channel, message);
+    };
+    const a = await joined(first, slug);
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ alone: true })));
+    const before = published;
+
+    addNote(a.doc, 'while alone');
+    a.awareness.setLocalState({ name: 'Ada' });
+    await vi.waitFor(() => expect(events.some((e) => e.event === 'doc_update')).toBe(true));
+    expect(published).toBe(before);
+
+    const b = await joined(await instance(), slug);
+    await b.until(() => noteTexts(b.doc).includes('while alone'));
+    await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada');
+    addNote(a.doc, 'after join');
+    await b.until(() => noteTexts(b.doc).includes('after join'));
+    expect(published).toBeGreaterThan(before);
+  });
+
+  it("a peer whose subscriber was killed mid-session converges on the lone instance's next probe (#36)", async () => {
+    const { slug } = await board();
+    const first = await instance({ aloneProbeMs: 300 });
+    const subscriber = new Redis(redisUrl ?? '');
+    const subscriberId = await subscriber.client('ID');
+    const bus = createRedisBusFromClients(new Redis(redisUrl ?? ''), subscriber);
+    const second = await instance({ bus, aloneProbeMs: 300 });
+    const admin = new Redis(redisUrl ?? '');
+    try {
+      const a = await joined(first, slug);
+      const b = await joined(second, slug);
+      addNote(a.doc, 'seed');
+      await b.until(() => noteTexts(b.doc).includes('seed'));
+
+      // k-0 is PUBLISHed while the second instance's subscriber is down, so Redis counts 1.
+      await admin.call('CLIENT', 'KILL', 'ID', String(subscriberId));
+      for (let i = 0; i < 6; i++) addNote(a.doc, `k-${i}`);
+      // A probe goes out with the next frame after the interval.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      addNote(a.doc, 'k-6');
+
+      await b.until(() => noteTexts(b.doc).length === 8, 5_000);
+      expect(noteTexts(b.doc)).toEqual(noteTexts(a.doc));
+    } finally {
+      admin.disconnect();
+    }
+  }, 15_000);
 
   it('a client offline during edits catches up on reconnect, with no duplicates (RT-08)', async () => {
     const { id, slug } = await board();

@@ -26,6 +26,10 @@ export const COMPACT_AFTER_UPDATES = 500;
 export const COMPACT_AFTER_BYTES = 4 * 1024 * 1024;
 /** Minimum time between reloads of a board's live doc on one instance. */
 export const RELOAD_INTERVAL_MS = 1_000;
+/** How long a new room waits for the other instances on its board to answer (#36). */
+export const PEER_REPLY_TIMEOUT_MS = 1_000;
+/** A lone instance still PUBLISHes one frame this often, to notice peers it missed (#36). */
+export const ALONE_PROBE_MS = 10_000;
 /** Concurrent sockets per client IP per instance: a few tabs, not a botnet's worth. */
 export const MAX_SOCKETS_PER_IP = 8;
 
@@ -72,6 +76,8 @@ export interface GatewayOptions {
   compactAfter?: number;
   compactAfterBytes?: number;
   reloadIntervalMs?: number;
+  peerReplyTimeoutMs?: number;
+  aloneProbeMs?: number;
   waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
@@ -146,6 +152,8 @@ export function createSyncGateway({
   compactAfter = COMPACT_AFTER_UPDATES,
   compactAfterBytes = COMPACT_AFTER_BYTES,
   reloadIntervalMs = RELOAD_INTERVAL_MS,
+  peerReplyTimeoutMs = PEER_REPLY_TIMEOUT_MS,
+  aloneProbeMs = ALONE_PROBE_MS,
   waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
@@ -168,6 +176,8 @@ export function createSyncGateway({
         compactAfter,
         compactAfterBytes,
         reloadIntervalMs,
+        peerReplyTimeoutMs,
+        aloneProbeMs,
         waitUntil,
       });
       rooms.set(board.id, room);
@@ -312,7 +322,8 @@ export function createSyncGateway({
         abort();
         return;
       }
-      // ADR-003: subscribed first, then load, so no update falls between the two.
+      // ADR-003: subscribed (and peers answered, #36) first, then load, so no update
+      // falls between the two.
       room.ready().catch(() => undefined);
       socket.once('close', abort);
       socket.off('error', onSocketError);
