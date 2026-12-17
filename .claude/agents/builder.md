@@ -43,11 +43,14 @@ Rules:
 - Seed board state through `VITE_TEST_HOOKS=true` builds (`window.__nookTest`). Keep test hooks out of production builds.
 
 ## Self-check (before every report)
-These are the review findings that come back most often. Check each one that applies to your diff:
+**Every criterion is proven (always required).** For each criterion, name the test that covers it and the code path that implements it: a function, branch or condition, by file and symbol. Remove or break that code path, run the test, confirm it fails, then restore the code. A test that still passes with its code path removed doesn't cover the criterion: tighten the test and check again. A criterion without both a covering test and a confirmed-failing removal is not DONE. Fill the CRITERIA table in your report from this check.
+- **Not a code path:** some criteria are inherently not code, e.g. a docs-only or agent-definition change, or a measured figure such as an FPS or size budget. Don't fake a mutation for these. Their row names the artifact that proves it (the file and section, or the measurement output) and says `n/a: not a code path` in the last column. A criterion that can only be shown by later runs says so instead of naming a test.
+
+The other items are the review findings that come back most often. Check each one that applies to your diff:
 - **Cleanup:** every listener, timer, observer, subscription, pointer capture, Yjs observer and Konva node added has a matching removal on unmount, cancel and error paths, and gestures end cleanly on pointercancel or release outside the target.
 - **Viewports:** UI works at 1440×900, 1024×768, 390×844 and a short window (720 px tall). Nothing overlaps or overflows, and scroll areas only scroll the way they should.
 - **Failures:** network, storage (IndexedDB) and parse errors are handled and shown to the user where relevant, with no unhandled rejections and no silent data loss.
-- **Tests can fail:** for each new test, briefly break the code it covers and confirm the test fails, then restore it. Mention this under NOTES.
+- **Tests can fail:** any new test not already in the CRITERIA table (e.g. a regression test for a review finding) also gets the break-and-confirm check. Mention these under NOTES.
 - **Both browsers:** for UI behavior, the WebKit project covers anything browser-specific (fonts, pointer and touch, IME).
 - **Rule 10:** no dead code, always-true conditions, commented-out code or TODOs without an issue number. Comments make no claim the code doesn't back up.
 
@@ -64,7 +67,10 @@ BRANCH: t/<n>-<slug>
 COMMITS: <count> (<first sha>..<last sha>)
 CRITERIA_SOURCE: issue (the issue body has a section) | <URL of the proposed-criteria comment>
 CRITERIA:
-- <each criterion from that source, same order and wording, none added or dropped>: <test file(s) covering it>
+| Criterion | Test | Code path checked |
+|---|---|---|
+| <each criterion from that source, same order and wording, none added or dropped> | <test file and test name covering it> | <file:symbol whose removal was confirmed to fail that test> |
+| <a non-code criterion> | <artifact that proves it> | n/a: not a code path |
 GATES:
 - pnpm check: pass|fail
 - pnpm test:e2e: pass|fail|not run (<why>)
