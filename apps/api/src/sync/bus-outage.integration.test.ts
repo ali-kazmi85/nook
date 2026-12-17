@@ -1,27 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { createDb, type DbHandle } from '../db/client';
 import { createBoardIfAbsent, loadBoardState } from '../db/repository';
 import { testDatabaseUrl } from '../db/test-database';
-import {
-  createCommandRedis,
-  createRateLimiterOn,
-  quitRedis,
-  WS_CONNECTIONS_PER_IP,
-  type RateLimit,
-  type RateLimiter,
-} from '../rate-limit';
 import { addNote, noteTexts } from '../test/board';
 import { localRedisUrl } from '../test/redis';
+import {
+  startRedisInstance,
+  type RedisInstance,
+  type RedisInstanceOptions,
+} from '../test/redis-instance';
 import { redisProxy, type TcpProxy } from '../test/tcp-proxy';
-import { connect, serveGateway, type TestServer } from '../test/ws';
+import { connect } from '../test/ws';
 import { YClient } from '../test/yclient';
-import { createRedisBusFromClients, type Bus } from './bus';
-import { createSyncGateway, MAX_SOCKETS_PER_IP } from './gateway';
-import { createSocketSlotsOn, type SocketSlots } from './socket-slots';
-import { createDbStore } from './store';
 
 const databaseUrl = testDatabaseUrl();
 const redisUrl = localRedisUrl();
@@ -35,8 +27,7 @@ const redisUrl = localRedisUrl();
 describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106)', () => {
   let handle: DbHandle;
   let proxy: TcpProxy;
-  let servers: TestServer[] = [];
-  let cleanups: (() => Promise<unknown>)[] = [];
+  let instances: RedisInstance[] = [];
   let clients: YClient[] = [];
 
   beforeAll(() => {
@@ -51,11 +42,9 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106
 
   afterEach(async () => {
     for (const client of clients) client.destroy();
-    await Promise.all(servers.map((server) => server.close()));
-    await Promise.all(cleanups.map((cleanup) => cleanup()));
+    await Promise.all(instances.map((instance) => instance.close()));
     await proxy.close();
-    servers = [];
-    cleanups = [];
+    instances = [];
     clients = [];
   });
 
@@ -67,50 +56,10 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106
     await proxy.start();
   }
 
-  /** A Redis connection like the bus's, reconnecting quickly and quiet about errors. */
-  function busConnection(): Redis {
-    const redis = new Redis(proxy.url, { maxRetriesPerRequest: 2, retryStrategy: () => 200 });
-    redis.on('error', () => undefined);
-    return redis;
-  }
-
-  interface Instance {
-    url: string;
-    events: Record<string, unknown>[];
-  }
-
-  async function instance(
-    options: { rate?: RateLimit; maxSocketsPerIp?: number } = {},
-  ): Promise<Instance> {
-    const events: Record<string, unknown>[] = [];
-    const bus: Bus = createRedisBusFromClients(busConnection(), busConnection());
-    const redis = createCommandRedis(proxy.url);
-    const connectionLimiter: RateLimiter = createRateLimiterOn(
-      redis,
-      options.rate ?? WS_CONNECTIONS_PER_IP,
-      `ws-${randomUUID()}`,
-      (error) => events.push({ event: 'rate_limit_fallback', error }),
-    );
-    const maxSocketsPerIp = options.maxSocketsPerIp ?? MAX_SOCKETS_PER_IP;
-    const socketSlots: SocketSlots | null = createSocketSlotsOn(redis, maxSocketsPerIp, (error) =>
-      events.push({ event: 'socket_slots_fallback', error }),
-    );
-    const gateway = createSyncGateway({
-      bus,
-      store: createDbStore(handle.db),
-      connectionLimiter,
-      socketSlots,
-      maxSocketsPerIp,
-      log: (event) => events.push(event),
-      busRetry: { initialMs: 100, maxMs: 400 },
-    });
-    const server = await serveGateway(gateway);
-    servers.push(server);
-    cleanups.push(async () => {
-      await Promise.allSettled([bus.close(), connectionLimiter.close(), socketSlots?.close()]);
-      await quitRedis(redis);
-    });
-    return { url: server.url, events };
+  async function instance(options: RedisInstanceOptions = {}): Promise<RedisInstance> {
+    const started = await startRedisInstance(handle, proxy.url, options);
+    instances.push(started);
+    return started;
   }
 
   async function board() {
@@ -119,7 +68,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106
     return board;
   }
 
-  async function joined(server: Instance, slug: string) {
+  async function joined(server: RedisInstance, slug: string) {
     const c = new YClient();
     clients.push(c);
     await c.connect(`${server.url}/api/sync/${slug}`);
@@ -133,7 +82,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106
   }
 
   /** Opens a socket and returns how long the upgrade took. */
-  async function timedJoin(server: Instance, slug: string): Promise<number> {
+  async function timedJoin(server: RedisInstance, slug: string): Promise<number> {
     const started = performance.now();
     await joined(server, slug);
     return performance.now() - started;

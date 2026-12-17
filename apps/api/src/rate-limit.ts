@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { Redis } from 'ioredis';
 import { errorSummary } from './log';
+import { REDIS_TIMEOUTS } from './redis';
 
 /** A per-key limit of `limit` hits in any sliding `windowMs` (ADR-007). */
 export interface RateLimit {
@@ -111,18 +111,28 @@ export function withFallback(
 /**
  * A connection for Redis commands (not pub/sub). No offline queue: while Redis is
  * unreachable, commands fail fast to their in-process fallback instead of stalling
- * every request. Connection errors surface through the failed commands.
+ * every request, and the command timeout does the same while Redis stops answering
+ * on a connection that still looks ready (#128). Connection errors surface through
+ * the failed commands.
  */
 export function createCommandRedis(url: string): Redis {
-  const redis = new Redis(url, { maxRetriesPerRequest: 2, enableOfflineQueue: false });
+  const redis = new Redis(url, {
+    maxRetriesPerRequest: 2,
+    enableOfflineQueue: false,
+    ...REDIS_TIMEOUTS,
+  });
   redis.on('error', () => undefined);
   return redis;
 }
 
-/** Closes `redis`, waiting for replies to commands already sent; drops it if it is down. */
+/**
+ * Closes `redis`, waiting for replies to commands already sent; drops it if it is down
+ * or doesn't answer the QUIT in time (#128).
+ */
 export async function quitRedis(redis: Redis): Promise<void> {
   if (redis.status === 'end') return;
-  const ended = once(redis, 'end');
+  // Not `once(redis, 'end')`: that rejects on the 'error' a dropped connection emits.
+  const ended = new Promise<void>((resolve) => redis.once('end', resolve));
   // quit() refuses while disconnected (no offline queue); drop the connection then.
   await redis.quit().catch(() => redis.disconnect());
   await ended;

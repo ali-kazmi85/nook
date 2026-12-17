@@ -1,6 +1,7 @@
 import { errorSummary } from '../log';
 import { EventEmitter } from 'node:events';
 import { Redis } from 'ioredis';
+import { isCommandTimeout, REDIS_TIMEOUTS } from '../redis';
 
 /** A relayed frame, tagged with the gateway instance that published it. */
 export interface BusMessage {
@@ -119,15 +120,19 @@ const logInvalidFrame = (error: unknown) =>
   console.log(JSON.stringify({ event: 'bus_frame_invalid', ...errorSummary(error) }));
 
 /**
+ * One of the bus's two connections. The timeouts bound a PUBLISH or SUBSCRIBE on a
+ * connection that still reports ready while Redis has stopped answering (#128).
+ */
+export function createBusRedis(url: string): Redis {
+  return new Redis(url, { maxRetriesPerRequest: 2, ...REDIS_TIMEOUTS });
+}
+
+/**
  * Redis pub/sub bus. One connection publishes; a second one is in subscriber
  * mode. Each channel is SUBSCRIBEd once per instance, however many sockets use it.
  */
 export function createRedisBus(url: string, onError = logInvalidFrame): Bus {
-  return createRedisBusFromClients(
-    new Redis(url, { maxRetriesPerRequest: 2 }),
-    new Redis(url, { maxRetriesPerRequest: 2 }),
-    onError,
-  );
+  return createRedisBusFromClients(createBusRedis(url), createBusRedis(url), onError);
 }
 
 /**
@@ -175,17 +180,33 @@ export function createRedisBusFromClients(
     connection += 1;
     resubscribing = true;
   });
-  subscriber.on('ready', () => {
-    if (!resubscribing) return;
-    const current = connection;
+  /**
+   * Channels whose SUBSCRIBE timed out with no handler left. Redis may still run it,
+   * also after a reconnect resends it, so they are unsubscribed again on every
+   * 'ready' until an UNSUBSCRIBE goes through or someone subscribes to them (#128).
+   */
+  const abandoned = new Set<string>();
+
+  /** Unsubscribes an abandoned channel. Queued behind its SUBSCRIBE on the connection. */
+  function forget(channel: string) {
+    subscriber.unsubscribe(channel).then(
+      () => abandoned.delete(channel),
+      () => undefined,
+    );
+  }
+
+  /**
+   * Subscribes the handlers' channels again after the subscriber reconnected (#90). On
+   * failure the flag stays set (counting itself errs towards publishing). A dropped
+   * connection retries on the next reconnect, whose resubscribe then tells the handlers.
+   * A timeout on a connection still up gets no reconnect, so it tries again here (#128).
+   */
+  function resubscribe(current: number) {
     const channels = [...handlers.keys()];
     if (channels.length === 0) {
       resubscribing = false;
       return;
     }
-    // On failure the flag stays set (counting itself errs towards publishing); ioredis
-    // reports the connection error itself and retries on the next reconnect, whose
-    // resubscribe then tells the handlers. So does a drop before this one resolves.
     subscriber.subscribe(...channels).then(
       () => {
         if (current !== connection) return;
@@ -194,8 +215,16 @@ export function createRedisBusFromClients(
           for (const onResubscribed of handlers.get(channel)?.values() ?? []) onResubscribed?.();
         }
       },
-      () => undefined,
+      (error: unknown) => {
+        if (current === connection && isCommandTimeout(error)) resubscribe(current);
+      },
     );
+  }
+
+  // ioredis emits 'ready' after it has resent the commands a drop interrupted.
+  subscriber.on('ready', () => {
+    for (const channel of abandoned) forget(channel);
+    if (resubscribing) resubscribe(connection);
   });
 
   subscriber.on('messageBuffer', (channelBuffer: Buffer, frame: Buffer) => {
@@ -219,13 +248,22 @@ export function createRedisBusFromClients(
         const fresh = new Map<BusHandler, (() => void) | undefined>();
         set = fresh;
         handlers.set(channel, fresh);
+        abandoned.delete(channel);
         const subscribed = whenReady().then(() => subscriber.subscribe(channel));
         subscribing.set(channel, subscribed);
         try {
           await subscribed;
         } catch (error) {
           // Forget the channel, so the next subscriber tries SUBSCRIBE again.
-          if (handlers.get(channel) === fresh) handlers.delete(channel);
+          if (handlers.get(channel) === fresh) {
+            handlers.delete(channel);
+            // A SUBSCRIBE that timed out may still reach Redis. Undo it right behind it
+            // on the same connection, so nobody stays subscribed without a handler (#128).
+            if (isCommandTimeout(error)) {
+              abandoned.add(channel);
+              forget(channel);
+            }
+          }
           throw error;
         } finally {
           subscribing.delete(channel);

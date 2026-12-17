@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import type { Redis } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCommandRedis, quitRedis } from '../rate-limit';
@@ -29,15 +30,77 @@ function stubRedis() {
     },
     exec: vi.fn(async () => []),
   };
-  const redis = {
+  const redis = Object.assign(new EventEmitter(), {
     status: 'ready',
     eval: vi.fn(async () => 1),
     zrem: vi.fn(async () => 1),
     pipeline: () => pipeline,
     quit: vi.fn(async () => 'OK'),
-  };
+  });
   return { redis, stub: redis as unknown as Redis, removed, pipeline };
 }
+
+describe('a claim that fails (#128)', () => {
+  it('removes its member behind a claim that timed out, which may still run in Redis', async () => {
+    const { redis, stub } = stubRedis();
+    redis.eval.mockRejectedValueOnce(new Error('Command timed out'));
+    const errors: unknown[] = [];
+    const slots = createRedisSocketSlots(stub, {
+      limit: 2,
+      prefix: 'ws-open',
+      onError: (error) => errors.push(error),
+    });
+
+    const release = await slots.claim('ip');
+    expect(typeof release).toBe('function');
+    expect(errors).toHaveLength(1);
+    const member = (redis.eval.mock.calls[0] as unknown[])[6];
+    expect(redis.zrem.mock.calls).toEqual([['ws-open:ip', member]]);
+  });
+
+  it('sends the ZREM again on the next ready when the connection dropped before the EVAL timed out', async () => {
+    const { redis, stub } = stubRedis();
+    redis.eval.mockRejectedValueOnce(new Error('Command timed out'));
+    redis.zrem.mockRejectedValueOnce(new Error("Stream isn't writeable"));
+    redis.status = 'reconnecting';
+    const slots = createRedisSocketSlots(stub, { limit: 2, prefix: 'ws-open' });
+
+    await slots.claim('ip');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(redis.zrem).toHaveBeenCalledTimes(1);
+
+    redis.status = 'ready';
+    redis.emit('ready');
+    const member = (redis.eval.mock.calls[0] as unknown[])[6];
+    expect(redis.zrem.mock.calls).toEqual([
+      ['ws-open:ip', member],
+      ['ws-open:ip', member],
+    ]);
+    redis.emit('ready');
+    expect(redis.zrem).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up on a ZREM that Redis itself refused', async () => {
+    const { redis, stub } = stubRedis();
+    redis.eval.mockRejectedValueOnce(new Error('Command timed out'));
+    redis.zrem.mockRejectedValueOnce(new Error('ERR max requests limit exceeded'));
+    const slots = createRedisSocketSlots(stub, { limit: 2, prefix: 'ws-open' });
+
+    await slots.claim('ip');
+    await new Promise((resolve) => setImmediate(resolve));
+    redis.emit('ready');
+    expect(redis.zrem).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing more after a claim that failed otherwise', async () => {
+    const { redis, stub } = stubRedis();
+    redis.eval.mockRejectedValueOnce(new Error('ERR max requests limit exceeded'));
+    const slots = createRedisSocketSlots(stub, { limit: 2, prefix: 'ws-open' });
+
+    expect(typeof (await slots.claim('ip'))).toBe('function');
+    expect(redis.zrem).not.toHaveBeenCalled();
+  });
+});
 
 describe('createSocketSlotsOn', () => {
   it('has no cross-instance slots without Redis', () => {
