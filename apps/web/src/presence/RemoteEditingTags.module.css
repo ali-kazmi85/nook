@@ -1,0 +1,54 @@
+/* Over the canvas like the cursors: a picture only, so it never takes the pointer. */
+.layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Placed by a transform at the outline's top-right corner (see RemoteEditingTags). */
+.anchor {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* Right-aligned to the corner, sitting on the outline as in 02-board-active.png. */
+.tags {
+  position: absolute;
+  right: 0;
+  bottom: -2px;
+  /* The anchor has no width to shrink into. */
+  width: max-content;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+/* Like a cursor's name tag: white Inter 600 12px on the participant color. */
+.tag {
+  display: flex;
+  max-width: 240px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--tag-color);
+  color: var(--on-accent);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+/* A long name gives way; "is editing" always shows. */
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.verb {
+  flex: none;
+  white-space: pre;
+}

@@ -30,7 +30,10 @@ import { useToast } from '@/components/toaster';
 import { historyFor } from '@/history/undoHistory';
 import { boardDocErrorMessage } from '@/messages';
 import { RemoteCursors } from '@/presence/RemoteCursors';
+import { RemoteEditingTags } from '@/presence/RemoteEditingTags';
+import { remoteEdits, remoteOutlines } from '@/presence/remoteSelections';
 import { useCursorPresence } from '@/presence/useCursorPresence';
+import { useRemoteSelections } from '@/presence/useRemoteSelections';
 import { useSelectionPresence } from '@/presence/useSelectionPresence';
 import { discardIfEmpty } from '@/tools/text';
 import { DEFAULT_TOOL, toolById, type ToolContext, type ToolId } from '@/tools/tools';
@@ -38,6 +41,7 @@ import { DotGrid } from './DotGrid';
 import { DraftLayer } from './DraftLayer';
 import { isTypingTarget, zoomShortcut } from './gestures';
 import { NOTE_FONT, ObjectShape } from './ObjectShape';
+import { RemoteSelectionLayer } from './RemoteSelectionLayer';
 import { createListStabilizer } from './stableList';
 import { SelectionLayer } from './SelectionLayer';
 import { SelectionToolbar } from './SelectionToolbar';
@@ -186,6 +190,7 @@ export function BoardCanvas({
   }, []);
   useCursorPresence(interactive ? element : null, camera, awareness);
   useSelectionPresence(awareness, selection, editingId);
+  const remoteSelections = useRemoteSelections(awareness, selfId);
   useToolPointer(interactive ? element : null, {
     camera,
     tool,
@@ -291,6 +296,12 @@ export function BoardCanvas({
     return stableVisible(drawn.filter((object) => intersects(cachedObjectBounds(object), area)));
   }, [drawn, camera, size, stableVisible]);
 
+  const outlines = useMemo(
+    () => remoteOutlines(visible, remoteSelections),
+    [visible, remoteSelections],
+  );
+  const edits = useMemo(() => remoteEdits(visible, remoteSelections), [visible, remoteSelections]);
+
   const detail = camera.zoom >= DETAIL_ZOOM;
   const cursor = panning ? 'grabbing' : spaceHeld ? 'grab' : toolById(tool).cursor;
 
@@ -314,6 +325,7 @@ export function BoardCanvas({
             />
           </Layer>
           <DraftLayer camera={camera} draft={draft} remote={remote} shape={shapeDraft} />
+          <RemoteSelectionLayer camera={camera} outlines={outlines} />
           {interactive && (
             <SelectionLayer
               doc={doc}
@@ -327,6 +339,8 @@ export function BoardCanvas({
           )}
         </Stage>
       )}
+      {/* Under this participant's own toolbar and editor. */}
+      <RemoteEditingTags camera={camera} edits={edits} />
       {interactive && size && selected.length > 0 && !marquee && !preview && (
         <SelectionToolbar
           doc={doc}

@@ -10,6 +10,7 @@ import {
 import { boardObjects as objects, boardPersisted as persisted } from './boardState';
 import { canCreateBoards, createBoard, NO_DB_REASON } from './database';
 import { strokeFills } from './penBoard';
+import { editingTag, remoteOutlines } from './presenceBoard';
 
 /**
  * The sync provider (#20) and presence (#21) against the real gateway: every
@@ -287,6 +288,12 @@ async function cursorPoint(page: Page, name: string) {
   });
 }
 
+/** `#RRGGBB` as the `rgb(r, g, b)` that computed styles report. */
+function hexToRgb(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 /** Moves the mouse to board point (x, y). */
 async function pointAt(page: Page, x: number, y: number) {
   const box = await board(page).boundingBox();
@@ -368,6 +375,61 @@ test('a stroke shows for others in the drawer’s color before the pen lifts (AC
   await alice.mouse.up();
   await expect.poll(async () => (await strokeFills(bob)).drafts).toBeNull();
   await expect.poll(async () => (await objects(bob)).map((o) => o.type)).toEqual(['stroke']);
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+// Remote selection (#22, RT-05).
+test('others see a selection outline and an "is editing" tag in the selector’s color, gone when they deselect or stop (RT-05)', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  const alice = await joinLive(browser, slug, 'Alice');
+  const bob = await joinLive(browser, slug, 'Bob');
+  await expect(stack(alice)).toHaveAccessibleName(/^2 here: /);
+
+  await addNote(alice, 400, 400, 'Plan');
+  await expect.poll(async () => (await objects(bob)).length).toBe(1);
+  const [note] = await objects(bob);
+  if (note?.type !== 'sticky') throw new Error('expected a note');
+  const box = await board(alice).boundingBox();
+  if (!box) throw new Error('board not visible');
+  const center = { x: box.x + note.x + note.w / 2, y: box.y + note.y + note.h / 2 };
+  const empty = { x: box.x + 1100, y: box.y + 200 };
+
+  // Selected: Bob sees the note outlined in Alice's color (sage), around it; Alice
+  // sees no outline of her own.
+  await alice.mouse.click(center.x, center.y);
+  await expect.poll(() => remoteOutlines(bob)).toHaveLength(1);
+  const [outline] = await remoteOutlines(bob);
+  expect(outline?.color).toBe(SAGE);
+  expect(outline?.box.x).toBeLessThan(note.x);
+  expect(outline?.box.y).toBeLessThan(note.y);
+  expect((outline?.box.x ?? 0) + (outline?.box.width ?? 0)).toBeGreaterThan(note.x + note.w);
+  expect((outline?.box.y ?? 0) + (outline?.box.height ?? 0)).toBeGreaterThan(note.y + note.h);
+  expect(await remoteOutlines(alice)).toEqual([]);
+  await expect(editingTag(bob, 'Alice')).toHaveCount(0);
+
+  // Deselected: the outline goes.
+  await alice.mouse.click(empty.x, empty.y);
+  await expect.poll(() => remoteOutlines(bob)).toEqual([]);
+
+  // Editing: the tag shows above the note, in sage, with the outline.
+  await alice.mouse.dblclick(center.x, center.y);
+  await expect(alice.getByRole('textbox', { name: 'Note text' })).toBeFocused();
+  await expect(editingTag(bob, 'Alice')).toHaveText('Alice is editing');
+  await expect(editingTag(bob, 'Alice')).toHaveCSS('background-color', hexToRgb(SAGE));
+  const bobBoard = await board(bob).boundingBox();
+  const tag = await editingTag(bob, 'Alice').boundingBox();
+  if (!bobBoard || !tag) throw new Error('tag not visible');
+  expect(tag.y + tag.height).toBeLessThanOrEqual(bobBoard.y + note.y);
+  expect(tag.x).toBeLessThan(bobBoard.x + note.x + note.w);
+  expect(tag.x + tag.width).toBeGreaterThan(bobBoard.x + note.x + note.w);
+  expect((await remoteOutlines(bob)).map((o) => o.color)).toEqual([SAGE]);
+
+  // Done editing: tag and outline go.
+  await alice.keyboard.press('Escape');
+  await expect(editingTag(bob, 'Alice')).toHaveCount(0);
+  await expect.poll(() => remoteOutlines(bob)).toEqual([]);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 

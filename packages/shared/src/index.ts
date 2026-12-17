@@ -40,6 +40,8 @@ export {
   participantColorSchema,
   cursorSchema,
   drawingSchema,
+  selectionSchema,
+  editingSchema,
   parsePresenceState,
   MAX_PRESENCE_STATE_BYTES,
   type PresenceState,
