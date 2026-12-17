@@ -94,6 +94,8 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  * - A heartbeat (ADR-003 point 7) catches sockets that die silently.
  * - A close that refuses this client's frames (4422, 1009, 4429) is reported through
  *   `onRejected`, so the board can tell the participant; reconnects back off as usual.
+ *   After a refusal for the board's size limit it reconnects receive-only: it still
+ *   gets everyone's changes, but sends no doc state of its own.
  *
  * Status: Live while synced; Reconnecting once disconnected for 1 s; Offline when
  * the browser is offline or more than 3 attempts in a row failed. Null until the
@@ -120,6 +122,12 @@ export class SyncProvider {
   private readonly listeners = new Set<() => void>();
   private readonly unwatch: () => void;
   private destroyed = false;
+  /**
+   * Set once the gateway refused a change because the board reached its size limit
+   * (ADR-007): from then on this provider only receives. The refused change stays in the
+   * local doc, so sending it again would only be refused again on every reconnect.
+   */
+  private receiveOnly = false;
 
   constructor(private readonly options: SyncProviderOptions) {
     options.doc.on('update', this.onDocUpdate);
@@ -175,6 +183,9 @@ export class SyncProvider {
     const onMessage = (event: Event) => this.receive(socket, (event as MessageEvent).data);
     const onClose = (event: Event) => {
       const { code, reason } = event as CloseEvent;
+      if (code === SyncCloseCode.updateRejected && reason === 'board-too-large') {
+        this.receiveOnly = true;
+      }
       this.drop(code === SyncCloseCode.rotate);
       if (REJECTION_CODES.has(code)) this.options.onRejected?.({ code, reason });
     };
@@ -239,7 +250,8 @@ export class SyncProvider {
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, SyncMessage.sync);
         const kind = syncProtocol.readSyncMessage(decoder, encoder, this.options.doc, this);
-        if (encoding.length(encoder) > 1) {
+        // The reply to the gateway's step 1 is this client's state: not while receive-only.
+        if (encoding.length(encoder) > 1 && !this.receiveOnly) {
           socket.send(encoding.toUint8Array(encoder));
         }
         if (kind === syncProtocol.messageYjsSyncStep2) this.onSynced();
@@ -300,7 +312,7 @@ export class SyncProvider {
 
   /** Changes made while no socket is open are not lost: the next handshake sends them. */
   private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === this) return;
+    if (origin === this || this.receiveOnly) return;
     this.openSocket()?.send(frame(SyncMessage.sync, (e) => syncProtocol.writeUpdate(e, update)));
   };
 

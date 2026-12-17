@@ -3,6 +3,7 @@ import {
   getObjectText,
   MAX_OBJECTS,
   MAX_SNAPSHOT_BYTES,
+  MAX_STROKE_POINTS,
   MAX_TEXT_LENGTH,
   META_KEY,
 } from '@nook/shared';
@@ -28,6 +29,7 @@ interface Hooks {
   objects(): { id: string; text?: string }[];
   addNotesUnchecked(lengths: number[]): string[];
   insertTextUnchecked(id: string, text: string): void;
+  addStrokeUnchecked(points: number): string;
 }
 type HookedWindow = Window & { __nookTest: Hooks };
 
@@ -83,11 +85,13 @@ async function seededBoard({ notes = 0, bytes = 0 } = {}): Promise<string> {
   if (bytes > 0) {
     const base = size([]);
     const perFiller = size([MAX_TEXT_LENGTH, MAX_TEXT_LENGTH]) - size([MAX_TEXT_LENGTH]);
+    const overhead = perFiller - MAX_TEXT_LENGTH;
     fillers.push(
       ...new Array<number>(Math.floor((bytes - base) / perFiller)).fill(MAX_TEXT_LENGTH),
     );
-    const rest = bytes - size(fillers) - (perFiller - MAX_TEXT_LENGTH);
-    if (rest > 0) fillers.push(rest);
+    // Leave room for the last, shorter filler and its own overhead.
+    while (size(fillers) + overhead + 1 > bytes) fillers.pop();
+    fillers.push(bytes - size(fillers) - overhead);
   }
   const state = Y.encodeStateAsUpdate(seedDoc(notes, fillers));
   if (bytes > 0) expect(Math.abs(state.byteLength - bytes)).toBeLessThan(500);
@@ -124,6 +128,56 @@ test('text: 10,000 characters reach the other participant, one more is refused w
   await expect(bob.getByRole('alert')).toHaveCount(0);
   expect(getObjectText(await storedBoard(slug), note)?.toString()).toHaveLength(MAX_TEXT_LENGTH);
   await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('stroke points: 2,000 reach the other participant, one more is refused with a toast', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  const [alice, bob] = [await join(browser, slug, 'Alice'), await join(browser, slug, 'Bob')];
+  const stroke = (points: number) =>
+    alice.evaluate(
+      (n) => (window as unknown as HookedWindow).__nookTest.addStrokeUnchecked(n),
+      points,
+    );
+  const ids = async (page: Page) => (await boardObjects(page)).map((o) => o.id);
+
+  const full = await stroke(MAX_STROKE_POINTS);
+  await expect.poll(() => ids(bob)).toEqual([full]);
+  await stroke(MAX_STROKE_POINTS + 1);
+
+  await expect(alice.getByRole('alert')).toHaveText(
+    'Strokes can have up to 2,000 points. Your latest change wasn’t saved.',
+  );
+  await alice.context().close();
+  await bob.waitForTimeout(1_000);
+  expect(await ids(bob)).toEqual([full]);
+  expect([...getObjectsMap(await storedBoard(slug)).keys()]).toEqual([full]);
+  await bob.context().close();
+});
+
+test('message budget: a burst of hundreds of frames is closed with 4429 and a toast', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  const alice = await join(browser, slug, 'Alice');
+  const [note] = await alice.evaluate(() =>
+    (window as unknown as HookedWindow).__nookTest.addNotesUnchecked([0]),
+  );
+  await expect(pill(alice)).toHaveText('Live');
+
+  // One transaction, and so one frame, per character: past the 400-frame burst.
+  await alice.evaluate((id) => {
+    const hooks = (window as unknown as HookedWindow).__nookTest;
+    for (let i = 0; i < 600; i++) hooks.insertTextUnchecked(id ?? '', 'x');
+  }, note);
+
+  await expect(alice.getByRole('alert')).toHaveText('Too many changes at once. Reconnecting…');
+  // Nothing is lost: the reconnect's handshake sends every character in one frame.
+  await expect
+    .poll(async () => getObjectText(await storedBoard(slug), note ?? '')?.length)
+    .toBe(600);
+  await alice.context().close();
 });
 
 test('objects: two participants fill the board to 5,000 together, and the next note is refused', async ({
@@ -181,13 +235,15 @@ test('message: a change over 1 MB is refused with a toast and reaches no one', a
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
-test('snapshot: a change past 20 MB makes the board read-only for its sender, with a toast', async ({
+test('snapshot: a change past 20 MB makes the board read-only for its sender, who keeps receiving without resending it', async ({
   browser,
 }) => {
   test.setTimeout(90_000);
   const slug = await seededBoard({ bytes: MAX_SNAPSHOT_BYTES - 3_000 });
   const [alice, bob] = [await join(browser, slug, 'Alice'), await join(browser, slug, 'Bob')];
   await expect(tools(alice)).toBeVisible();
+  const sockets: string[] = [];
+  alice.on('websocket', (ws) => sockets.push(ws.url()));
 
   await alice.evaluate(() =>
     (window as unknown as HookedWindow).__nookTest.addNotesUnchecked([5_000]),
@@ -197,13 +253,20 @@ test('snapshot: a change past 20 MB makes the board read-only for its sender, wi
     'This board has reached its size limit, so it’s read-only now.',
   );
   await expect(tools(alice)).toBeHidden();
-  // It stays until dismissed: well past an error toast's 6 s, with no reconnect (and so
-  // no new refusal) to show it again.
-  await alice.context().setOffline(true);
-  await alice.waitForTimeout(7_000);
-  await expect(alice.getByRole('alert')).toHaveText(/read-only now/);
-  expect(await count(bob)).toBe(0);
+  // One receive-only reconnect, which the gateway keeps: no refusal loop. A client that
+  // resent its change would reconnect after 1, 2, 4 and 8 s.
+  await alice.waitForTimeout(15_000);
+  expect(sockets).toHaveLength(1);
+  await expect(pill(alice)).toHaveText('Live');
+  // Others' changes still arrive.
+  await bob.evaluate(() => (window as unknown as HookedWindow).__nookTest.addNotesUnchecked([10]));
+  await expect.poll(() => count(alice)).toBe(2);
+  expect(await count(bob)).toBe(1);
+  expect(getObjectsMap(await storedBoard(slug)).size).toBe(1);
   await expect(tools(bob)).toBeVisible();
-  expect(getObjectsMap(await storedBoard(slug)).size).toBe(0);
+
+  // The toast stays until dismissed, well past an error toast's 6 s, with no new refusal
+  // to show it again.
+  await expect(alice.getByRole('alert')).toHaveText(/read-only now/);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });

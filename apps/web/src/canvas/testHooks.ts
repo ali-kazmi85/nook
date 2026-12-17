@@ -1,5 +1,6 @@
 import {
   createObject,
+  getObjectsMap,
   getObjectsSorted,
   getObjectText,
   type BoardObject,
@@ -8,7 +9,7 @@ import {
 import { addNotes } from '@nook/shared/test-fixtures';
 import type { IndexeddbPersistence } from 'y-indexeddb';
 import { applyAwarenessUpdate, type Awareness } from 'y-protocols/awareness';
-import type * as Y from 'yjs';
+import * as Y from 'yjs';
 import type { BoardDoc } from '@/board/boardDocSession';
 import type { Camera } from './camera';
 
@@ -38,6 +39,8 @@ export interface NookTestHooks {
   addNotesUnchecked(lengths: number[]): string[];
   /** Inserts text at the start of an object's text, without the helpers' length cut (#24). */
   insertTextUnchecked(id: string, text: string): void;
+  /** Adds a pen stroke of `points` points, without the helpers' point limit (#24). */
+  addStrokeUnchecked(points: number): string;
 }
 
 declare global {
@@ -108,6 +111,27 @@ function install(): void {
       const target = getObjectText(doc, id);
       if (!target) throw new Error(`No text on ${id}`);
       target.insert(0, text);
+    },
+    addStrokeUnchecked(points) {
+      if (!doc) throw new Error('No board is open');
+      const target = doc;
+      const id = `stroke-${points}-${getObjectsMap(target).size}`;
+      const stroke = {
+        type: 'stroke',
+        x: 100,
+        y: 100,
+        rotation: 0,
+        z: 'a0',
+        points: Array.from({ length: points * 2 }, (_, i) => (i % 2 ? (i % 7) * 3 : i)),
+        color: 'ink',
+        width: 3,
+      };
+      target.transact(() => {
+        const map = new Y.Map<unknown>();
+        for (const [key, value] of Object.entries(stroke)) map.set(key, value);
+        getObjectsMap(target).set(id, map);
+      });
+      return id;
     },
   };
 }

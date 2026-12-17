@@ -34,7 +34,7 @@ export async function createBoard(): Promise<string> {
     if (response.status !== 201) throw new Error(`creating ${slug}: HTTP ${response.status}`);
     return slug;
   }
-  const client = new pg.Client({ connectionString: databaseUrl });
+  const client = localClient();
   await client.connect();
   try {
     await client.query('INSERT INTO boards (slug, display_name) VALUES ($1, $1)', [slug]);
@@ -44,9 +44,15 @@ export async function createBoard(): Promise<string> {
   return slug;
 }
 
+/** A client for the local database only; never a hosted one. */
+function localClient(): pg.Client {
+  if (!hasLocalDb) throw new Error(NO_DB_REASON);
+  return new pg.Client({ connectionString: databaseUrl });
+}
+
 /** Appends `update` to a local board's stored updates, as if the gateway had stored it. */
 export async function storeUpdate(slug: string, update: Uint8Array): Promise<void> {
-  const client = new pg.Client({ connectionString: databaseUrl });
+  const client = localClient();
   await client.connect();
   try {
     await client.query(
@@ -61,7 +67,7 @@ export async function storeUpdate(slug: string, update: Uint8Array): Promise<voi
 
 /** A local board as stored: its snapshot, if any, and every update after it. */
 export async function storedBoard(slug: string): Promise<Y.Doc> {
-  const client = new pg.Client({ connectionString: databaseUrl });
+  const client = localClient();
   await client.connect();
   try {
     const { rows } = await client.query<{ data: Buffer }>(

@@ -372,6 +372,47 @@ describe('SyncProvider', () => {
     expect(sockets).toHaveLength(closes.length + 1);
   });
 
+  it('only receives once the board refused a change for its size limit (#24)', () => {
+    start();
+    connect();
+    doc.getMap('board').set('refused', 1);
+    latest().fireClose(SyncCloseCode.updateRejected, 'board-too-large');
+    vi.advanceTimersByTime(20_000);
+
+    const server = new Y.Doc();
+    server.getMap('board').set('theirs', 2);
+    const socket = connect(server);
+    socket.receive(syncFrame((e) => syncProtocol.writeSyncStep1(e, server)));
+    doc.getMap('board').set('later', 3);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(server));
+    peer.getMap('board').set('peer', 4);
+    socket.receive(
+      syncFrame((e) =>
+        syncProtocol.writeUpdate(e, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(server))),
+      ),
+    );
+    applySent(socket, server);
+
+    // Others' changes arrive; nothing of this client's doc goes out, step 2 or update.
+    expect(doc.getMap('board').toJSON()).toEqual({ refused: 1, theirs: 2, later: 3, peer: 4 });
+    expect(server.getMap('board').toJSON()).toEqual({ theirs: 2 });
+    expect(socket.updates()).toBe(0);
+    expect(provider.getStatus()).toBe('live');
+  });
+
+  it('keeps sending after a refusal for any other reason', () => {
+    start();
+    connect();
+    latest().fireClose(SyncCloseCode.updateRejected, 'too-many-objects');
+    vi.advanceTimersByTime(20_000);
+    const server = new Y.Doc();
+    const socket = connect(server);
+    doc.getMap('board').set('mine', 1);
+    applySent(socket, server);
+    expect(server.getMap('board').toJSON()).toEqual({ mine: 1 });
+  });
+
   it('resets the backoff once a socket has stayed synced for 10 s', () => {
     start();
     for (let attempt = 0; attempt < 3; attempt += 1) {

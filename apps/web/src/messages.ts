@@ -62,7 +62,6 @@ const UPDATE_REJECTED: Partial<Record<DocUpdateError, string>> = {
   'too-many-objects': `This board is full: it holds up to ${count(MAX_OBJECTS)} objects. ${NOT_SAVED}`,
   'text-too-long': `Text can be up to ${count(MAX_TEXT_LENGTH)} characters. ${NOT_SAVED}`,
   'too-many-points': `Strokes can have up to ${count(MAX_STROKE_POINTS)} points. ${NOT_SAVED}`,
-  'too-large': `That change is too big to send. ${NOT_SAVED}`,
 };
 
 /** Toast copy for a close in which the gateway refused this client's frames (ADR-007). */
