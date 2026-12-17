@@ -35,9 +35,15 @@ export {
 } from './sync';
 export {
   presenceStateSchema,
+  participantIdentitySchema,
+  participantIdSchema,
+  participantColorSchema,
+  cursorSchema,
   drawingSchema,
   parsePresenceState,
   MAX_PRESENCE_STATE_BYTES,
   type PresenceState,
+  type ParticipantIdentity,
+  type ParticipantColor,
   type Drawing,
 } from './presence';
