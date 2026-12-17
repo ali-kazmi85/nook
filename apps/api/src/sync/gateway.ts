@@ -11,6 +11,7 @@ import {
   type RateLimiter,
 } from '../rate-limit';
 import type { Bus } from './bus';
+import { BUS_SUBSCRIBE_RETRY, type BusRetry } from './bus-link';
 import { Room, type GatewayLog } from './room';
 import type { SocketSlots } from './socket-slots';
 import type { BoardRef, BoardStore } from './store';
@@ -105,6 +106,7 @@ export interface GatewayOptions {
   awarenessPublishMs?: number;
   recoverRetryMs?: number;
   maxCatchUpBytes?: number;
+  busRetry?: BusRetry;
   waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
@@ -185,6 +187,7 @@ export function createSyncGateway({
   awarenessPublishMs = AWARENESS_PUBLISH_MS,
   recoverRetryMs = BUS_RECOVER_RETRY_MS,
   maxCatchUpBytes = MAX_CATCH_UP_BYTES,
+  busRetry = BUS_SUBSCRIBE_RETRY,
   waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
@@ -212,6 +215,7 @@ export function createSyncGateway({
         awarenessPublishMs,
         recoverRetryMs,
         maxCatchUpBytes,
+        busRetry,
         waitUntil,
       });
       rooms.set(board.id, room);
@@ -354,29 +358,15 @@ export function createSyncGateway({
       releaseIfIdle(board.id, room);
     };
     try {
-      try {
-        await room.subscription;
-      } catch (error) {
-        log({
-          event: 'bus_subscribe_fail',
-          board: board.id,
-          instance: instanceId,
-          ...errorSummary(error),
-        });
-        if (rooms.get(board.id) === room) {
-          rooms.delete(board.id);
-          void room.close();
-        }
-        abort();
-        rejectUpgrade(socket, 503, 'Service Unavailable');
-        return;
-      }
+      // Never refuses the upgrade: a room whose bus subscribe failed serves its own
+      // sockets while it retries in the background (#106).
+      await room.subscription;
       if (socket.destroyed) {
         abort();
         return;
       }
       // ADR-003: subscribed (and peers answered, #36) first, then load, so no update
-      // falls between the two.
+      // falls between the two. A room that fell back reloads once it subscribes (#106).
       room.ready().catch(() => undefined);
       socket.once('close', abort);
       socket.off('error', onSocketError);

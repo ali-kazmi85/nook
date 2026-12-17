@@ -16,7 +16,8 @@ import {
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { AwarenessCoalescer, encodeAwarenessChunks } from './awareness-coalescer';
-import type { Bus, BusMessage, Unsubscribe } from './bus';
+import type { Bus, BusMessage } from './bus';
+import { BusLink, type BusRetry } from './bus-link';
 import {
   BoardPeers,
   decodeControlFrame,
@@ -65,6 +66,8 @@ export interface RoomContext {
   recoverRetryMs: number;
   /** A catch-up update larger than this goes out as a reload frame instead (#92). */
   maxCatchUpBytes: number;
+  /** Backoff for retrying a failed bus subscription in the background (#106). */
+  busRetry: BusRetry;
 }
 
 /** Re-syncs a socket may need for `missing-deps` before it is closed instead. */
@@ -88,13 +91,18 @@ export class Room {
   readonly sockets = new Set<WebSocket>();
   /** Upgrades in progress that will join this room. */
   pending = 0;
-  /** Subscribed to the board's channel and heard back from the other instances serving it. */
-  readonly subscription: Promise<Unsubscribe>;
+  /**
+   * Settles once the room may serve sockets: subscribed to the board's channel and
+   * heard back from the other instances serving it, or fallen back to local delivery
+   * because the subscribe failed (#106).
+   */
+  readonly subscription: Promise<void>;
 
   private readonly ctx: RoomContext;
   private readonly channel: string;
   private readonly awareness = new Awareness(new Y.Doc());
   private readonly peers: BoardPeers;
+  private readonly link: BusLink;
   private readonly unsent = new MissedUpdates();
   private readonly presenceOut: AwarenessCoalescer;
   private catchUpQueued = false;
@@ -134,6 +142,15 @@ export class Room {
     this.presenceOut = new AwarenessCoalescer(ctx.awarenessPublishMs, (clients) =>
       this.publishPresence(clients),
     );
+    this.link = new BusLink({
+      bus: ctx.bus,
+      channel: this.channel,
+      onMessage: (message) => this.onBusMessage(message),
+      onResubscribed: () => this.onResubscribed(),
+      onRestored: () => this.onRestored(),
+      retry: ctx.busRetry,
+      log: (event) => this.log(event),
+    });
     this.subscription = this.subscribe();
   }
 
@@ -218,27 +235,39 @@ export class Room {
     this.awareness.doc.destroy();
     this.doc?.destroy();
     this.doc = null;
-    await this.subscription.then((unsubscribe) => unsubscribe()).catch(() => undefined);
+    await this.subscription.catch(() => undefined);
+    await this.link.close();
   }
 
   /**
    * Subscribes, then announces this instance to the others serving the board and
    * waits for their replies. Loading only after that means a lone instance that
-   * skipped publishing an update had already stored it (#36).
+   * skipped publishing an update had already stored it (#36). If the subscribe
+   * fails, the room serves its own sockets without announcing itself, and the link
+   * retries in the background (#106).
    */
-  private async subscribe(): Promise<Unsubscribe> {
-    const unsubscribe = await this.ctx.bus.subscribe(
-      this.channel,
-      (message) => this.onBusMessage(message),
-      () => this.onResubscribed(),
-    );
+  private async subscribe(): Promise<void> {
+    if (!(await this.link.start())) return;
     try {
       await this.peers.announce(() => this.busPublish(HELLO_FRAME), this.ctx.peerReplyTimeoutMs);
     } catch (error) {
       // Without an answer, the room keeps assuming peers and publishes everything.
       this.log({ event: 'bus_publish_fail', ...errorSummary(error) });
     }
-    return unsubscribe;
+  }
+
+  /**
+   * A retry subscribed the board after the room ran on local delivery (#106). Peers
+   * missed everything this room published meanwhile and it missed theirs, as after a
+   * lost subscription (#90), so it recovers the same way. It also publishes its local
+   * presence, which peers otherwise only see at the sockets' next renewal: a hello
+   * brings back theirs, not this room's.
+   */
+  private onRestored(): void {
+    if (this.closed) return;
+    this.recoverBus();
+    const presence = this.localPresence();
+    if (presence) this.publishNow(awarenessFrame(presence));
   }
 
   /**
@@ -250,6 +279,11 @@ export class Room {
   private onResubscribed(): void {
     if (this.closed) return;
     this.log({ event: 'bus_resubscribed' });
+    this.recoverBus();
+  }
+
+  /** Asks the peers to announce themselves again and reloads the board from the store. */
+  private recoverBus(): void {
     this.publishNow(HELLO_FRAME);
     clearTimeout(this.recoverRetry);
     this.recoverRetry = undefined;
