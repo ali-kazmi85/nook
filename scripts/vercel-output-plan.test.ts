@@ -55,4 +55,19 @@ describe('Vercel build output plan', () => {
     const path = new URL('http://x/api/sync/board?v=1').pathname;
     expect(new RegExp(sync?.src ?? '$^').test(path)).toBe(true);
   });
+
+  it.each([{ VERCEL: '1', VERCEL_ENV: 'production' }, { VERCEL: '1', VERCEL_ENV: 'preview' }, {}])(
+    'schedules the idle-board compaction daily, as Hobby allows, routed to the api function for %o',
+    (env) => {
+      const plan = outputPlan(env);
+      expect(plan.crons).toEqual([{ path: '/api/cron/compact', schedule: '0 4 * * *' }]);
+      expect(plan.functions[0]?.config).toEqual({ regions: ['iad1'], maxDuration: 120 });
+      for (const { path, schedule } of plan.crons) {
+        // A fixed minute and hour with every other field `*`: at most once a day.
+        expect(schedule).toMatch(/^\d{1,2} \d{1,2} \* \* \*$/);
+        const route = plan.routes.find((r) => r.src && new RegExp(r.src).test(path));
+        expect(route?.dest).toBe('/api');
+      }
+    },
+  );
 });

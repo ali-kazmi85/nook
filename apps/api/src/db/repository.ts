@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, lt, lte, notInArray, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import type { Db } from './client';
 import { boardSnapshots, boardUpdates, boards, type Board } from './schema';
@@ -14,6 +14,15 @@ export interface BoardState {
   tail: number;
   /** Total bytes of those updates. */
   tailBytes: number;
+  /** Seqs of tail updates left out of `update` because they don't parse as Yjs updates. */
+  corrupt: number[];
+}
+
+export interface CompactResult {
+  /** Tail rows folded into the snapshot (corrupt ones included). */
+  rows: number;
+  /** Seqs of tail rows skipped because they don't parse; kept in the table, below the snapshot. */
+  corrupt: number[];
 }
 
 export async function getBoardBySlug(db: Db, slug: string): Promise<Board | undefined> {
@@ -76,7 +85,16 @@ export async function appendUpdate(
   });
 }
 
-async function readState(db: Db, boardId: string): Promise<BoardState> {
+function parses(update: Uint8Array): boolean {
+  try {
+    Y.decodeUpdate(update);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readState(db: Db, boardId: string): Promise<BoardState & { since: number }> {
   const [snapshot] = await db
     .select({ state: boardSnapshots.state, uptoSeq: boardSnapshots.uptoSeq })
     .from(boardSnapshots)
@@ -87,13 +105,47 @@ async function readState(db: Db, boardId: string): Promise<BoardState> {
     .from(boardUpdates)
     .where(and(eq(boardUpdates.boardId, boardId), gt(boardUpdates.seq, since)))
     .orderBy(asc(boardUpdates.seq));
-  const parts = [...(snapshot ? [snapshot.state] : []), ...tail.map((r) => r.update)];
+  const base = snapshot ? [snapshot.state] : [];
+  const { update, corrupt } = mergeSkippingCorrupt(base, tail);
   return {
-    update: Y.mergeUpdates(parts),
+    update,
+    since,
     seq: tail.at(-1)?.seq ?? since,
     tail: tail.length,
     tailBytes: tail.reduce((sum, r) => sum + r.update.byteLength, 0),
+    corrupt,
   };
+}
+
+/**
+ * Merges the snapshot and the tail, leaving out tail rows that don't parse: one would
+ * make the merge throw (or, alone, become the board's state) and the board unloadable.
+ *
+ * The fast path relies on how yjs (13.6) merges: with two or more inputs, `mergeUpdates`
+ * reads every input to its end with the same struct reader and delete-set reader that
+ * `decodeUpdate` uses, so it throws exactly when some input doesn't parse. With one
+ * input it returns it unread, so a lone tail row is always checked with `parses`.
+ * `repository.merge.test.ts` pins both behaviours. Clean loads parse each row once.
+ */
+export function mergeSkippingCorrupt(
+  base: Uint8Array[],
+  tail: { seq: number; update: Uint8Array }[],
+): { update: Uint8Array; corrupt: number[] } {
+  const inputs = [...base, ...tail.map((r) => r.update)];
+  if (inputs.length >= 2) {
+    try {
+      return { update: Y.mergeUpdates(inputs), corrupt: [] };
+    } catch {
+      // Some row doesn't parse: find it below.
+    }
+  }
+  const parts = [...base];
+  const corrupt: number[] = [];
+  for (const row of tail) {
+    if (parses(row.update)) parts.push(row.update);
+    else corrupt.push(row.seq);
+  }
+  return { update: Y.mergeUpdates(parts), corrupt };
 }
 
 /**
@@ -110,13 +162,18 @@ export async function loadBoardState(db: Db, boardId: string): Promise<BoardStat
 
 /**
  * Folds all updates since the last snapshot into a new snapshot and deletes the
- * compacted rows, in one transaction (ADR-004). Returns how many rows were compacted.
+ * compacted rows, in one transaction (ADR-004). The board row lock is the per-board
+ * lock that makes this safe alongside appends: it's transaction-scoped, so it holds on
+ * any driver that runs the transaction on one session (node-postgres, Neon's
+ * WebSocket Pool). Corrupt tail rows are left out of the snapshot and never deleted, by
+ * this run or later ones, so they stay available for inspection; the snapshot's
+ * `upto_seq` covers them, so loads never read them again.
  */
-export async function compact(db: Db, boardId: string): Promise<number> {
+export async function compact(db: Db, boardId: string): Promise<CompactResult> {
   return db.transaction(async (tx) => {
     await tx.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId)).for('update');
-    const { update, seq, tail } = await readState(tx, boardId);
-    if (tail === 0) return 0;
+    const { update, since, seq, tail, corrupt } = await readState(tx, boardId);
+    if (tail === 0) return { rows: 0, corrupt };
     await tx
       .insert(boardSnapshots)
       .values({ boardId, state: update, uptoSeq: seq })
@@ -124,9 +181,40 @@ export async function compact(db: Db, boardId: string): Promise<number> {
         target: boardSnapshots.boardId,
         set: { state: update, uptoSeq: seq, updatedAt: sql`now()` },
       });
-    await tx
-      .delete(boardUpdates)
-      .where(and(eq(boardUpdates.boardId, boardId), lte(boardUpdates.seq, seq)));
-    return tail;
+    await tx.delete(boardUpdates).where(
+      and(
+        eq(boardUpdates.boardId, boardId),
+        // Only this run's range: corrupt rows kept by earlier runs sit at or below `since`.
+        gt(boardUpdates.seq, since),
+        lte(boardUpdates.seq, seq),
+        ...(corrupt.length > 0 ? [notInArray(boardUpdates.seq, corrupt)] : []),
+      ),
+    );
+    return { rows: tail, corrupt };
   });
+}
+
+/**
+ * Boards with updates since their last snapshot and no append for `idleForMs`, least
+ * recently updated first. Live boards are compacted by the gateway as they grow; these
+ * are the ones whose small tails would otherwise be replayed on every load (ADR-004).
+ */
+export async function idleBoardsWithTail(
+  db: Db,
+  idleForMs: number,
+  limit: number,
+): Promise<string[]> {
+  const rows = await db
+    .select({ id: boards.id })
+    .from(boards)
+    .leftJoin(boardSnapshots, eq(boardSnapshots.boardId, boards.id))
+    .where(
+      and(
+        gt(boards.lastSeq, sql`coalesce(${boardSnapshots.uptoSeq}, 0)`),
+        lt(boards.updatedAt, sql`now() - make_interval(secs => ${idleForMs / 1000})`),
+      ),
+    )
+    .orderBy(asc(boards.updatedAt))
+    .limit(limit);
+  return rows.map((r) => r.id);
 }

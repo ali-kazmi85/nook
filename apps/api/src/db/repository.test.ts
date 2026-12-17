@@ -16,10 +16,12 @@ import {
   compact,
   createBoardIfAbsent,
   getBoardBySlug,
+  idleBoardsWithTail,
   loadBoardState,
 } from './repository';
 import { boardSnapshots, boardUpdates, boards } from './schema';
 import { testDatabaseUrl } from './test-database';
+import { stressCompaction, stressContent } from '../test/compaction-stress';
 
 const databaseUrl = testDatabaseUrl();
 
@@ -158,7 +160,7 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     for (const u of updates) await appendUpdate(handle.db, board.id, u);
     const before = await loadBoardState(handle.db, board.id);
 
-    expect(await compact(handle.db, board.id)).toBe(updates.length);
+    expect(await compact(handle.db, board.id)).toEqual({ rows: updates.length, corrupt: [] });
 
     const after = await loadBoardState(handle.db, board.id);
     expect(after.seq).toBe(before.seq);
@@ -178,7 +180,7 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
       .where(eq(boardSnapshots.boardId, board.id));
     expect(snapshot?.uptoSeq).toBe(before.seq);
 
-    expect(await compact(handle.db, board.id)).toBe(0);
+    expect((await compact(handle.db, board.id)).rows).toBe(0);
   });
 
   it('keeps updates appended after a compaction and folds them into the next one', async () => {
@@ -196,7 +198,7 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
       contentOf(doc),
     );
-    expect(await compact(handle.db, board.id)).toBe(2);
+    expect((await compact(handle.db, board.id)).rows).toBe(2);
     expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
       contentOf(doc),
     );
@@ -255,5 +257,250 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
 
   it('appendUpdate rejects an unknown board', async () => {
     await expect(appendUpdate(handle.db, randomUUID(), new Uint8Array([0, 0]))).rejects.toThrow();
+  });
+  it('loses nothing when 2 writers append 1,000 updates each while compacting (#23)', async () => {
+    const { expected, loaded, compactionsDuringWrites } = await stressCompaction(handle.db);
+
+    expect(compactionsDuringWrites).toBeGreaterThan(1);
+    expect(stressContent(loaded)).toEqual(stressContent(expected));
+    expect(stressContent(loaded).notes).toHaveLength(1_000);
+    expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(expected));
+  }, 120_000);
+
+  it('skips corrupt tail updates on load and compaction, reporting their seqs (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('corrupt'), 'Corrupt');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const half = Math.floor(updates.length / 2);
+    for (const u of updates.slice(0, half)) await appendUpdate(handle.db, board.id, u);
+    // Bytes that aren't an update, and a real update from another doc cut short.
+    const garbage = await appendUpdate(handle.db, board.id, new Uint8Array([0xde, 0xad, 0xbe]));
+    const other = recordingDoc();
+    other.doc.getText('scratch').insert(0, 'lost');
+    const cut = other.updates[0] as Uint8Array;
+    for (const u of updates.slice(half)) await appendUpdate(handle.db, board.id, u);
+    const truncated = await appendUpdate(handle.db, board.id, cut.slice(0, cut.length - 2));
+
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [garbage, truncated],
+      seq: truncated,
+    });
+    const state = await loadBoardState(handle.db, board.id);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
+
+    await expect(compact(handle.db, board.id)).resolves.toEqual({
+      rows: updates.length + 2,
+      corrupt: [garbage, truncated],
+    });
+    const after = await loadBoardState(handle.db, board.id);
+    expect(after.corrupt).toEqual([]);
+    expect(contentOf(docFrom(after.update))).toEqual(contentOf(doc));
+    // Kept for inspection, below the snapshot.
+    const kept = async () =>
+      (
+        await handle.db
+          .select({ seq: boardUpdates.seq })
+          .from(boardUpdates)
+          .where(eq(boardUpdates.boardId, board.id))
+      )
+        .map((r) => r.seq)
+        .sort((a, b) => a - b);
+    expect(await kept()).toEqual([garbage, truncated]);
+
+    // A later compaction deletes only its own range, so the kept rows survive it.
+    doc.getMap(META_KEY).set('title', 'Later');
+    await appendUpdate(handle.db, board.id, updates.at(-1) as Uint8Array);
+    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [] });
+    expect(await kept()).toEqual([garbage, truncated]);
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+  });
+
+  /** The board's stored rows, by seq. */
+  async function storedSeqs(boardId: string): Promise<number[]> {
+    const rows = await handle.db
+      .select({ seq: boardUpdates.seq })
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, boardId));
+    return rows.map((r) => r.seq).sort((a, b) => a - b);
+  }
+
+  it('a board whose only row is corrupt loads empty, and compaction keeps the row (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('lone'), 'Lone');
+    const corrupt = await appendUpdate(handle.db, board.id, new Uint8Array(32).fill(0xff));
+
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [corrupt],
+      seq: corrupt,
+      tail: 1,
+    });
+    const state = await loadBoardState(handle.db, board.id);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(new Y.Doc()));
+
+    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [corrupt] });
+    expect(await storedSeqs(board.id)).toEqual([corrupt]);
+    const [snapshot] = await handle.db
+      .select()
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, board.id));
+    expect(snapshot?.uptoSeq).toBe(corrupt);
+    expect(() => Y.decodeUpdate(snapshot?.state as Uint8Array)).not.toThrow();
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [],
+      tail: 0,
+    });
+  });
+
+  it('a snapshot followed by one corrupt row loads the snapshot (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('snap-lone'), 'Snap');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+    await compact(handle.db, board.id);
+    const corrupt = await appendUpdate(handle.db, board.id, new Uint8Array([0xde, 0xad]));
+
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [corrupt],
+      tail: 1,
+    });
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [corrupt] });
+    expect(await storedSeqs(board.id)).toEqual([corrupt]);
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+  });
+
+  it('skips a corrupt row in the middle of the tail and keeps the rows after it (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('mid'), 'Mid');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const [first, ...rest] = updates;
+    await appendUpdate(handle.db, board.id, first as Uint8Array);
+    const corrupt = await appendUpdate(handle.db, board.id, new Uint8Array(32).fill(0xff));
+    for (const u of rest) await appendUpdate(handle.db, board.id, u);
+
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [corrupt],
+      tail: updates.length + 1,
+    });
+    const state = await loadBoardState(handle.db, board.id);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
+  });
+
+  /**
+   * Holds the board row lock from another session while `run` starts, and returns the
+   * statement that ends up waiting on it. Inserts and updates that reference the board
+   * would wait too (foreign keys take a share lock on it), so the test checks that the
+   * statement waiting is the `SELECT … FOR UPDATE` itself.
+   */
+  async function waiterOnRowLock<T>(boardId: string, run: () => Promise<T>) {
+    const holder = new pg.Client({ connectionString: databaseUrl });
+    const observer = new pg.Client({ connectionString: databaseUrl });
+    await Promise.all([holder.connect(), observer.connect()]);
+    try {
+      await holder.query('BEGIN');
+      const { rows } = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await holder.query('SELECT id FROM boards WHERE id = $1 FOR UPDATE', [boardId]);
+      const pending = run();
+      let waiting = '';
+      for (let i = 0; i < 500 && !waiting; i++) {
+        const blocked = await observer.query<{ query: string }>(
+          'SELECT query FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+          [rows[0]?.pid],
+        );
+        waiting = blocked.rows[0]?.query ?? '';
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await holder.query('COMMIT');
+      return { waiting, result: await pending };
+    } finally {
+      await Promise.all([holder.end(), observer.end()]);
+    }
+  }
+
+  it('appendUpdate waits for the board row lock (ADR-004)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('append-lock'), 'Lock');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+
+    const { waiting, result } = await waiterOnRowLock(board.id, () =>
+      appendUpdate(handle.db, board.id, updates[0] as Uint8Array),
+    );
+
+    expect(waiting).toMatch(/^select .* for update$/i);
+    expect(result).toBeGreaterThan(0);
+  });
+
+  it('compact waits for the board row lock (ADR-004)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('compact-lock'), 'Lock');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+
+    const { waiting, result } = await waiterOnRowLock(board.id, () => compact(handle.db, board.id));
+
+    expect(waiting).toMatch(/^select .* for update$/i);
+    expect(result.rows).toBe(updates.length);
+  });
+
+  it('appends advance last_seq and updated_at; compaction changes neither (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('meta'), 'Meta');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const row = async () => (await getBoardBySlug(handle.db, board.slug)) as typeof board;
+    // Timestamps are compared after moving updated_at back a day, so a millisecond
+    // clock can't make two writes look simultaneous.
+    const backdate = () =>
+      handle.db
+        .update(boards)
+        .set({ updatedAt: new Date(Date.now() - 86_400_000) })
+        .where(eq(boards.id, board.id));
+    expect((await row()).lastSeq).toBe(0);
+
+    for (const u of updates.slice(0, 2)) {
+      await backdate();
+      const before = Date.now() - 60_000;
+      const seq = await appendUpdate(handle.db, board.id, u);
+      const after = await row();
+      expect(after.lastSeq).toBe(seq);
+      expect(after.updatedAt.getTime()).toBeGreaterThan(before);
+    }
+
+    await backdate();
+    const appended = await row();
+    await compact(handle.db, board.id);
+    const compacted = await row();
+    expect(compacted.lastSeq).toBe(appended.lastSeq);
+    expect(compacted.updatedAt).toEqual(appended.updatedAt);
+  });
+
+  it('idleBoardsWithTail lists only idle boards with uncompacted updates, oldest first', async () => {
+    const make = async (name: string, appends: number, idleHours: number) => {
+      const { board } = await createBoardIfAbsent(handle.db, uniqueSlug(name), name);
+      const { doc, updates } = recordingDoc();
+      editBoard(doc);
+      for (const u of updates.slice(0, appends)) await appendUpdate(handle.db, board.id, u);
+      await handle.db
+        .update(boards)
+        .set({ updatedAt: new Date(Date.now() - idleHours * 3_600_000) })
+        .where(eq(boards.id, board.id));
+      return board.id;
+    };
+    const older = await make('idle-older', 3, 50);
+    const idle = await make('idle', 3, 49);
+    const active = await make('active', 3, 0);
+    const untouched = await make('untouched', 0, 48);
+    const compacted = await make('compacted', 3, 48);
+    await compact(handle.db, compacted);
+
+    const listed = await idleBoardsWithTail(handle.db, 3_600_000, 10_000);
+    expect(listed).toContain(older);
+    expect(listed.indexOf(older)).toBeLessThan(listed.indexOf(idle));
+    for (const id of [active, untouched, compacted]) expect(listed).not.toContain(id);
+    expect(await idleBoardsWithTail(handle.db, 3_600_000, 1)).toHaveLength(1);
   });
 });

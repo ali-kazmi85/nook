@@ -5,6 +5,7 @@ import {
   getBoardBySlug,
   loadBoardState,
   type BoardState,
+  type CompactResult,
 } from '../db/repository';
 
 export interface BoardRef {
@@ -17,7 +18,7 @@ export interface BoardStore {
   findBoard(slug: string): Promise<BoardRef | undefined>;
   load(boardId: string): Promise<BoardState>;
   append(boardId: string, update: Uint8Array, origin: string): Promise<number>;
-  compact(boardId: string): Promise<number>;
+  compact(boardId: string): Promise<CompactResult>;
 }
 
 export function createDbStore(db: Db): BoardStore {

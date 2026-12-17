@@ -39,6 +39,7 @@ export class MemoryStore implements BoardStore {
       seq: rows.at(-1)?.seq ?? 0,
       tail: rows.length,
       tailBytes: rows.reduce((sum, r) => sum + r.update.byteLength, 0),
+      corrupt: [],
     };
   }
 
@@ -57,6 +58,6 @@ export class MemoryStore implements BoardStore {
     const count = rows.length;
     const merged = Y.mergeUpdates(rows.map((r) => r.update));
     this.updates.set(boardId, [{ seq: this.seq, update: merged, origin: 'compact' }]);
-    return count;
+    return { rows: count, corrupt: [] };
   }
 }

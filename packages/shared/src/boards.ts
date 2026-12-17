@@ -35,6 +35,7 @@ export const ApiErrorCode = {
   notFound: 'not_found',
   payloadTooLarge: 'payload_too_large',
   unsupportedMediaType: 'unsupported_media_type',
+  unauthorized: 'unauthorized',
   rateLimited: 'rate_limited',
   unavailable: 'unavailable',
   internal: 'internal',

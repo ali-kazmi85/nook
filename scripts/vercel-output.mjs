@@ -29,6 +29,10 @@ for (const { name, bundle, config } of plan.functions) {
   });
 }
 
-await writeJson(new URL('config.json', out), { version: 3, routes: plan.routes });
+await writeJson(new URL('config.json', out), {
+  version: 3,
+  routes: plan.routes,
+  crons: plan.crons,
+});
 
 console.log(`Wrote .vercel/output (${plan.functions.map((f) => f.name).join(', ')})`);

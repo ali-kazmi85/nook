@@ -15,6 +15,7 @@ import {
   testDatabaseUrl,
   withFreshDatabase,
 } from './test-database';
+import { stressCompaction, stressContent } from '../test/compaction-stress';
 
 const databaseUrl = testDatabaseUrl();
 
@@ -81,7 +82,7 @@ describe.skipIf(!databaseUrl)('Neon serverless driver (via a local WebSocket pro
     expect(rows.map((r) => Array.from(r.update))).toEqual(updates.map((u) => Array.from(u)));
     expect(rows[0]?.update).toBeInstanceOf(Uint8Array);
 
-    expect(await compact(handle.db, board.id)).toBe(updates.length);
+    expect(await compact(handle.db, board.id)).toEqual({ rows: updates.length, corrupt: [] });
     const state = await loadBoardState(handle.db, board.id);
     expect(state.seq).toBe(rows.at(-1)?.seq);
     const loaded = new Y.Doc();
@@ -89,6 +90,16 @@ describe.skipIf(!databaseUrl)('Neon serverless driver (via a local WebSocket pro
     expect(loaded.getText('scratch').toString()).toBe('héllo ✏️ wörld');
     expect(Y.encodeStateAsUpdate(loaded)).toEqual(Y.encodeStateAsUpdate(doc));
   });
+
+  it('holds the per-board lock across a transaction: concurrent writers and compactions lose nothing (#23)', async () => {
+    const { expected, loaded, compactionsDuringWrites } = await stressCompaction(handle.db, {
+      perWriter: 200,
+    });
+
+    expect(compactionsDuringWrites).toBeGreaterThan(1);
+    expect(stressContent(loaded)).toEqual(stressContent(expected));
+    expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(expected));
+  }, 120_000);
 
   it('migrates a fresh database through the Neon migrator, with a concurrent run', async () => {
     await withFreshDatabase(databaseUrl as string, async (url) => {
