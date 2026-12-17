@@ -79,18 +79,21 @@ describe('GET /api/cron/compact', () => {
     expect(res.status).toBe(503);
   });
 
-  it('only answers GET, the method Vercel Schedules use', async () => {
-    const { compactIdle } = setup();
-    const app = createApp({ version: 'test', cron: () => ({ secret: SECRET, compactIdle }) });
+  it.each(['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])(
+    'answers %s with 404 and runs nothing, even with a valid bearer: only GET runs the job',
+    async (method) => {
+      const { compactIdle } = setup();
+      const app = createApp({ version: 'test', cron: () => ({ secret: SECRET, compactIdle }) });
 
-    const res = await app.request('/api/cron/compact', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${SECRET}` },
-    });
+      const res = await app.request('/api/cron/compact', {
+        method,
+        headers: { authorization: `Bearer ${SECRET}` },
+      });
 
-    expect(res.status).toBe(404);
-    expect(compactIdle).not.toHaveBeenCalled();
-  });
+      expect(res.status).toBe(404);
+      expect(compactIdle).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('bearerMatches', () => {

@@ -30,6 +30,8 @@ export function cronRoutes(deps: () => CronDeps) {
 
   app.get('/compact', async (c) => {
     c.header('Cache-Control', 'no-store');
+    // Hono also routes HEAD here; only GET, the method Vercel Schedules use, runs the job.
+    if (c.req.method !== 'GET') return apiError(c, 404, 'not_found', 'Not found.');
     const { secret, compactIdle } = deps();
     if (!secret || secret.length < MIN_CRON_SECRET_LENGTH) {
       return apiError(c, 503, 'unavailable', 'Scheduled jobs are not configured.');
