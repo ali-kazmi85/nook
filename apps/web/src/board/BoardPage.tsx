@@ -1,3 +1,4 @@
+import { Lock } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
@@ -50,7 +51,9 @@ export function BoardPage({ slug }: { slug: string }) {
     [toast],
   );
 
-  const interactive = joined && state.status === 'ready' && !readOnly;
+  const open = joined && state.status === 'ready';
+  // Editing needs a board that can still take changes; looking around doesn't.
+  const interactive = open && !readOnly;
   const status = useBoardSync(slug, board, state.status === 'ready', syncRejected);
   // Others' presence is known once the board has synced (the gateway sends it first),
   // so this participant's color can avoid theirs. Without the gateway, nobody else is here.
@@ -93,8 +96,9 @@ export function BoardPage({ slug }: { slug: string }) {
             doc={doc}
             awareness={awareness}
             selfId={self?.id ?? null}
-            interactive={interactive}
-            tool={tool}
+            interactive={open}
+            editable={!readOnly}
+            tool={readOnly ? 'hand' : tool}
             onToolChange={setTool}
             editingId={editingId}
             onEdit={setEditingId}
@@ -104,6 +108,15 @@ export function BoardPage({ slug }: { slug: string }) {
               loaded && <EmptyBoard slug={slug} title={title} onToolChange={setTool} />
             }
           />
+          {open && readOnly && (
+            <p className={styles.readOnly}>
+              <Lock size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>
+                <strong>Read-only.</strong> This board has reached its 20 MB size limit, so new
+                changes can’t be saved. You can still look around and see others’ changes.
+              </span>
+            </p>
+          )}
           {interactive && (
             <ToolRail
               tool={tool}

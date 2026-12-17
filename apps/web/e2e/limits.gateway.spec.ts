@@ -36,13 +36,59 @@ type HookedWindow = Window & { __nookTest: Hooks };
 const board = (page: Page) => page.getByRole('main', { name: 'Board' });
 const pill = (page: Page) => page.getByRole('banner').getByRole('status');
 const tools = (page: Page) => page.getByRole('toolbar', { name: 'Tools' });
+const zoomIn = (page: Page) => page.getByRole('button', { name: 'Zoom in' });
+const readOnlyNotice = (page: Page) =>
+  page.getByRole('main').getByText('This board has reached its 20 MB size limit');
+const statusLog = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __statusLog: string[] }).__statusLog.slice());
+const zoom = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __nookTest: { camera(): { zoom: number } } }).__nookTest.camera()
+        .zoom,
+  );
 
-async function join(browser: Browser, slug: string, name: string): Promise<Page> {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+/** The lasting read-only state: a notice saying why, no editing tools, zoom still there. */
+async function expectReadOnly(page: Page) {
+  await expect(readOnlyNotice(page)).toBeVisible();
+  await expect(tools(page)).toBeHidden();
+  await expect(zoomIn(page)).toBeVisible();
+  const before = await zoom(page);
+  await zoomIn(page).click();
+  await expect.poll(() => zoom(page)).toBeGreaterThan(before);
+  // The notice sits in the viewport, clear of the top bar.
+  const notice = await readOnlyNotice(page).boundingBox();
+  const bar = await page.getByRole('banner').boundingBox();
+  const size = page.viewportSize();
+  if (!notice || !bar || !size) throw new Error('not laid out');
+  expect(notice.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+  expect(notice.x).toBeGreaterThanOrEqual(0);
+  expect(notice.x + notice.width).toBeLessThanOrEqual(size.width);
+}
+
+async function join(
+  browser: Browser,
+  slug: string,
+  name: string,
+  viewport = { width: 1440, height: 900 },
+): Promise<Page> {
+  const context = await browser.newContext({ viewport });
   const page = await context.newPage();
-  await page.addInitScript((n) => sessionStorage.setItem('nook:display-name', n), name);
+  await page.addInitScript((n) => {
+    sessionStorage.setItem('nook:display-name', n);
+    // Every status the top bar shows, in order, with repeats collapsed.
+    const log: string[] = [];
+    Object.assign(window, { __statusLog: log });
+    new MutationObserver(() => {
+      const status = document.querySelector('header [data-status]')?.getAttribute('data-status');
+      if (status && log.at(-1) !== status) log.push(status);
+    }).observe(document, { subtree: true, childList: true, attributes: true });
+  }, name);
   await page.goto(`/b/${slug}`);
-  await expect(pill(page)).toHaveText('Live', { timeout: 20_000 });
+  // The pill, or on phones the dot beside the title.
+  await expect(page.locator('header [data-status="live"]:visible')).toHaveCount(1, {
+    timeout: 20_000,
+  });
   return page;
 }
 
@@ -253,11 +299,16 @@ test('snapshot: a change past 20 MB makes the board read-only for its sender, wh
     'This board has reached its size limit, so it’s read-only now.',
   );
   await expect(tools(alice)).toBeHidden();
+  const refusedAt = (await statusLog(alice)).length;
   // One receive-only reconnect, which the gateway keeps: no refusal loop. A client that
   // resent its change would reconnect after 1, 2, 4 and 8 s.
   await alice.waitForTimeout(15_000);
   expect(sockets).toHaveLength(1);
   await expect(pill(alice)).toHaveText('Live');
+  // The pill doesn't flip: at most the one reconnect shows, and never Offline.
+  const since = (await statusLog(alice)).slice(refusedAt);
+  expect(since.filter((status) => status === 'reconnecting').length).toBeLessThanOrEqual(1);
+  expect(since).not.toContain('offline');
   // Others' changes still arrive.
   await bob.evaluate(() => (window as unknown as HookedWindow).__nookTest.addNotesUnchecked([10]));
   await expect.poll(() => count(alice)).toBe(2);
@@ -268,5 +319,27 @@ test('snapshot: a change past 20 MB makes the board read-only for its sender, wh
   // The toast stays until dismissed, well past an error toast's 6 s, with no new refusal
   // to show it again.
   await expect(alice.getByRole('alert')).toHaveText(/read-only now/);
+  // Once it is dismissed, the read-only state still says so.
+  await alice.getByRole('alert').getByRole('button', { name: 'Dismiss' }).click();
+  await expect(alice.getByRole('alert')).toHaveCount(0);
+  await expectReadOnly(alice);
+  await expect(readOnlyNotice(bob)).toHaveCount(0);
   await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('a joiner on a board already over 20 MB sees it read-only, with the notice, on a desktop and a phone', async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const slug = await seededBoard({ bytes: MAX_SNAPSHOT_BYTES + 1_000 });
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    const carol = await join(browser, slug, 'Carol', viewport);
+    await expect(carol.getByRole('alert')).toHaveText(/read-only now/);
+    await carol.getByRole('alert').getByRole('button', { name: 'Dismiss' }).click();
+    await expectReadOnly(carol);
+    await carol.context().close();
+  }
 });

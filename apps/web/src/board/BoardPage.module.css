@@ -28,6 +28,34 @@
   background-color: var(--paper);
 }
 
+/* Lasting notice while the board is read-only (ADR-007, #24), in the status palette. */
+.readOnly {
+  position: absolute;
+  top: var(--space-4);
+  left: 50%;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(560px, calc(100% - 2 * var(--space-4)));
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-card);
+  background: var(--status-reconnecting-bg);
+  color: var(--status-reconnecting-text);
+  box-shadow: var(--shadow-card);
+  font-size: 14px;
+  line-height: 1.4;
+  transform: translateX(-50%);
+}
+
+.readOnly svg {
+  flex: none;
+  margin-top: 2px;
+}
+
 .canvas:focus {
   outline: none;
 }
