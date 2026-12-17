@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
@@ -6,6 +7,7 @@ import { createDb, type DbHandle } from '../db/client';
 import { createBoardIfAbsent, loadBoardState } from '../db/repository';
 import { testDatabaseUrl } from '../db/test-database';
 import { REDIS_SOCKET_TIMEOUT_MS } from '../redis';
+import { createCommandRedis, quitRedis } from '../rate-limit';
 import { addNote, noteTexts } from '../test/board';
 import { localRedisUrl } from '../test/redis';
 import {
@@ -15,6 +17,9 @@ import {
 } from '../test/redis-instance';
 import { redisProxy, type TcpProxy } from '../test/tcp-proxy';
 import { connect } from '../test/ws';
+import { createBusRedis, createRedisBusFromClients } from './bus';
+import { boardChannel } from './room';
+import { createRedisSocketSlots } from './socket-slots';
 import { YClient } from '../test/yclient';
 
 const databaseUrl = testDatabaseUrl();
@@ -244,6 +249,72 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway while Redis is frozen (#128)
       { timeout: 10_000, interval: 500 },
     );
   }, 40_000);
+
+  /** Members left in a slot key, and subscribers left on a channel, in the real Redis. */
+  async function leftInRedis(key: string, channel: string): Promise<[number, number]> {
+    const direct = createCommandRedis(redisUrl ?? '');
+    try {
+      await once(direct, 'ready');
+      const [, subscribers] = (await direct.call('PUBSUB', 'NUMSUB', channel)) as [string, number];
+      return [await direct.zcard(key), subscribers];
+    } finally {
+      await quitRedis(direct);
+    }
+  }
+
+  it('leaves no slot and no subscription behind from a claim and a SUBSCRIBE that timed out', async () => {
+    const warm = await warmInstance();
+    for (const client of clients.splice(0)) client.destroy();
+    const { id, slug } = await board();
+
+    proxy.freeze();
+    // The room falls back and closes again while Redis is still frozen.
+    (await joined(warm, slug)).destroy();
+    await sleep(500);
+    proxy.thaw();
+
+    const key = `${warm.slotPrefix}:127.0.0.1`;
+    await vi.waitFor(async () => expect(await leftInRedis(key, boardChannel(id))).toEqual([0, 0]), {
+      timeout: 5_000,
+      interval: 200,
+    });
+  }, 20_000);
+
+  it('also leaves nothing behind when the connection drops before the commands time out', async () => {
+    const commands = createCommandRedis(proxy.url);
+    const prefix = `ws-open-${randomUUID()}`;
+    const slots = createRedisSocketSlots(commands, { limit: 16, prefix });
+    const subscriber = createBusRedis(proxy.url);
+    subscriber.on('error', () => undefined);
+    const bus = createRedisBusFromClients(createBusRedis(proxy.url), subscriber);
+    const channel = `board:${randomUUID()}`;
+    try {
+      await Promise.all([once(commands, 'ready'), once(subscriber, 'ready')]);
+      await bus.subscribe('board:warm', () => undefined);
+
+      proxy.freeze();
+      // A command waiting from the start of the freeze starts each socket timer, so the
+      // connections drop while the claim's EVAL and the SUBSCRIBE still wait for replies.
+      void commands.get('k').catch(() => undefined);
+      void subscriber.ping().catch(() => undefined);
+      await sleep(REDIS_SOCKET_TIMEOUT_MS - 150);
+      const claimed = slots.claim('ip');
+      await expect(bus.subscribe(channel, () => undefined)).rejects.toThrow();
+      await claimed;
+      // Reconnect attempts fail meanwhile, and flush the subscriber's offline queue.
+      await sleep(2_000);
+      proxy.thaw();
+
+      await vi.waitFor(
+        async () => expect(await leftInRedis(`${prefix}:ip`, channel)).toEqual([0, 0]),
+        { timeout: 8_000, interval: 200 },
+      );
+    } finally {
+      await slots.close();
+      await bus.close();
+      await quitRedis(commands);
+    }
+  }, 20_000);
 
   it('closes a warm instance within 2 s while Redis is frozen', async () => {
     const warm = await warmInstance();

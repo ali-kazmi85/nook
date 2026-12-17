@@ -18,6 +18,8 @@ import { serveGateway } from './ws';
 export interface RedisInstance {
   url: string;
   events: Record<string, unknown>[];
+  /** Prefix of its socket-slot keys in Redis (`<prefix>:<ip>`). */
+  slotPrefix: string;
   /** Resolves once all three Redis connections are ready. */
   connected(): Promise<void>;
   /** Closes everything the instance holds, in `createGatewayFromEnv`'s order. */
@@ -59,9 +61,10 @@ export async function startRedisInstance(
   );
   const maxSocketsPerIp = options.maxSocketsPerIp ?? MAX_SOCKETS_PER_IP;
   // Its own key prefix, so slots other tests left in Redis don't count against it.
+  const slotPrefix = `ws-open-${randomUUID()}`;
   const socketSlots = createRedisSocketSlots(redis, {
     limit: maxSocketsPerIp,
-    prefix: `ws-open-${randomUUID()}`,
+    prefix: slotPrefix,
     onError: (error) => events.push({ event: 'socket_slots_fallback', error }),
   });
   const gateway = createSyncGateway({
@@ -78,6 +81,7 @@ export async function startRedisInstance(
   return {
     url: server.url,
     events,
+    slotPrefix,
     async connected() {
       await Promise.all(
         [publisher, subscriber, redis].map((r) =>
