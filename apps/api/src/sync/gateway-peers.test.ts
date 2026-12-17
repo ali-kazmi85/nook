@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import { MAX_MESSAGE_BYTES } from '@nook/shared';
 import { addNote, noteTexts } from '../test/board';
 import { MemoryStore } from '../test/memory-store';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { busHub, laggingBus, recording, type Published } from '../test/buses';
-import { createMemoryBus, type Bus } from './bus';
-import { createSyncGateway, type GatewayOptions } from './gateway';
-import { decodeControlFrame, welcomeFrame } from './peers';
+import { createMemoryBus, encodeBusMessage, type Bus } from './bus';
+import { createSyncGateway, MAX_CATCH_UP_BYTES, type GatewayOptions } from './gateway';
+import { decodeControlFrame, RELOAD_FRAME, welcomeFrame } from './peers';
 import { awarenessFrame, decodeFrame, encodeAwarenessEntries, updateFrame } from './protocol';
 import { boardChannel, Room } from './room';
 
@@ -389,6 +390,107 @@ describe('gateway with no other instance on the board (#36)', () => {
     });
   });
 
+  describe('a catch-up too large for one PUBLISH (#92)', () => {
+    const CAP = 1_000;
+    const isDocUpdate = (frame: Uint8Array) => decodeFrame(frame)?.type === 'doc-update';
+    const isReload = (frame: Uint8Array) => decodeControlFrame(frame)?.type === 'reload';
+
+    /**
+     * A lone first instance that missed the second one's hello, with a stretch of
+     * skipped edits over `CAP` bytes. `publish` wraps the first instance's PUBLISHes.
+     */
+    async function behind(
+      publish: (send: () => Promise<number>, data: Uint8Array) => Promise<number>,
+    ) {
+      const store = board();
+      const hub = busHub();
+      const view = hub.view('first');
+      const events: Record<string, unknown>[] = [];
+      // Long enough that the edits below aren't sent as the lone instance's probe.
+      const first = await instance(store, {
+        aloneProbeMs: 1_000,
+        maxCatchUpBytes: CAP,
+        log: (event) => events.push(event),
+        bus: {
+          ...view,
+          publish: (channel, message) =>
+            publish(() => view.publish(channel, message), message.data),
+        },
+      });
+      const a = await joined(first);
+      hub.link('first', { deaf: true });
+      // Short enough that the second instance's presence goes out after the settle below.
+      const second = await instance(store, { bus: hub.view('second'), aloneProbeMs: 400 });
+      const b = await joined(second);
+      hub.link('first', {});
+      a.doc.transact(() => {
+        for (let i = 0; i < 5; i++) addNote(a.doc, `${i}${'x'.repeat(300)}`);
+      });
+      await settle(500);
+      expect(noteTexts(b.doc)).toHaveLength(0);
+      return { a, b, events };
+    }
+
+    it('caps catch-ups so the largest PUBLISH, headers included, stays within 1 MB', () => {
+      const largest = encodeBusMessage({
+        origin: 'x'.repeat(255),
+        data: updateFrame(new Uint8Array(MAX_CATCH_UP_BYTES)),
+      });
+      expect(largest.byteLength).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+    });
+
+    it('publishes a reload frame instead, and the peer reloads the edits from the store', async () => {
+      const sizes: number[] = [];
+      let reloads = 0;
+      const { b, events } = await behind((send, data) => {
+        if (isDocUpdate(data)) sizes.push(data.byteLength);
+        if (isReload(data)) reloads += 1;
+        return send();
+      });
+
+      // The second instance's presence tells the first it is not alone.
+      b.awareness.setLocalState({ name: 'Bob' });
+
+      await b.until(() => noteTexts(b.doc).length === 5);
+      expect(reloads).toBe(1);
+      expect(sizes.every((size) => size <= CAP + 16)).toBe(true);
+      expect(events).toContainEqual(expect.objectContaining({ event: 'catch_up_reload' }));
+    });
+
+    it('sends the reload again at the next probe when it reached no peer', async () => {
+      let reloads = 0;
+      const { b } = await behind(async (send, data) => {
+        if (isReload(data)) {
+          reloads += 1;
+          if (reloads === 1) throw new Error('Connection is closed.');
+        }
+        return send();
+      });
+
+      b.awareness.setLocalState({ name: 'Bob' });
+
+      await b.until(() => noteTexts(b.doc).length === 5);
+      expect(reloads).toBe(2);
+    });
+  });
+
+  it('reloads the board from the store when another instance sends a reload frame', async () => {
+    const store = new MemoryStore();
+    const { id } = store.addBoard('room');
+    const bus = createMemoryBus();
+    const url = await instance(store, { bus, reloadIntervalMs: 0 });
+    const watcher = await joined(url);
+    const elsewhere = new Y.Doc();
+    elsewhere.on('update', (update: Uint8Array) => void store.append(id, update, 'elsewhere'));
+    addNote(elsewhere, 'stored, never published');
+    await settle();
+    expect(noteTexts(watcher.doc)).toHaveLength(0);
+
+    await bus.publish(boardChannel(id), { origin: 'elsewhere', data: RELOAD_FRAME });
+
+    await watcher.until(() => noteTexts(watcher.doc).includes('stored, never published'));
+  });
+
   it('stops waiting for replies when the gateway closes mid-announce', async () => {
     const store = board();
     const hub = busHub();
@@ -528,6 +630,7 @@ describe('Room catch-up with nothing skipped (#36)', () => {
       aloneProbeMs: 60_000,
       awarenessPublishMs: 100,
       recoverRetryMs: 5_000,
+      maxCatchUpBytes: 1024 * 1024,
     });
     await room.subscription;
     const load = vi.spyOn(store, 'load');

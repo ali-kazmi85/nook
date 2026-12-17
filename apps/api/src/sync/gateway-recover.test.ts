@@ -245,6 +245,7 @@ describe('gateway recovering what its bus subscription missed (#90)', () => {
       aloneProbeMs: 60_000,
       awarenessPublishMs: 100,
       recoverRetryMs: 5_000,
+      maxCatchUpBytes: 1024 * 1024,
     });
     await room.subscription;
 

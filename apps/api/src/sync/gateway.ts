@@ -42,6 +42,12 @@ export const AWARENESS_PUBLISH_MS = 100;
  */
 export const BUS_RECOVER_RETRY_MS = 5_000;
 /**
+ * The largest catch-up PUBLISHed as an update (#92); a larger one becomes a reload
+ * frame. With room for the frame and bus headers, the PUBLISH stays within 1 MB (the
+ * largest frame a client may send), at most Upstash's maximum request size.
+ */
+export const MAX_CATCH_UP_BYTES = MAX_MESSAGE_BYTES - 1024;
+/**
  * Concurrent sockets per client IP: enough for a team behind one NAT (owner's
  * decision, #53), not a botnet's worth. Enforced per instance in-process, and across
  * instances through `socketSlots`.
@@ -98,6 +104,7 @@ export interface GatewayOptions {
   aloneProbeMs?: number;
   awarenessPublishMs?: number;
   recoverRetryMs?: number;
+  maxCatchUpBytes?: number;
   waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
@@ -177,6 +184,7 @@ export function createSyncGateway({
   aloneProbeMs = ALONE_PROBE_MS,
   awarenessPublishMs = AWARENESS_PUBLISH_MS,
   recoverRetryMs = BUS_RECOVER_RETRY_MS,
+  maxCatchUpBytes = MAX_CATCH_UP_BYTES,
   waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
@@ -203,6 +211,7 @@ export function createSyncGateway({
         aloneProbeMs,
         awarenessPublishMs,
         recoverRetryMs,
+        maxCatchUpBytes,
         waitUntil,
       });
       rooms.set(board.id, room);

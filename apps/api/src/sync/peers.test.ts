@@ -2,13 +2,21 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { addNote, noteTexts } from '../test/board';
 import { awarenessFrame, updateFrame } from './protocol';
-import { BoardPeers, decodeControlFrame, HELLO_FRAME, MissedUpdates, welcomeFrame } from './peers';
+import {
+  BoardPeers,
+  decodeControlFrame,
+  HELLO_FRAME,
+  MissedUpdates,
+  RELOAD_FRAME,
+  welcomeFrame,
+} from './peers';
 
 const LONG = 60_000;
 
 describe('bus control frames', () => {
-  it('round-trips hello and welcome, with and without presence', () => {
+  it('round-trips hello, reload and welcome, with and without presence', () => {
     expect(decodeControlFrame(HELLO_FRAME)).toEqual({ type: 'hello' });
+    expect(decodeControlFrame(RELOAD_FRAME)).toEqual({ type: 'reload' });
     expect(decodeControlFrame(welcomeFrame('inst-2', null))).toEqual({
       type: 'welcome',
       to: 'inst-2',
