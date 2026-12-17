@@ -58,7 +58,7 @@ Fan-out, `pnpm spike:ws <preview> --runs 3`, with N = 20 and M = 20 (7,600 expec
 - As a baseline, plain `GET /api/health` on a warm TLS connection had a 280–500 ms time to first byte from the same laptop. TCP to the edge took ~25 ms, so nearly all of that is the `bom1`↔`iad1` leg.
 - Locally, the gateway plus Redis adds under 10 ms at P95.
 - The "P95 < 150 ms from the same region" criterion couldn't be measured from this client, so it stays open. Pinning regions (#29) doesn't change this, because Redis and Neon are in `iad1` too. Users far from `iad1` will see a ~250 ms cursor lag.
-- Connect time (~0.8–1.1 s) is TCP + TLS + upgrade over the same long leg.
+- Connect time (~0.8–1.1 s) is TCP + TLS + upgrade over the same long leg. On the #67 preview, the upgrade after a `close(4000)` took 0.8–1.3 s, in line with this; the client therefore waits 5 s, not 1 s, before showing Reconnecting after a rotation (`RECONNECTING_AFTER_ROTATION_MS`). Why the page's first upgrade was faster there (~280 ms) wasn't investigated.
 
 **Instance spread:** a single room was split over 2 or 3 instances in every run. So you can't assume one instance per board, and Redis fan-out is needed in practice, not just in theory.
 
