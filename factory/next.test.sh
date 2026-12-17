@@ -6,12 +6,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin" "$tmp/events"
 # `gh api …/issues/<n>/events` serves $FAKE_EVENTS/<n>.json ([] when absent), fails when
-# FAKE_EVENTS_FAIL is set, and logs each such call to $FAKE_CALLS.
+# FAKE_EVENTS_FAIL is set, prints non-JSON with exit 0 when FAKE_EVENTS_GARBAGE is set,
+# and logs each such call to $FAKE_CALLS.
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 if [[ "$1" == api ]]; then
-  n=$(sed -E 's#.*/issues/([0-9]+)/events#\1#' <<<"$2"); echo "$n" >> "$FAKE_CALLS"
+  n=$(sed -E 's#.*/issues/([0-9]+)/events.*#\1#' <<<"$2"); echo "$n" >> "$FAKE_CALLS"
   [[ -z "${FAKE_EVENTS_FAIL:-}" ]] || exit 1
+  [[ -z "${FAKE_EVENTS_GARBAGE:-}" ]] || { echo '<html>rate limited</html>'; exit 0; }
   if [[ -f "$FAKE_EVENTS/$n.json" ]]; then cat "$FAKE_EVENTS/$n.json"; else echo '[]'; fi
 elif [[ "$*" == *"--state open"* ]]; then cat "$FAKE_OPEN"; else echo "$FAKE_CLOSED"; fi
 GH
@@ -101,6 +103,12 @@ calls "p2 ties fetch no events" ''
 labeled 8 factory:p1 '2026-12-17T10:00:00Z'
 out=$(echo "[$(issue 4 factory:p1),$(issue 8 factory:p1)]" > "$tmp/open.json"; FAKE_EVENTS_FAIL=1 run '[]' 2>/dev/null)
 if [[ "$out" == *'"status":"ready","number":4'* ]]; then echo "ok   failed event fetch falls back to the number"; else echo "FAIL event fetch failure: $out"; fails=$((fails+1)); fi
+labeled 8 factory:p1 '2026-12-17T10:00:00Z'
+echo "[$(issue 4 factory:p1),$(issue 8 factory:p1)]" > "$tmp/open.json"
+out=$(FAKE_EVENTS_GARBAGE=1 run '[]' 2>"$tmp/err")
+if jq -e '.status == "ready" and .number == 4' <<<"$out" >/dev/null 2>&1 && grep -q "couldn't read label events for #8" "$tmp/err"; then
+  echo "ok   non-JSON events fall back to the number with a warning"
+else echo "FAIL non-JSON events: stdout $out, stderr $(cat "$tmp/err")"; fails=$((fails+1)); fi
 
 echo '[]' > "$tmp/open.json"
 out=$(run '[]')

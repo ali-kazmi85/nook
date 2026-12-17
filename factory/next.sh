@@ -71,9 +71,9 @@ label=$(jq -r '.label' <<<"$pick")
 times='{}'
 if [[ "$label" != "factory:p2" ]] && jq -e '.candidates | length > 1' <<<"$pick" >/dev/null; then
   for n in $(jq -r '[.candidates[].sources[]] | unique | .[]' <<<"$pick"); do
-    if events=$(gh api "repos/{owner}/{repo}/issues/$n/events" --paginate); then
+    if events=$(gh api "repos/{owner}/{repo}/issues/$n/events?per_page=100" --paginate) &&
       t=$(jq -rs --arg l "$label" \
-        'add // [] | map(select(.event == "labeled" and .label.name == $l)) | last | .created_at // empty' <<<"$events")
+        'add // [] | map(select(.event == "labeled" and .label.name == $l)) | last | .created_at // empty' <<<"$events"); then
       if [[ -n "$t" ]]; then times=$(jq -c --arg n "$n" --arg t "$t" '.[$n] = $t' <<<"$times"); fi
     else
       echo "next.sh: couldn't read label events for #$n; treating it as having no label time" >&2
