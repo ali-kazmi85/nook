@@ -276,6 +276,7 @@ export class Room {
       state = await this.ctx.store.load(this.ctx.board.id);
     } catch (error) {
       this.log({ event: 'bus_resync_fail', ...errorSummary(error) });
+      if (this.closed) return;
       // The sockets keep their doc sync; only what was missed waits for the retry.
       this.recoverRetry = setTimeout(() => {
         this.recoverRetry = undefined;

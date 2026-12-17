@@ -213,10 +213,16 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
   it('converges doc and presence across instances after Redis drops every connection (#90)', async () => {
     const { id, slug } = await board();
     const fresh = () => new Redis(redisUrl ?? '', { retryStrategy: () => 300 });
-    const [first, second] = [
-      await instance({ bus: createRedisBusFromClients(fresh(), fresh()) }),
-      await instance({ bus: createRedisBusFromClients(fresh(), fresh()) }),
-    ];
+    const logs: Record<string, unknown>[][] = [[], []];
+    const [first, second] = await Promise.all(
+      logs.map((events) =>
+        instance({
+          bus: createRedisBusFromClients(fresh(), fresh()),
+          log: (event) => events.push(event),
+        }),
+      ),
+    );
+    if (!first || !second) throw new Error('no instances');
     const admin = new Redis(redisUrl ?? '');
     try {
       const a = await joined(first, slug);
@@ -240,6 +246,10 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       await a.until(() => a.awareness.getStates().get(b.doc.clientID)?.name === 'Bo', 5_000);
       await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada', 5_000);
       await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all));
+      // The new signal fired on both instances (#90), not only the #36 catch-up.
+      for (const events of logs) {
+        expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resubscribed' }));
+      }
     } finally {
       admin.disconnect();
     }

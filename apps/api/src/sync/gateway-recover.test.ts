@@ -7,15 +7,34 @@ import { YClient } from '../test/yclient';
 import type { BoardState } from '../db/repository';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { decodeFrame } from './protocol';
+import { Room } from './room';
 
 const isDocUpdate = (frame: Uint8Array) => decodeFrame(frame)?.type === 'doc-update';
 const isAwareness = (frame: Uint8Array) => decodeFrame(frame)?.type === 'awareness';
 
-/** A store whose loads can be held, read before the hold, or made to fail. */
+/** A store whose loads can be held, read before the hold, or made to fail, and whose appends can be held. */
 class GatedStore extends MemoryStore {
   private gate: Promise<void> | null = null;
   private open: () => void = () => undefined;
+  private appendGate: Promise<void> | null = null;
+  private openAppends: () => void = () => undefined;
   failNextLoads = 0;
+  /** When each load started. */
+  readonly loadTimes: number[] = [];
+
+  holdAppends(): void {
+    this.appendGate = new Promise((resolve) => (this.openAppends = resolve));
+  }
+
+  releaseAppends(): void {
+    this.appendGate = null;
+    this.openAppends();
+  }
+
+  override async append(boardId: string, update: Uint8Array, origin: string) {
+    await this.appendGate;
+    return super.append(boardId, update, origin);
+  }
 
   hold(): void {
     this.gate = new Promise((resolve) => (this.open = resolve));
@@ -27,6 +46,7 @@ class GatedStore extends MemoryStore {
   }
 
   override async load(boardId: string): Promise<BoardState> {
+    this.loadTimes.push(performance.now());
     // Reads the store first, like a load that has already run its query.
     const state = await super.load(boardId);
     if (this.failNextLoads > 0) {
@@ -204,6 +224,112 @@ describe('gateway recovering what its bus subscription missed (#90)', () => {
     await vi.waitFor(() =>
       expect(noteTexts(store.docOf([...store.updates.keys()][0] ?? ''))).toContain('still syncing'),
     );
+  });
+
+  it('does not load the board for a room that has no doc and no load in flight', async () => {
+    const store = new GatedStore();
+    const board = store.addBoard('room');
+    const hub = busHub();
+    const room = new Room({
+      board,
+      store,
+      bus: hub.view('here'),
+      instanceId: 'here',
+      log: () => undefined,
+      maxBufferedBytes: 1024,
+      compactAfter: 100,
+      compactAfterBytes: 1024 * 1024,
+      reloadIntervalMs: 0,
+      waitUntil: () => undefined,
+      peerReplyTimeoutMs: 100,
+      aloneProbeMs: 60_000,
+      awarenessPublishMs: 100,
+      recoverRetryMs: 5_000,
+    });
+    await room.subscription;
+
+    hub.resubscribed('here');
+    await room.drained();
+    await settle();
+
+    expect(store.loads).toBe(0);
+    await room.close();
+  });
+
+  it('spaces the reload at least reloadIntervalMs after the previous load', async () => {
+    const { store, hub, events } = await pair(new GatedStore(), { reloadIntervalMs: 300 });
+    hub.resubscribed('second');
+    await vi.waitFor(() => expect(events.filter((e) => e.event === 'bus_resync')).toHaveLength(1));
+
+    hub.resubscribed('second');
+    await vi.waitFor(() => expect(events.filter((e) => e.event === 'bus_resync')).toHaveLength(2));
+
+    const [previous, last] = store.loadTimes.slice(-2);
+    expect((last ?? 0) - (previous ?? 0)).toBeGreaterThanOrEqual(295);
+  });
+
+  it('reloads only after an append that was in flight has been stored', async () => {
+    const { store, hub, events, b } = await pair();
+    store.holdAppends();
+    addNote(b.doc, 'in flight');
+    // Let the update reach the room's queue and wait on its append.
+    await settle();
+    const loads = store.loads;
+
+    hub.resubscribed('second');
+    await settle(100);
+    expect(store.loads).toBe(loads);
+
+    store.releaseAppends();
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resync' })),
+    );
+    expect(store.loads).toBe(loads + 1);
+  });
+
+  it('a new resubscribe replaces a retry that is waiting', async () => {
+    const { store, hub, events } = await pair(new GatedStore(), { recoverRetryMs: 300 });
+    const loads = store.loads;
+    store.failNextLoads = 1;
+    hub.resubscribed('second');
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resync_fail' })),
+    );
+
+    hub.resubscribed('second');
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resync' })),
+    );
+    await settle(500);
+
+    // The failed load and the replacing one; the old retry never ran.
+    expect(store.loads).toBe(loads + 2);
+  });
+
+  it('clears a waiting retry when the room closes', async () => {
+    const retryMs = 4_321;
+    const timeouts = vi.spyOn(globalThis, 'setTimeout');
+    const clears = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const { store, hub, events, second } = await pair(new GatedStore(), {
+        recoverRetryMs: retryMs,
+      });
+      store.failNextLoads = 1;
+      hub.resubscribed('second');
+      await vi.waitFor(() =>
+        expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resync_fail' })),
+      );
+      const index = timeouts.mock.calls.findIndex(([, ms]) => ms === retryMs);
+      const retry = timeouts.mock.results[index]?.value as unknown;
+      expect(retry).toBeDefined();
+
+      await second.server.close();
+
+      expect(clears).toHaveBeenCalledWith(retry);
+    } finally {
+      timeouts.mockRestore();
+      clears.mockRestore();
+    }
   });
 
   it('shuts down cleanly with a reload in flight or a retry waiting', async () => {
