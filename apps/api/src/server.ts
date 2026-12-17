@@ -4,6 +4,7 @@ import { createApp } from './app';
 import { lazyBoardsFromEnv } from './boards/env';
 import { createGatewayFromEnv } from './sync/env';
 import { attachSyncGateway } from './sync/server';
+import { shutdownOnce, shutdownOnSignals } from './sync/shutdown';
 import { appVersion } from './version';
 
 const port = Number(process.env.API_PORT ?? 3001);
@@ -17,4 +18,7 @@ const server = serve({ fetch: app.fetch, port }, (info) => {
   console.log(JSON.stringify({ event: 'api_listening', port: info.port }));
 });
 
-attachSyncGateway(server as Server, createGatewayFromEnv(process.env));
+const gateway = createGatewayFromEnv(process.env);
+attachSyncGateway(server as Server, gateway);
+// Gives back this instance's socket slots at once instead of leaving them to expire.
+shutdownOnSignals(shutdownOnce(server as Server, gateway), ['SIGTERM', 'SIGINT']);

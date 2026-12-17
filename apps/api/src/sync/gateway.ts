@@ -12,6 +12,7 @@ import {
 } from '../rate-limit';
 import type { Bus } from './bus';
 import { Room, type GatewayLog } from './room';
+import type { SocketSlots } from './socket-slots';
 import type { BoardRef, BoardStore } from './store';
 
 export type { GatewayLog };
@@ -35,8 +36,12 @@ export const ALONE_PROBE_MS = 10_000;
  * (ADR-003, #52), however many participants move their cursors.
  */
 export const AWARENESS_PUBLISH_MS = 100;
-/** Concurrent sockets per client IP per instance: a few tabs, not a botnet's worth. */
-export const MAX_SOCKETS_PER_IP = 8;
+/**
+ * Concurrent sockets per client IP: enough for a team behind one NAT (owner's
+ * decision, #53), not a botnet's worth. Enforced per instance in-process, and across
+ * instances through `socketSlots`.
+ */
+export const MAX_SOCKETS_PER_IP = 16;
 
 /**
  * Inbound budget per connection (ADR-007, amended by #19): token buckets of
@@ -72,6 +77,8 @@ export interface GatewayOptions {
   connectionLimiter?: RateLimiter;
   /** Open sockets per client IP on this instance. */
   maxSocketsPerIp?: number;
+  /** Open sockets per client IP across all instances (Redis). None: this instance only. */
+  socketSlots?: SocketSlots | null;
   /** Take the client IP from `x-forwarded-for`. Only behind a proxy that sets it (Vercel). */
   trustProxy?: boolean;
   instanceId?: string;
@@ -150,6 +157,7 @@ export function createSyncGateway({
   store,
   connectionLimiter = createMemoryRateLimiter(WS_CONNECTIONS_PER_IP),
   maxSocketsPerIp = MAX_SOCKETS_PER_IP,
+  socketSlots = null,
   trustProxy = false,
   instanceId = randomUUID().slice(0, 8),
   rotateAfterMs = DEFAULT_ROTATE_AFTER_MS,
@@ -244,7 +252,7 @@ export function createSyncGateway({
   }
 
   /** Holds one of the IP's concurrent-socket slots on this instance until `socket` closes. */
-  function claimSlot(ip: string, socket: Duplex): boolean {
+  function claimLocalSlot(ip: string, socket: Duplex): boolean {
     const held = socketsPerIp.get(ip) ?? 0;
     if (held >= maxSocketsPerIp) return false;
     socketsPerIp.set(ip, held + 1);
@@ -256,6 +264,17 @@ export function createSyncGateway({
     return true;
   }
 
+  /** Holds one of the IP's slots across all instances until `socket` closes. */
+  async function claimSharedSlot(ip: string, socket: Duplex): Promise<boolean> {
+    if (!socketSlots) return true;
+    const release = await socketSlots.claim(ip);
+    if (!release) return false;
+    // The socket may have closed while the claim was in flight.
+    if (socket.destroyed) release();
+    else socket.once('close', release);
+    return true;
+  }
+
   async function admit(req: IncomingMessage, socket: Duplex): Promise<BoardRef | null> {
     const slug = parseSyncSlug(req.url);
     if (!slug) {
@@ -263,11 +282,7 @@ export function createSyncGateway({
       return null;
     }
     const ip = clientIp(req, trustProxy);
-    if (!claimSlot(ip, socket)) {
-      log({ event: 'ws_concurrent_limited', instance: instanceId });
-      rejectUpgrade(socket, 429, 'Too Many Requests');
-      return null;
-    }
+    if (!claimLocalSlot(ip, socket)) return refuseConcurrent(socket, 'instance');
     let allowed: boolean;
     try {
       allowed = await connectionLimiter.hit(ip);
@@ -281,15 +296,27 @@ export function createSyncGateway({
       rejectUpgrade(socket, 429, 'Too Many Requests');
       return null;
     }
+    let board: BoardRef | undefined;
     try {
-      const board = await store.findBoard(slug);
-      if (!board) rejectUpgrade(socket, 404, 'Not Found');
-      return board ?? null;
+      board = await store.findBoard(slug);
     } catch (error) {
       log({ event: 'board_lookup_fail', instance: instanceId, ...errorSummary(error) });
       rejectUpgrade(socket, 503, 'Service Unavailable');
       return null;
     }
+    if (!board) {
+      rejectUpgrade(socket, 404, 'Not Found');
+      return null;
+    }
+    // Last, so upgrades refused for any other reason cost no Redis claim and release.
+    if (!(await claimSharedSlot(ip, socket))) return refuseConcurrent(socket, 'all_instances');
+    return board;
+  }
+
+  function refuseConcurrent(socket: Duplex, scope: 'instance' | 'all_instances'): null {
+    log({ event: 'ws_concurrent_limited', instance: instanceId, scope });
+    rejectUpgrade(socket, 429, 'Too Many Requests');
+    return null;
   }
 
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {

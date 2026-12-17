@@ -17,7 +17,7 @@ import { strokeFills } from './penBoard';
  */
 
 test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
-// One test at a time: the gateway allows 8 open sockets per IP, and every
+// One test at a time: the gateway allows 16 open sockets per IP, and every
 // participant here is a socket from the same machine.
 test.describe.configure({ mode: 'default' });
 

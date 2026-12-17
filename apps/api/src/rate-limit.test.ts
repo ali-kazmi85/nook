@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { Redis } from 'ioredis';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  createCommandRedis,
   createMemoryRateLimiter,
   createRateLimiterFromEnv,
   createRedisRateLimiter,
   createTokenBucket,
+  quitRedis,
   withFallback,
   type RateLimiter,
 } from './rate-limit';
@@ -68,18 +71,23 @@ const rate = { limit: 3, windowMs: 1_000 };
 slidingWindowContract('memory rate limiter', (now) => createMemoryRateLimiter(rate, now));
 
 describe.skipIf(!redisUrl)('redis rate limiter (local REDIS_URL)', () => {
+  const connections: Redis[] = [];
+  const connection = () => {
+    const redis = new Redis(redisUrl ?? '');
+    connections.push(redis);
+    return redis;
+  };
+  afterAll(() => Promise.all(connections.map(quitRedis)));
+
   slidingWindowContract('sliding window in Redis', (now) =>
-    createRedisRateLimiter(new Redis(redisUrl ?? ''), rate, `test-${randomUUID()}`, now),
+    createRedisRateLimiter(connection(), rate, `test-${randomUUID()}`, now),
   );
 
   const shared = `test-${randomUUID()}`;
-  const limiters: RateLimiter[] = [];
-  afterAll(() => Promise.all(limiters.map((l) => l.close())));
 
   it('shares the window across instances', async () => {
-    const a = createRedisRateLimiter(new Redis(redisUrl ?? ''), rate, shared);
-    const b = createRedisRateLimiter(new Redis(redisUrl ?? ''), rate, shared);
-    limiters.push(a, b);
+    const a = createRedisRateLimiter(connection(), rate, shared);
+    const b = createRedisRateLimiter(connection(), rate, shared);
 
     expect([await a.hit('ip'), await b.hit('ip'), await a.hit('ip')]).toEqual([true, true, true]);
     expect(await b.hit('ip')).toBe(false);
@@ -131,6 +139,18 @@ describe('createRateLimiterFromEnv with an unreachable Redis', () => {
     expect(errors.length).toBeGreaterThan(0);
     await limiter.close();
   }, 20_000);
+});
+
+describe('quitRedis', () => {
+  it('ends a connection whether or not Redis is reachable', async () => {
+    const urls = ['redis://127.0.0.1:1', ...(redisUrl ? [redisUrl] : [])];
+    for (const url of urls) {
+      const redis = createCommandRedis(url);
+      if (url === redisUrl) await once(redis, 'ready');
+      await quitRedis(redis);
+      expect(redis.status).toBe('end');
+    }
+  });
 });
 
 describe('token bucket', () => {
