@@ -17,7 +17,14 @@ import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { AwarenessCoalescer, encodeAwarenessChunks } from './awareness-coalescer';
 import type { Bus, BusMessage, Unsubscribe } from './bus';
-import { BoardPeers, decodeControlFrame, HELLO_FRAME, MissedUpdates, welcomeFrame } from './peers';
+import {
+  BoardPeers,
+  decodeControlFrame,
+  HELLO_FRAME,
+  MissedUpdates,
+  RELOAD_FRAME,
+  welcomeFrame,
+} from './peers';
 import {
   awarenessFrame,
   decodeFrame,
@@ -56,6 +63,8 @@ export interface RoomContext {
   awarenessPublishMs: number;
   /** After a failed recovery from the store (#90), try again this much later. */
   recoverRetryMs: number;
+  /** A catch-up update larger than this goes out as a reload frame instead (#92). */
+  maxCatchUpBytes: number;
 }
 
 /** Re-syncs a socket may need for `missing-deps` before it is closed instead. */
@@ -518,6 +527,7 @@ export class Room {
     if (origin === this.ctx.instanceId) return;
     const control = decodeControlFrame(data);
     if (control?.type === 'hello') return this.welcome(origin);
+    if (control?.type === 'reload') return this.onReload();
     if (control?.type === 'welcome') return this.onWelcome(control.to, control.awareness);
     const frame = decodeFrame(data);
     /** What local sockets get; null when the frame holds nothing new for them. */
@@ -559,9 +569,12 @@ export class Room {
    * in-flight updates, so only stored updates go out, and at most once in the queue at
    * a time. Peers drop what they already have.
    *
+   * A catch-up over `maxCatchUpBytes` may be more than Redis accepts in one PUBLISH,
+   * so peers get a reload frame instead and read the updates from the store (#92).
+   *
    * A catch-up that reached no peer is retried no sooner than `aloneProbeMs` later, so
-   * one that Redis keeps rejecting (e.g. too large, #92) costs one attempt per interval
-   * instead of looping on the PUBLISHes that do get through, its own presence included.
+   * one that Redis keeps rejecting costs one attempt per interval instead of looping on
+   * the PUBLISHes that do get through, its own presence included.
    */
   private catchUpPeers(): void {
     if (this.closed || this.catchUpQueued || this.catchUpRetry || this.peers.alone) return;
@@ -580,9 +593,11 @@ export class Room {
         const doc = this.unsent.pending ? await this.ready().catch(() => null) : null;
         this.catchUpQueued = false;
         const taken = doc && !this.closed ? this.unsent.take(doc) : null;
-        // A catch-up that reaches no peer is itself missed and sent again later (#92 for size).
+        // A catch-up that reaches no peer is itself missed and sent again later.
         if (taken) {
-          this.publishNow(updateFrame(taken.update), () => {
+          const oversized = taken.update.byteLength > this.ctx.maxCatchUpBytes;
+          if (oversized) this.log({ event: 'catch_up_reload', bytes: taken.update.byteLength });
+          this.publishNow(oversized ? RELOAD_FRAME : updateFrame(taken.update), () => {
             taken.restore();
             this.catchUpMissedAt = performance.now();
             this.catchUpPeers();
@@ -596,6 +611,17 @@ export class Room {
         this.catchUpQueued = false;
         this.log({ event: 'catch_up_fail', ...errorSummary(error) });
       });
+  }
+
+  /**
+   * Another instance had more to catch this one up on than fits in one PUBLISH (#92).
+   * It stored all of it first, so reloading from the store gets it, as after a lost
+   * bus subscription (#90).
+   */
+  private onReload(): void {
+    this.peers.seen();
+    this.log({ event: 'bus_reload' });
+    this.recoverFromStore();
   }
 
   private onWelcome(to: string, presence: Uint8Array | null): void {

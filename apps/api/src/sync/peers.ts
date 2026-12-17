@@ -11,14 +11,21 @@ export const BusControl = {
   hello: 0x70,
   /** Reply to a hello, addressed to its sender: "I serve this board too, and I've seen you". */
   welcome: 0x71,
+  /**
+   * "Reload the board from the store": sent instead of a catch-up too large for one
+   * PUBLISH (#92). Every update a catch-up would carry was stored before it was skipped.
+   */
+  reload: 0x72,
 } as const;
 
 export type ControlFrame =
   | { type: 'hello' }
+  | { type: 'reload' }
   /** `awareness` carries the replying instance's local presence, or null if it has none. */
   | { type: 'welcome'; to: string; awareness: Uint8Array | null };
 
 export const HELLO_FRAME = Uint8Array.of(BusControl.hello);
+export const RELOAD_FRAME = Uint8Array.of(BusControl.reload);
 
 export function welcomeFrame(to: string, awareness: Uint8Array | null): Uint8Array {
   const encoder = encoding.createEncoder();
@@ -35,6 +42,8 @@ export function decodeControlFrame(data: Uint8Array): ControlFrame | null {
     switch (decoding.readVarUint(decoder)) {
       case BusControl.hello:
         return { type: 'hello' };
+      case BusControl.reload:
+        return { type: 'reload' };
       case BusControl.welcome: {
         const to = decoding.readVarString(decoder);
         const awareness = decoding.readVarUint8Array(decoder);
