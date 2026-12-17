@@ -3,8 +3,8 @@
 # Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"..."}
 #   resume  - an issue is already labeled factory:in-progress (a previous run didn't finish)
 #   ready   - highest-priority open factory issue (factory:p1 > p2 > p3; unlabeled = p2),
-#             lowest number first within a priority, not blocked or awaiting triage,
-#             whose "Depends on:" issues are all closed
+#             lowest number first within a priority, not blocked, awaiting triage or
+#             awaiting a human merge, whose "Depends on:" issues are all closed
 #   empty   - no open factory issues remain: the backlog is done
 #   blocked - open issues remain, but every one is blocked, awaiting triage (factory:triage)
 #             or waiting on dependencies
@@ -23,7 +23,7 @@ jq -c --argjson closed "$closed" '
     elif ($open | length) == 0 then {status:"empty"}
     else
       ($open
-        | map(select(labels | (index("factory:blocked") or index("factory:triage")) | not))
+        | map(select(labels | (index("factory:blocked") or index("factory:triage") or index("factory:needs-human-merge")) | not))
         | map(select(deps | all(. as $d | $closed | index($d))))
         | sort_by(prio, .number)
         | first) as $next
