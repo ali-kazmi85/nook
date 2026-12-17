@@ -4,10 +4,16 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/bin"
+mkdir "$tmp/bin" "$tmp/events"
+# `gh api …/issues/<n>/events` serves $FAKE_EVENTS/<n>.json ([] when absent), fails when
+# FAKE_EVENTS_FAIL is set, and logs each such call to $FAKE_CALLS.
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
-if [[ "$*" == *"--state open"* ]]; then cat "$FAKE_OPEN"; else echo "$FAKE_CLOSED"; fi
+if [[ "$1" == api ]]; then
+  n=$(sed -E 's#.*/issues/([0-9]+)/events#\1#' <<<"$2"); echo "$n" >> "$FAKE_CALLS"
+  [[ -z "${FAKE_EVENTS_FAIL:-}" ]] || exit 1
+  if [[ -f "$FAKE_EVENTS/$n.json" ]]; then cat "$FAKE_EVENTS/$n.json"; else echo '[]'; fi
+elif [[ "$*" == *"--state open"* ]]; then cat "$FAKE_OPEN"; else echo "$FAKE_CLOSED"; fi
 GH
 chmod +x "$tmp/bin/gh"
 
@@ -16,12 +22,28 @@ issue() { # number "label label…" [body]
   local labels; labels=$(printf '{"name":"%s"},' factory $2); labels="[${labels%,}]"
   printf '{"number":%s,"title":"t%s","labels":%s,"body":"%s"}' "$1" "$1" "$labels" "${3:-}"
 }
+labeled() { # number label time: issue <number> got <label> at <time>, for the next check only
+  local f="$tmp/events/$1.json"; [[ -f "$f" ]] || echo '[]' > "$f"
+  jq -c --arg l "$2" --arg t "$3" '. + [{event:"labeled", label:{name:$l}, created_at:$t}]' "$f" > "$f.new"
+  mv "$f.new" "$f"
+}
+run() { # closed-json: runs next.sh on $tmp/open.json; after 10 s its whole process group is killed, so a hang fails
+  : > "$tmp/calls"
+  PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED="$1" FAKE_EVENTS="$tmp/events" FAKE_CALLS="$tmp/calls" \
+    perl -e '$p = fork // die; if (!$p) { setpgrp; exec @ARGV } $SIG{ALRM} = sub { kill "KILL", -$p; exit 124 };
+      alarm 10; waitpid $p, 0; exit($? >> 8)' "$here/next.sh" || echo "next.sh exited $?"
+  rm -f "$tmp/events/"*
+}
 check() { # name expected-substring closed-json issue-json…
   local name=$1 want=$2 closed=$3; shift 3
   local list; list=$(IFS=,; echo "[$*]")
   echo "$list" > "$tmp/open.json"
-  local out; out=$(PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED="$closed" "$here/next.sh")
+  local out; out=$(run "$closed")
   if [[ "$out" == *"$want"* ]]; then echo "ok   $name"; else echo "FAIL $name: got $out, want $want"; fails=$((fails+1)); fi
+}
+calls() { # name expected-event-fetches: the issues whose events the last check read, sorted
+  local got; got=$(sort -n "$tmp/calls" | tr '\n' ' ')
+  if [[ "$got" == "$2" ]]; then echo "ok   $1"; else echo "FAIL $1: fetched events for '$got', want '$2'"; fails=$((fails+1)); fi
 }
 
 check "lowest number when no priority" '"number":3' '[]' "$(issue 5 '')" "$(issue 3 '')"
@@ -45,8 +67,43 @@ check "criteria heading with no list → criteria false" '"criteria":false' '[]'
 check "criteria mentioned in prose only → criteria false" '"criteria":false' '[]' "$(issue 3 '' 'Add acceptance criteria:\n- later')"
 check "resume reports criteria too" '"status":"resume","number":12,"title":"t12","criteria":false' '[]' "$(issue 12 factory:in-progress 'no list')"
 check "only waiting issues → blocked" '"status":"blocked"' '[]' "$(issue 9 factory:blocked)"
+
+# Priority inheritance (#81): an open prerequisite ranks at the highest priority of its open dependents.
+check "unlabelled prerequisite of a p1 beats a lower number" '"number":7,"title":"t7","criteria":false,"inherited_from":9' '[]' "$(issue 9 factory:p1 '**Depends on:** #7')" "$(issue 7 '')" "$(issue 3 '')"
+calls "no tie → no event fetches" ''
+check "p3 prerequisite of a p1 runs as p1" '"number":7' '[]' "$(issue 9 factory:p1 '**Depends on:** #7')" "$(issue 7 factory:p3)" "$(issue 3 '')"
+check "inheritance is transitive" '"number":5,"title":"t5","criteria":false,"inherited_from":9' '[]' "$(issue 9 factory:p1 '**Depends on:** #6')" "$(issue 6 '' '**Depends on:** #5')" "$(issue 5 '')" "$(issue 3 '')"
+check "a dependency cycle terminates" '"number":4,"title":"t4","criteria":false,"inherited_from":6' '[]' "$(issue 6 factory:p1 '**Depends on:** #5')" "$(issue 5 '' '**Depends on:** #4, #6')" "$(issue 4 '')" "$(issue 3 '')"
+check "triage dependent passes nothing down" '"number":3' '[]' "$(issue 9 'factory:p1 factory:triage' '**Depends on:** #7')" "$(issue 7 '')" "$(issue 3 '')"
+check "nor through a triage issue" '"number":3' '[]' "$(issue 9 factory:p1 '**Depends on:** #8')" "$(issue 8 factory:triage '**Depends on:** #7')" "$(issue 7 '')" "$(issue 3 '')"
+check "blocked dependent still passes priority down" '"number":7' '[]' "$(issue 9 'factory:p1 factory:blocked' '**Depends on:** #7')" "$(issue 7 '')" "$(issue 3 '')"
+check "own label never lowers it" '"number":7' '[]' "$(issue 9 factory:p3 '**Depends on:** #7')" "$(issue 7 factory:p1)" "$(issue 3 '')"
+check "own p1 ranks without inherited_from" '"number":7,"title":"t7","criteria":false}' '[]' "$(issue 9 factory:p1 '**Depends on:** #7')" "$(issue 7 factory:p1)" "$(issue 3 '')"
+
+# Tie-break by when the priority label was applied (#81).
+labeled 4 factory '2026-12-01T09:00:00Z'; labeled 4 factory:p1 '2026-12-17T12:00:00Z'
+labeled 8 factory:p1 '2026-12-17T10:00:00Z'; labeled 8 factory:in-progress '2026-12-17T13:00:00Z'
+check "earlier p1 label beats a lower number" '"number":8' '[]' "$(issue 4 factory:p1)" "$(issue 8 factory:p1)"
+calls "only the tied issues' events are fetched" '4 8 '
+labeled 4 factory:p1 '2026-12-17T08:00:00Z'; labeled 4 factory:p1 '2026-12-17T12:00:00Z'
+labeled 8 factory:p1 '2026-12-17T10:00:00Z'
+check "a re-applied label counts from its latest application" '"number":8' '[]' "$(issue 4 factory:p1)" "$(issue 8 factory:p1)"
+labeled 4 factory:p1 '2026-12-17T12:00:00Z'; labeled 9 factory:p1 '2026-12-17T10:00:00Z'
+check "inherited priority uses the dependent's label time" '"number":6,"title":"t6","criteria":false,"inherited_from":9' '[]' "$(issue 4 factory:p1)" "$(issue 9 factory:p1 '**Depends on:** #6')" "$(issue 6 '')" "$(issue 3 factory:p1 '**Depends on:** #9')"
+calls "events fetched for every label source of the tied issues" '3 4 9 '
+labeled 8 factory:p1 '2026-12-17T10:00:00Z'
+check "a label time beats a missing one" '"number":8' '[]' "$(issue 4 factory:p1)" "$(issue 8 factory:p1)"
+labeled 8 factory:p1 '2026-12-17T10:00:00Z'
+check "only events for another label → number order" '"number":4' '[]' "$(issue 4 factory:p3)" "$(issue 8 factory:p3)"
+labeled 8 factory:p2 '2026-12-17T10:00:00Z'
+check "p2 ties stay in number order" '"number":4' '[]' "$(issue 4 '')" "$(issue 8 factory:p2)"
+calls "p2 ties fetch no events" ''
+labeled 8 factory:p1 '2026-12-17T10:00:00Z'
+out=$(echo "[$(issue 4 factory:p1),$(issue 8 factory:p1)]" > "$tmp/open.json"; FAKE_EVENTS_FAIL=1 run '[]' 2>/dev/null)
+if [[ "$out" == *'"status":"ready","number":4'* ]]; then echo "ok   failed event fetch falls back to the number"; else echo "FAIL event fetch failure: $out"; fails=$((fails+1)); fi
+
 echo '[]' > "$tmp/open.json"
-out=$(PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED='[]' "$here/next.sh")
+out=$(run '[]')
 if [[ "$out" == *'"status":"empty"'* ]]; then echo "ok   no open issues → empty"; else echo "FAIL empty: $out"; fails=$((fails+1)); fi
 
 exit $fails
