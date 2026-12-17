@@ -67,7 +67,8 @@ describe('drawingForPresence', () => {
     };
     const state = {
       name: 'Ada Lovelace',
-      color: participantColors[0],
+      participantId: 'V1StGXR8_Z5jdHi6B-myT',
+      color: participantColors[1],
       cursor: { x: -12345.678901234567, y: 9876.54321 },
       drawing: drawingForPresence(full),
     };
@@ -96,7 +97,21 @@ describe('remoteDrawings', () => {
     them.setLocalStateField('drawing', { ...drawing, color: 'blue' });
     relay(them, me);
     expect(remoteDrawings(me)).toEqual([
-      { clientId: them.clientID, drawing: { ...drawing, color: 'blue' } },
+      { clientId: them.clientID, drawing: { ...drawing, color: 'blue' }, color: null },
+    ]);
+  });
+
+  it('carries the drawer’s participant color, when it is a palette color', () => {
+    const me = participant();
+    const plum = participant();
+    const forged = participant();
+    plum.setLocalState({ color: participantColors[3], drawing });
+    forged.setLocalState({ color: 'url(https://example.com/x)', drawing });
+    relay(plum, me);
+    relay(forged, me);
+    expect(remoteDrawings(me)).toEqual([
+      { clientId: plum.clientID, drawing, color: participantColors[3] },
+      { clientId: forged.clientID, drawing, color: null },
     ]);
   });
 
@@ -123,7 +138,7 @@ describe('createRemoteDrawingStore', () => {
     them.setLocalStateField('drawing', drawing);
     relay(them, me);
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(store.getSnapshot()).toEqual([{ clientId: them.clientID, drawing }]);
+    expect(store.getSnapshot()).toEqual([{ clientId: them.clientID, drawing, color: null }]);
 
     const longer = { ...drawing, points: [...drawing.points, 20, 20] };
     them.setLocalStateField('drawing', longer);

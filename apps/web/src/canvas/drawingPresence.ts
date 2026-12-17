@@ -1,10 +1,13 @@
-import { drawingSchema, MAX_STROKE_POINTS, type Drawing } from '@nook/shared';
+import {
+  drawingSchema,
+  MAX_STROKE_POINTS,
+  participantColorSchema,
+  type Drawing,
+  type ParticipantColor,
+} from '@nook/shared';
 import type { Awareness } from 'y-protocols/awareness';
 import { simplifyIndices } from '@/tools/simplify';
 import { roundHundredths as round } from './precision';
-
-/** A stroke in progress is broadcast at most this often (15 Hz, ADR-003). */
-export const DRAWING_BROADCAST_INTERVAL = 1000 / 15;
 
 /**
  * A copy of a stroke in progress to publish as presence. A copy, because the pen keeps
@@ -30,6 +33,8 @@ export function drawingForPresence(drawing: Drawing): Drawing {
 export interface RemoteDrawing {
   clientId: number;
   drawing: Drawing;
+  /** The drawer's participant color, which their stroke shows in until it lands (T21). */
+  color: ParticipantColor | null;
 }
 
 const NONE: readonly RemoteDrawing[] = [];
@@ -42,8 +47,11 @@ export function remoteDrawings(awareness: Awareness): readonly RemoteDrawing[] {
   const result: RemoteDrawing[] = [];
   for (const [clientId, state] of awareness.getStates()) {
     if (clientId === awareness.clientID) continue;
-    const parsed = drawingSchema.safeParse((state as { drawing?: unknown }).drawing);
-    if (parsed.success) result.push({ clientId, drawing: parsed.data });
+    const { drawing, color } = state as { drawing?: unknown; color?: unknown };
+    const parsed = drawingSchema.safeParse(drawing);
+    if (!parsed.success) continue;
+    const tint = participantColorSchema.safeParse(color);
+    result.push({ clientId, drawing: parsed.data, color: tint.success ? tint.data : null });
   }
   return result.length > 0 ? result : NONE;
 }
