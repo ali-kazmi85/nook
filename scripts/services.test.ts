@@ -89,7 +89,8 @@ describe('services plan', () => {
 });
 
 // The CLI against a fake `docker` and `pnpm` on PATH, which log their arguments (and
-// the DATABASE_URL the migration gets) to $FAKE_LOG.
+// the DATABASE_URL the migration gets) to $FAKE_LOG. The fake `docker ps` filters
+// $FAKE_CONTAINERS (`<id> <name> <nook.services label or ->` lines) like Docker does.
 const FAKE_DOCKER = `#!/bin/sh
 echo "docker $*" >> "$FAKE_LOG"
 case "$1" in
@@ -98,8 +99,16 @@ case "$1" in
     if [ "$name" = "$FAKE_CONFLICT" ]; then echo "Conflict. The container name is already in use" >&2; exit 125; fi
     echo 0123abcd ;;
   port) echo "127.0.0.1:$(( $(printf %s "$2" | cksum | cut -d' ' -f1) % 20000 + 30000 ))" ;;
+  ps)
+    for a in "$@"; do
+      case "$a" in label=nook.services=*) label=\${a#label=nook.services=} ;; name=*) re=\${a#name=} ;; esac
+    done
+    printf '%s\n' "$FAKE_CONTAINERS" | while read -r id n l; do
+      if { [ -z "$label" ] || [ "$l" = "$label" ]; } && printf '/%s\n' "$n" | grep -Eq "$re"; then printf '%s\t%s\n' "$id" "$n"; fi
+    done ;;
   rm) echo "$3" ;;
 esac
+exit 0
 `;
 const FAKE_PNPM = `#!/bin/sh
 echo "pnpm $* DATABASE_URL=$DATABASE_URL" >> "$FAKE_LOG"
@@ -181,10 +190,31 @@ describe('services CLI', () => {
     expect(index('pnpm ')).toBeGreaterThan(index('docker exec nook-svc-builder-8-redis'));
   });
 
-  it('stops only its own two containers', async () => {
-    const { code, calls } = await cli(['down', 'qa-7']);
+  it('stops only its own labelled containers', async () => {
+    const { code, calls } = await cli(['down', 'qa-7'], {
+      FAKE_CONTAINERS: [
+        'a1 nook-svc-qa-7-pg qa-7',
+        'a2 nook-svc-qa-7-redis qa-7',
+        'b1 nook-svc-qa-7-2-pg qa-7-2',
+        'c1 nook-svc-qa-70-redis qa-70',
+        'd1 nook-svc-qa-7-pg-old qa-7',
+      ].join('\n'),
+    });
     expect(code).toBe(0);
-    expect(calls).toEqual(['docker rm -f nook-svc-qa-7-pg', 'docker rm -f nook-svc-qa-7-redis']);
+    expect(calls.filter((c) => c.startsWith('docker rm'))).toEqual([
+      'docker rm -f a1',
+      'docker rm -f a2',
+    ]);
+  });
+
+  it('leaves a same-named container it did not label running', async () => {
+    const { code, stderr, calls } = await cli(['down', 'qa-7'], {
+      FAKE_CONTAINERS: ['a1 nook-svc-qa-7-pg qa-7', 'x9 nook-svc-qa-7-redis -'].join('\n'),
+    });
+    expect(code).toBe(0);
+    expect(calls.filter((c) => c.startsWith('docker rm'))).toEqual(['docker rm -f a1']);
+    expect(stderr).toContain('removed nook-svc-qa-7-pg');
+    expect(stderr).not.toContain('nook-svc-qa-7-redis');
   });
 
   it('removes what it started when a later step fails, and prints no exports', async () => {

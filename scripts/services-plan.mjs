@@ -44,6 +44,24 @@ export function containerNames(name) {
 }
 
 /**
+ * `docker ps` arguments listing this agent's containers as `<id>\t<name>` lines: both
+ * its label and one of its two exact names must match.
+ * @param {string} name
+ */
+export function ownedContainersArgs(name) {
+  return [
+    'ps',
+    '-a',
+    '--filter',
+    `label=${LABEL}=${name}`,
+    '--filter',
+    `name=^/nook-svc-${name}-(pg|redis)$`,
+    '--format',
+    '{{.ID}}\t{{.Names}}',
+  ];
+}
+
+/**
  * `docker run` arguments. Host ports are left for Docker to pick (`127.0.0.1::<port>`),
  * so two agents never race for the same port, and only loopback is published.
  * @param {string} name

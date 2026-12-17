@@ -1,6 +1,6 @@
 // Local Postgres 17 and Redis 7 for one agent, in Docker containers named after it.
 //   pnpm -s services:up builder-111 > f.env     start, migrate, print export lines (`. f.env`)
-//   pnpm -s services:down builder-111           stop and remove those two containers only
+//   pnpm -s services:down builder-111           stop and remove its own labelled containers only
 // Never reads apps/api/.env.local or any hosted URL: the migration gets an explicit
 // localhost DATABASE_URL. Progress goes to stderr; stdout carries only the export lines.
 import { execFile, spawn } from 'node:child_process';
@@ -9,6 +9,7 @@ import {
   containerNames,
   databaseUrl,
   exportLines,
+  ownedContainersArgs,
   parseArgs,
   parsePort,
   runArgs,
@@ -61,7 +62,7 @@ function migrate(pgPort) {
 }
 
 /**
- * Removes the containers; a container that is already gone is not an error.
+ * Removes containers this run started; one that is already gone is not an error.
  * @param {string[]} containers
  */
 async function remove(containers) {
@@ -76,6 +77,21 @@ async function remove(containers) {
       if (!/no such container/i.test(stderr)) throw error;
     }
     log(`${removed ? 'removed' : 'not running:'} ${container}`);
+  }
+}
+
+/**
+ * Removes this agent's containers: only those carrying its label *and* its names, so a
+ * same-named container that `services:up` did not start survives.
+ * @param {string} name
+ */
+async function down(name) {
+  const owned = (await docker(ownedContainersArgs(name))).split('\n').filter(Boolean);
+  if (owned.length === 0) log(`nothing running for ${name}`);
+  for (const line of owned) {
+    const [id = '', container = id] = line.split('\t');
+    await docker(['rm', '-f', id]);
+    log(`removed ${container}`);
   }
 }
 
@@ -107,7 +123,7 @@ async function up({ name, redisUsers }) {
 try {
   const args = parseArgs(process.argv.slice(2));
   if (args.command === 'up') await up(args);
-  else await remove(Object.values(containerNames(args.name)));
+  else await down(args.name);
 } catch (error) {
   log(error instanceof Error ? error.message : String(error));
   const stderr = /** @type {{ stderr?: unknown }} */ (error).stderr;
