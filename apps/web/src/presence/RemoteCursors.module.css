@@ -1,0 +1,42 @@
+/* Over the canvas, under nothing: purely a picture, so it never takes the pointer. */
+.layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Placed by a transform to the pointer's screen position (see RemoteCursors). */
+.cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+
+/* The arrow's tip sits about 4px into its 22px box: shift it onto the point. */
+.arrow {
+  display: block;
+  margin: -4px 0 0 -4px;
+  fill: var(--cursor-color);
+  stroke: var(--on-accent);
+}
+
+/* Below-right of the arrow, as in 02-board-active.png. */
+.tag {
+  position: absolute;
+  top: 22px;
+  left: 12px;
+  max-width: 200px;
+  overflow: hidden;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--cursor-color);
+  color: var(--on-accent);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

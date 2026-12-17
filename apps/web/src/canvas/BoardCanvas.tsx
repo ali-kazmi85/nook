@@ -20,6 +20,9 @@ import {
 import { useToast } from '@/components/toaster';
 import { historyFor } from '@/history/undoHistory';
 import { boardDocErrorMessage } from '@/messages';
+import { RemoteCursors } from '@/presence/RemoteCursors';
+import { useCursorPresence } from '@/presence/useCursorPresence';
+import { useSelectionPresence } from '@/presence/useSelectionPresence';
 import { discardIfEmpty } from '@/tools/text';
 import { DEFAULT_TOOL, toolById, type ToolContext, type ToolId } from '@/tools/tools';
 import { DotGrid } from './DotGrid';
@@ -62,8 +65,10 @@ function useElementSize(element: HTMLElement | null): Size | null {
 
 export interface BoardCanvasProps {
   doc: Y.Doc;
-  /** This participant's presence on the board: strokes in progress go through it. */
+  /** This participant's presence on the board: cursor, selection, strokes in progress. */
   awareness: Awareness;
+  /** This participant's id, once joined: their other tabs' cursors aren't drawn. */
+  selfId?: string | null;
   /** Show the zoom controls and take zoom shortcuts (the board is open and joined). */
   interactive: boolean;
   /** The active tool: sets the canvas cursor and gets the canvas's pointer events. */
@@ -112,6 +117,7 @@ const ObjectList = memo(function ObjectList({
 export function BoardCanvas({
   doc,
   awareness,
+  selfId = null,
   interactive,
   tool = DEFAULT_TOOL,
   onToolChange = ignore,
@@ -163,6 +169,8 @@ export function BoardCanvas({
     const shape = handles?.getStage()?.getIntersection(screen);
     return shape != null && shape.getParent() === handles;
   }, []);
+  useCursorPresence(interactive ? element : null, camera, awareness);
+  useSelectionPresence(awareness, selection, editingId);
   useToolPointer(interactive ? element : null, {
     camera,
     tool,
@@ -323,6 +331,7 @@ export function BoardCanvas({
           onError={showError}
         />
       )}
+      <RemoteCursors awareness={awareness} camera={camera} selfId={selfId} />
       {interactive && (
         <ZoomControls
           zoom={camera.zoom}
