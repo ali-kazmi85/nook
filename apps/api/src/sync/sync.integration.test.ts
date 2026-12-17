@@ -474,14 +474,22 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await b.disconnect();
     await server.close();
 
-    // Long idle, so it's the first board the job picks.
     await handle.db
       .update(boards)
-      .set({ updatedAt: new Date('2000-01-01T00:00:00Z') })
+      .set({ updatedAt: new Date(Date.now() - 2 * 3_600_000) })
       .where(eq(boards.id, id));
-    const result = await compactIdleBoards(createDbIdleCompactor(handle.db), () => undefined, {
-      maxBoards: 1,
-    });
+    // The job's real query and compaction, limited to this board: other test files'
+    // boards share the database.
+    const compactor = createDbIdleCompactor(handle.db);
+    const result = await compactIdleBoards(
+      {
+        ...compactor,
+        idleBoards: async (idleForMs, limit) =>
+          (await compactor.idleBoards(idleForMs, limit)).filter((board) => board === id),
+      },
+      () => undefined,
+      { maxBoards: 100_000 },
+    );
     expect(result).toMatchObject({ boards: 1, failed: 0 });
     expect(result.rows).toBeGreaterThan(0);
     expect(await storedRows(id)).toBe(0);
