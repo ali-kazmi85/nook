@@ -25,7 +25,7 @@ import {
   parseSyncSlug,
   type GatewayOptions,
 } from './gateway';
-import { awarenessFrame, decodeFrame, updateFrame } from './protocol';
+import { awarenessFrame, decodeFrame, syncStep1Frame, updateFrame } from './protocol';
 import { MAX_RESYNCS } from './room';
 
 const quiet = () => undefined;
@@ -484,6 +484,21 @@ describe('sync gateway', () => {
 
     await expect.poll(() => noteTexts(late.doc).length, { timeout: 3_000 }).toBe(20);
     expect(late.closes).toEqual([]);
+  });
+
+  it('closes with 4429 a socket asking for the board again while its answer is on the way (#24)', async () => {
+    const { server } = setup();
+    const raw = await connect(`${(await server).url}/api/sync/room`);
+    let closed: { code: number; reason: string } | undefined;
+    void raw.closed.then((close) => (closed = close));
+
+    const empty = syncStep1Frame(Y.encodeStateVector(new Y.Doc()));
+    raw.ws.send(empty);
+    raw.ws.send(empty);
+
+    await expect
+      .poll(() => closed, { timeout: 3_000 })
+      .toEqual({ code: SyncCloseCode.rateLimited, reason: 'rate limited' });
   });
 
   it('subscribes to board:<id> once and unsubscribes when the last socket leaves', async () => {
