@@ -3,7 +3,17 @@
 /**
  * @typedef {{ name: string, bundle: string, config: Record<string, unknown> }} FunctionPlan
  * @typedef {{ src?: string, dest?: string, handle?: string }} Route
+ * @typedef {{ path: string, schedule: string }} Cron
  */
+
+/**
+ * Vercel Schedules (Build Output API `crons`, ADR-004). Hobby allows at most one run
+ * a day per job and fires it at some point within the scheduled hour. Vercel sends
+ * `Authorization: Bearer $CRON_SECRET`, and the endpoint refuses to run until that
+ * variable is set. Schedules only run on production deployments.
+ * @type {Cron[]}
+ */
+export const CRONS = [{ path: '/api/cron/compact', schedule: '0 4 * * *' }];
 
 /**
  * Every function runs in the Neon database's region (ADR-008): the Neon project
@@ -45,7 +55,7 @@ export function syncGatewayDecision(env) {
 
 /**
  * @param {NodeJS.ProcessEnv} env
- * @returns {{ functions: FunctionPlan[], routes: Route[] }}
+ * @returns {{ functions: FunctionPlan[], routes: Route[], crons: Cron[] }}
  */
 export function outputPlan(env) {
   const sync = includesSyncGateway(env);
@@ -67,5 +77,6 @@ export function outputPlan(env) {
       { src: '^/api(?:/.*)?$', dest: '/api' },
       { src: '^/(.*)$', dest: '/index.html' },
     ],
+    crons: CRONS,
   };
 }

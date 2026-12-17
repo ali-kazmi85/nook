@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { secureHeaders } from 'hono/secure-headers';
 import type { HealthResponse } from '@nook/shared';
 import { boardsRoutes, type BoardsDeps } from './boards/routes';
+import { cronRoutes, type CronDeps } from './cron/routes';
 import { apiError } from './http/errors';
 import { errorSummary } from './log';
 
@@ -11,9 +12,18 @@ export interface AppOptions {
   environment?: string;
   /** The boards API's dependencies, or null when there's no database (boards then answer 503). */
   boards?: () => BoardsDeps | null;
+  /** The Vercel Schedule jobs' dependencies; by default they refuse to run (503). */
+  cron?: () => CronDeps;
 }
 
-export function createApp({ version, environment = 'local', boards = () => null }: AppOptions) {
+const NO_CRON = (): CronDeps => ({ secret: undefined, compactIdle: null });
+
+export function createApp({
+  version,
+  environment = 'local',
+  boards = () => null,
+  cron = NO_CRON,
+}: AppOptions) {
   const app = new Hono().basePath('/api');
 
   // The API only serves JSON: nothing may load, frame or run from its responses,
@@ -28,6 +38,7 @@ export function createApp({ version, environment = 'local', boards = () => null 
 
   app.get('/health', (c) => c.json({ ok: true, version, environment } satisfies HealthResponse));
   app.route('/boards', boardsRoutes(boards));
+  app.route('/cron', cronRoutes(cron));
 
   app.notFound((c) => apiError(c, 404, 'not_found', 'Not found.'));
   // Never the path or query in logs: both can carry a board name.
