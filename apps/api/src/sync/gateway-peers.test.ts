@@ -7,7 +7,7 @@ import { YClient } from '../test/yclient';
 import { busHub, laggingBus, recording, type Published } from '../test/buses';
 import { createMemoryBus, type Bus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
-import { decodeControlFrame } from './peers';
+import { decodeControlFrame, welcomeFrame } from './peers';
 import { awarenessFrame, decodeFrame, encodeAwarenessEntries, updateFrame } from './protocol';
 import { boardChannel, Room } from './room';
 
@@ -300,6 +300,92 @@ describe('gateway with no other instance on the board (#36)', () => {
       addNote(a.doc, 'k-1');
 
       await b.until(() => ['k-0', 'k-1'].every((t) => noteTexts(b.doc).includes(t)));
+    });
+
+    it('is caught up when a peer showed up while its PUBLISH was in flight', async () => {
+      let armed = false;
+      let missing = false;
+      const { hub, a, b } = await pair((h) => {
+        const view = h.view('first');
+        return {
+          ...view,
+          async publish(channel, message) {
+            if (armed && isDocUpdate(message.data)) {
+              armed = false;
+              // A welcome for some third instance arrives before this PUBLISH's count...
+              const data = welcomeFrame('third', null);
+              await h.view('second').publish(channel, { origin: 'second', data });
+              // ...and the count misses the second instance's subscriber.
+              missing = true;
+            }
+            return view.publish(channel, message);
+          },
+        };
+      });
+      hub.link('second', {
+        miss: (frame) => {
+          if (!missing || !isDocUpdate(frame)) return false;
+          missing = false;
+          return true;
+        },
+      });
+
+      armed = true;
+      addNote(a.doc, 'in flight');
+
+      await b.until(() => noteTexts(b.doc).includes('in flight'));
+    });
+  });
+
+  describe('a catch-up that Redis keeps rejecting', () => {
+    const LIMIT = 1_000;
+    const isDocUpdate = (frame: Uint8Array) => decodeFrame(frame)?.type === 'doc-update';
+
+    it('is retried at most once per probe interval, not on its own presence PUBLISH', async () => {
+      const store = board();
+      const hub = busHub();
+      const view = hub.view('first');
+      let rejecting = true;
+      let attempts = 0;
+      const first = await instance(store, {
+        aloneProbeMs: 400,
+        bus: {
+          ...view,
+          async publish(channel, message) {
+            // A Redis round trip, which is all that would pace a retry loop.
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            if (isDocUpdate(message.data) && message.data.byteLength > LIMIT) {
+              attempts += 1;
+              if (rejecting) throw new Error('ERR max request size exceeded');
+            }
+            return view.publish(channel, message);
+          },
+        },
+      });
+      const a = await joined(first);
+      a.awareness.setLocalState({ name: 'Ada' });
+      // The first instance misses the second one's hello, so it stays alone...
+      hub.link('first', { deaf: true });
+      const second = await instance(store, { bus: hub.view('second'), aloneProbeMs: 400 });
+      const b = await joined(second);
+      hub.link('first', {});
+      // ...for a stretch of edits bigger than Redis accepts in one PUBLISH.
+      a.doc.transact(() => {
+        for (let i = 0; i < 5; i++) addNote(a.doc, `${i}${'x'.repeat(300)}`);
+      });
+      await settle(500);
+      attempts = 0;
+
+      // The second instance's presence probe tells the first it is not alone.
+      b.awareness.setLocalState({ name: 'Bob' });
+      await settle(1_000);
+
+      expect(attempts).toBeGreaterThanOrEqual(1);
+      expect(attempts).toBeLessThanOrEqual(4);
+
+      // Once Redis accepts it, the next retry gets through.
+      rejecting = false;
+      await b.until(() => noteTexts(b.doc).length === 5);
     });
   });
 

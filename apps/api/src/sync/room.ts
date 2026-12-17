@@ -82,6 +82,9 @@ export class Room {
   private readonly peers: BoardPeers;
   private readonly unsent = new MissedUpdates();
   private catchUpQueued = false;
+  /** When a catch-up last reached no peer; the next waits `aloneProbeMs` from then. */
+  private catchUpMissedAt = Number.NEGATIVE_INFINITY;
+  private catchUpRetry: ReturnType<typeof setTimeout> | undefined;
   /** Awareness client ids each socket has announced, removed when it leaves. */
   private readonly controlled = new Map<WebSocket, Set<number>>();
   private readonly resyncs = new WeakMap<WebSocket, number>();
@@ -181,6 +184,8 @@ export class Room {
   async close(): Promise<void> {
     this.closed = true;
     this.peers.close();
+    clearTimeout(this.catchUpRetry);
+    this.catchUpRetry = undefined;
     this.awareness.off('update', this.onAwarenessUpdate);
     this.awareness.destroy();
     this.awareness.doc.destroy();
@@ -459,12 +464,25 @@ export class Room {
   /**
    * Publishes the doc updates no other instance got, and this instance's local
    * presence, so a peer that loaded before them still converges (#36). Runs when the
-   * instance stops being alone, and after any PUBLISH that reached a peer while missed
-   * updates wait. Queued behind in-flight updates, so only stored updates go out, and
-   * at most once in the queue at a time. Peers drop what they already have.
+   * instance stops being alone, and after any PUBLISH that reached a peer, or found a
+   * peer arriving while it was in flight, while missed updates wait. Queued behind
+   * in-flight updates, so only stored updates go out, and at most once in the queue at
+   * a time. Peers drop what they already have.
+   *
+   * A catch-up that reached no peer is retried no sooner than `aloneProbeMs` later, so
+   * one that Redis keeps rejecting (e.g. too large, #92) costs one attempt per interval
+   * instead of looping on the PUBLISHes that do get through, its own presence included.
    */
   private catchUpPeers(): void {
-    if (this.closed || this.catchUpQueued) return;
+    if (this.closed || this.catchUpQueued || this.catchUpRetry || this.peers.alone) return;
+    const wait = this.catchUpMissedAt + this.ctx.aloneProbeMs - performance.now();
+    if (wait > 0) {
+      this.catchUpRetry = setTimeout(() => {
+        this.catchUpRetry = undefined;
+        this.catchUpPeers();
+      }, wait);
+      return;
+    }
     this.catchUpQueued = true;
     this.queue = this.queue
       .then(async () => {
@@ -472,8 +490,14 @@ export class Room {
         const doc = this.unsent.pending ? await this.ready().catch(() => null) : null;
         this.catchUpQueued = false;
         const taken = doc && !this.closed ? this.unsent.take(doc) : null;
-        // A catch-up that reaches no peer is itself missed and sent again (#92 for size).
-        if (taken) this.publishNow(updateFrame(taken.update), taken.restore);
+        // A catch-up that reaches no peer is itself missed and sent again later (#92 for size).
+        if (taken) {
+          this.publishNow(updateFrame(taken.update), () => {
+            taken.restore();
+            this.catchUpMissedAt = performance.now();
+            this.catchUpPeers();
+          });
+        }
         const presence = this.localPresence();
         if (presence) this.publishNow(awarenessFrame(presence));
       })
@@ -544,8 +568,9 @@ export class Room {
       .then(
         (receivers) => {
           if (receivers <= 1) missed?.();
-          // Someone listens again (e.g. Redis recovered): send what they missed.
-          else if (this.unsent.pending) this.catchUpPeers();
+          // Someone listens again (e.g. Redis recovered), or the count was short but a
+          // peer showed up while it was in flight (still not alone): send what they missed.
+          if (this.unsent.pending) this.catchUpPeers();
         },
         (error: unknown) => {
           missed?.();
