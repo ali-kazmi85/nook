@@ -326,27 +326,42 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     const corrupt = await appendUpdate(handle.db, board.id, new Uint8Array(32).fill(0xff));
     for (const u of rest) await appendUpdate(handle.db, board.id, u);
 
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [corrupt],
+      tail: updates.length + 1,
+    });
     const state = await loadBoardState(handle.db, board.id);
-    expect(state.corrupt).toEqual([corrupt]);
-    expect(state.tail).toBe(updates.length + 1);
     expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
   });
 
-  /** Holds the board row lock from another session while `run` starts; returns its promise. */
-  async function whileRowLocked<T>(boardId: string, run: () => Promise<T>) {
+  /**
+   * Holds the board row lock from another session while `run` starts, and returns the
+   * statement that ends up waiting on it. Inserts and updates that reference the board
+   * would wait too (foreign keys take a share lock on it), so the test checks that the
+   * statement waiting is the `SELECT … FOR UPDATE` itself.
+   */
+  async function waiterOnRowLock<T>(boardId: string, run: () => Promise<T>) {
     const holder = new pg.Client({ connectionString: databaseUrl });
-    await holder.connect();
+    const observer = new pg.Client({ connectionString: databaseUrl });
+    await Promise.all([holder.connect(), observer.connect()]);
     try {
       await holder.query('BEGIN');
+      const { rows } = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       await holder.query('SELECT id FROM boards WHERE id = $1 FOR UPDATE', [boardId]);
-      let settled = false;
-      const pending = run().finally(() => (settled = true));
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      const blocked = !settled;
+      const pending = run();
+      let waiting = '';
+      for (let i = 0; i < 500 && !waiting; i++) {
+        const blocked = await observer.query<{ query: string }>(
+          'SELECT query FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+          [rows[0]?.pid],
+        );
+        waiting = blocked.rows[0]?.query ?? '';
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       await holder.query('COMMIT');
-      return { blocked, result: await pending };
+      return { waiting, result: await pending };
     } finally {
-      await holder.end();
+      await Promise.all([holder.end(), observer.end()]);
     }
   }
 
@@ -355,11 +370,11 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     const { doc, updates } = recordingDoc();
     editBoard(doc);
 
-    const { blocked, result } = await whileRowLocked(board.id, () =>
+    const { waiting, result } = await waiterOnRowLock(board.id, () =>
       appendUpdate(handle.db, board.id, updates[0] as Uint8Array),
     );
 
-    expect(blocked).toBe(true);
+    expect(waiting).toMatch(/^select .* for update$/i);
     expect(result).toBeGreaterThan(0);
   });
 
@@ -369,9 +384,9 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     editBoard(doc);
     for (const u of updates) await appendUpdate(handle.db, board.id, u);
 
-    const { blocked, result } = await whileRowLocked(board.id, () => compact(handle.db, board.id));
+    const { waiting, result } = await waiterOnRowLock(board.id, () => compact(handle.db, board.id));
 
-    expect(blocked).toBe(true);
+    expect(waiting).toMatch(/^select .* for update$/i);
     expect(result.rows).toBe(updates.length);
   });
 
