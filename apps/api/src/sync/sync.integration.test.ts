@@ -180,6 +180,81 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     }
   }, 15_000);
 
+  it("recovers edits published while its subscriber reconnected, after the publisher's room closed (#90)", async () => {
+    const { id, slug } = await board();
+    const first = await instance();
+    // Reconnects 500 ms after a drop, so the edits below land in the gap.
+    const subscriber = new Redis(redisUrl ?? '', { retryStrategy: () => 500 });
+    const subscriberId = await subscriber.client('ID');
+    const events: Record<string, unknown>[] = [];
+    const bus = createRedisBusFromClients(new Redis(redisUrl ?? ''), subscriber);
+    const second = await instance({ bus, log: (event) => events.push(event) });
+    const admin = new Redis(redisUrl ?? '');
+    try {
+      const a = await joined(first, slug);
+      const b = await joined(second, slug);
+      addNote(a.doc, 'seed');
+      await b.until(() => noteTexts(b.doc).includes('seed'));
+
+      await admin.call('CLIENT', 'KILL', 'ID', String(subscriberId));
+      for (const text of ['gap-1', 'gap-2']) addNote(a.doc, text);
+      await vi.waitFor(async () => expect(await storedRows(id)).toBe(3));
+      // No catch-up can come from the first instance: its room closes with its last socket.
+      await a.disconnect();
+
+      await b.until(() => noteTexts(b.doc).length === 3, 5_000);
+      expect(noteTexts(b.doc)).toEqual(['gap-1', 'gap-2', 'seed']);
+      expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resubscribed' }));
+    } finally {
+      admin.disconnect();
+    }
+  }, 15_000);
+
+  it('converges doc and presence across instances after Redis drops every connection (#90)', async () => {
+    const { id, slug } = await board();
+    const fresh = () => new Redis(redisUrl ?? '', { retryStrategy: () => 300 });
+    const logs: Record<string, unknown>[][] = [[], []];
+    const [first, second] = await Promise.all(
+      logs.map((events) =>
+        instance({
+          bus: createRedisBusFromClients(fresh(), fresh()),
+          log: (event) => events.push(event),
+        }),
+      ),
+    );
+    if (!first || !second) throw new Error('no instances');
+    const admin = new Redis(redisUrl ?? '');
+    try {
+      const a = await joined(first, slug);
+      const b = await joined(second, slug);
+      addNote(a.doc, 'before');
+      await b.until(() => noteTexts(b.doc).includes('before'));
+
+      // Like a Redis restart: every subscriber and publisher connection drops at once.
+      await admin.call('CLIENT', 'KILL', 'TYPE', 'pubsub');
+      await admin.call('CLIENT', 'KILL', 'TYPE', 'normal', 'SKIPME', 'yes');
+      addNote(a.doc, 'from a');
+      addNote(b.doc, 'from b');
+      a.awareness.setLocalState({ name: 'Ada' });
+      b.awareness.setLocalState({ name: 'Bo' });
+
+      const all = ['before', 'from a', 'from b'];
+      await a.until(() => noteTexts(a.doc).length === 3, 5_000);
+      await b.until(() => noteTexts(b.doc).length === 3, 5_000);
+      expect(noteTexts(a.doc)).toEqual(all);
+      expect(noteTexts(b.doc)).toEqual(all);
+      await a.until(() => a.awareness.getStates().get(b.doc.clientID)?.name === 'Bo', 5_000);
+      await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada', 5_000);
+      await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all));
+      // The new signal fired on both instances (#90), not only the #36 catch-up.
+      for (const events of logs) {
+        expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resubscribed' }));
+      }
+    } finally {
+      admin.disconnect();
+    }
+  }, 15_000);
+
   it('a client offline during edits catches up on reconnect, with no duplicates (RT-08)', async () => {
     const { id, slug } = await board();
     const [first, second] = [await instance(), await instance()];

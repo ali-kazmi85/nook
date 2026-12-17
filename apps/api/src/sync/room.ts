@@ -27,6 +27,7 @@ import {
   syncStep2Frame,
   updateFrame,
 } from './protocol';
+import type { BoardState } from '../db/repository';
 import type { BoardRef, BoardStore } from './store';
 
 export type GatewayLog = (event: Record<string, unknown>) => void;
@@ -53,6 +54,8 @@ export interface RoomContext {
   aloneProbeMs: number;
   /** At most one presence PUBLISH per board this often (ADR-003, #52). */
   awarenessPublishMs: number;
+  /** After a failed recovery from the store (#90), try again this much later. */
+  recoverRetryMs: number;
 }
 
 /** Re-syncs a socket may need for `missing-deps` before it is closed instead. */
@@ -89,6 +92,9 @@ export class Room {
   /** When a catch-up last reached no peer; the next waits `aloneProbeMs` from then. */
   private catchUpMissedAt = Number.NEGATIVE_INFINITY;
   private catchUpRetry: ReturnType<typeof setTimeout> | undefined;
+  /** A recovery from the store waits in the queue and hasn't started yet (#90). */
+  private recoverQueued = false;
+  private recoverRetry: ReturnType<typeof setTimeout> | undefined;
   /** Awareness client ids each socket has announced, removed when it leaves. */
   private readonly controlled = new Map<WebSocket, Set<number>>();
   private readonly resyncs = new WeakMap<WebSocket, number>();
@@ -196,6 +202,8 @@ export class Room {
     this.peers.close();
     clearTimeout(this.catchUpRetry);
     this.catchUpRetry = undefined;
+    clearTimeout(this.recoverRetry);
+    this.recoverRetry = undefined;
     this.awareness.off('update', this.onAwarenessUpdate);
     this.awareness.destroy();
     this.awareness.doc.destroy();
@@ -210,8 +218,10 @@ export class Room {
    * skipped publishing an update had already stored it (#36).
    */
   private async subscribe(): Promise<Unsubscribe> {
-    const unsubscribe = await this.ctx.bus.subscribe(this.channel, (message) =>
-      this.onBusMessage(message),
+    const unsubscribe = await this.ctx.bus.subscribe(
+      this.channel,
+      (message) => this.onBusMessage(message),
+      () => this.onResubscribed(),
     );
     try {
       await this.peers.announce(() => this.busPublish(HELLO_FRAME), this.ctx.peerReplyTimeoutMs);
@@ -222,14 +232,78 @@ export class Room {
     return unsubscribe;
   }
 
+  /**
+   * The bus subscribed to the board again after losing its subscription (#90), so
+   * frames other instances published in between never arrived. Every doc update was
+   * stored before it was published (ADR-003 point 3), so the store has them; presence
+   * comes back through a new hello, which every peer answers with its own.
+   */
+  private onResubscribed(): void {
+    if (this.closed) return;
+    this.log({ event: 'bus_resubscribed' });
+    this.publishNow(HELLO_FRAME);
+    clearTimeout(this.recoverRetry);
+    this.recoverRetry = undefined;
+    this.recoverFromStore();
+  }
+
+  /**
+   * Queues a reload of the board from the store into the live doc. At most one waits
+   * in the queue: a later resubscribe while it waits is covered by it, one while it
+   * runs queues another, since that run's load may have read the store too early.
+   */
+  private recoverFromStore(): void {
+    if (this.closed || this.recoverQueued) return;
+    this.recoverQueued = true;
+    this.queue = this.queue
+      .then(() => {
+        this.recoverQueued = false;
+        return this.recover();
+      })
+      // Keep the queue alive for the updates behind it.
+      .catch((error: unknown) => this.log({ event: 'bus_resync_fail', ...errorSummary(error) }));
+  }
+
+  private async recover(): Promise<void> {
+    // A load in flight may have read the store before the frames went missing.
+    const doc = this.doc ?? (await this.loading?.catch(() => null)) ?? null;
+    // Without a doc there's nothing to correct: the next load reads the store anyway.
+    // The room closes only once its queue, this included, has drained.
+    if (!doc) return;
+    let state: BoardState;
+    try {
+      await this.spaceLoads();
+      state = await this.ctx.store.load(this.ctx.board.id);
+    } catch (error) {
+      this.log({ event: 'bus_resync_fail', ...errorSummary(error) });
+      if (this.closed) return;
+      // The sockets keep their doc sync; only what was missed waits for the retry.
+      this.recoverRetry = setTimeout(() => {
+        this.recoverRetry = undefined;
+        this.recoverFromStore();
+      }, this.ctx.recoverRetryMs);
+      return;
+    }
+    // A reload since then read the store after the gap, or a coming one will.
+    if (this.doc !== doc) return;
+    const effective = this.applyRemote(doc, state.update);
+    this.log({ event: 'bus_resync', bytes: effective?.byteLength ?? 0 });
+    if (effective) this.broadcast(updateFrame(effective));
+  }
+
+  /** Waits until `reloadIntervalMs` has passed since the last load, then marks a new one. */
+  private async spaceLoads(): Promise<number> {
+    const wait = this.lastLoadAt + this.ctx.reloadIntervalMs - performance.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    this.lastLoadAt = performance.now();
+    return this.lastLoadAt;
+  }
+
   private async load(): Promise<Y.Doc> {
     this.backlog = [];
     try {
       // Reloads after rejected updates are spaced out and shared by everyone waiting.
-      const wait = this.lastLoadAt + this.ctx.reloadIntervalMs - performance.now();
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      const started = performance.now();
-      this.lastLoadAt = started;
+      const started = await this.spaceLoads();
       const state = await this.ctx.store.load(this.ctx.board.id);
       const doc = new Y.Doc();
       Y.applyUpdate(doc, state.update, FROM_BUS);
@@ -548,20 +622,29 @@ export class Room {
       if (this.loading) this.backlog.push(update);
       return frame;
     }
+    const effective = this.applyRemote(this.doc, update);
+    return effective && updateFrame(effective);
+  }
+
+  /**
+   * Applies an update another instance stored, and returns the part that was new to
+   * `doc` (null if none). Only that counts towards the compaction thresholds.
+   */
+  private applyRemote(doc: Y.Doc, update: Uint8Array): Uint8Array | null {
     const applied: Uint8Array[] = [];
     const capture = (effective: Uint8Array) => applied.push(effective);
-    this.doc.on('update', capture);
+    doc.on('update', capture);
     try {
-      Y.applyUpdate(this.doc, update, FROM_BUS);
+      Y.applyUpdate(doc, update, FROM_BUS);
     } finally {
-      this.doc.off('update', capture);
+      doc.off('update', capture);
     }
     const [first] = applied;
     if (!first) return null;
     const effective = applied.length === 1 ? first : Y.mergeUpdates(applied);
     this.stateBytes += effective.byteLength;
     this.countUpdate(effective.byteLength);
-    return updateFrame(effective);
+    return effective;
   }
 
   /**

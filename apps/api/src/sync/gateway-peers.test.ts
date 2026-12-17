@@ -527,6 +527,7 @@ describe('Room catch-up with nothing skipped (#36)', () => {
       peerReplyTimeoutMs: 100,
       aloneProbeMs: 60_000,
       awarenessPublishMs: 100,
+      recoverRetryMs: 5_000,
     });
     await room.subscription;
     const load = vi.spyOn(store, 'load');

@@ -216,6 +216,122 @@ describe('redis bus while its subscriber reconnects', () => {
   });
 });
 
+describe('redis bus telling subscribers it subscribed again (#90)', () => {
+  function fakes() {
+    const pending: { channels: string[]; resolve: () => void; reject: () => void }[] = [];
+    let first = true;
+    const subscriber = Object.assign(new EventEmitter(), {
+      status: 'ready',
+      subscribe: (...channels: string[]) => {
+        // First SUBSCRIBEs resolve at once; once the connection drops, they wait for the test.
+        if (first) return Promise.resolve(channels.length);
+        return new Promise((resolve, reject) =>
+          pending.push({ channels, resolve: () => resolve(channels.length), reject }),
+        );
+      },
+      unsubscribe: async () => 0,
+      quit: async () => 'OK' as const,
+    });
+    const publisher = { publish: async () => 1, quit: async () => 'OK' as const };
+    const bus = createRedisBusFromClients(publisher as never, subscriber as never);
+    /** Settles the oldest SUBSCRIBE still waiting. */
+    const settle = async (ok = true) => {
+      const next = pending.shift();
+      if (ok) next?.resolve();
+      else next?.reject();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const reconnect = () => {
+      first = false;
+      subscriber.emit('close');
+      subscriber.emit('ready');
+    };
+    return { bus, pending, settle, reconnect };
+  }
+
+  it('runs onResubscribed once the channels are subscribed again, not on the first SUBSCRIBE', async () => {
+    const { bus, settle, reconnect, pending } = fakes();
+    const calls: string[] = [];
+    await bus.subscribe(
+      'board:1',
+      () => undefined,
+      () => calls.push('1'),
+    );
+    await bus.subscribe(
+      'board:2',
+      () => undefined,
+      () => calls.push('2'),
+    );
+    await bus.subscribe('board:2', () => undefined);
+    expect(calls).toEqual([]);
+
+    reconnect();
+    expect(pending[0]?.channels).toEqual(['board:1', 'board:2']);
+    expect(calls).toEqual([]);
+    await settle();
+
+    expect(calls).toEqual(['1', '2']);
+  });
+
+  it('waits for the live connection when it drops again before resubscribing', async () => {
+    const { bus, settle, reconnect } = fakes();
+    const calls: number[] = [];
+    await bus.subscribe(
+      'board:1',
+      () => undefined,
+      () => calls.push(1),
+    );
+
+    reconnect();
+    reconnect();
+    await settle();
+    expect(calls).toEqual([]);
+    await settle();
+
+    expect(calls).toEqual([1]);
+  });
+
+  it('tells nobody when the resubscribe fails, and does on the next one that succeeds', async () => {
+    const { bus, settle, reconnect } = fakes();
+    const calls: number[] = [];
+    await bus.subscribe(
+      'board:1',
+      () => undefined,
+      () => calls.push(1),
+    );
+
+    reconnect();
+    await settle(false);
+    expect(calls).toEqual([]);
+    reconnect();
+    await settle();
+
+    expect(calls).toEqual([1]);
+  });
+
+  it('never tells an unsubscribed handler or a closed bus', async () => {
+    const { bus, settle, reconnect } = fakes();
+    const calls: string[] = [];
+    const unsubscribe = await bus.subscribe(
+      'board:1',
+      () => undefined,
+      () => calls.push('gone'),
+    );
+    await bus.subscribe(
+      'board:2',
+      () => undefined,
+      () => calls.push('closed'),
+    );
+
+    reconnect();
+    await unsubscribe();
+    await bus.close();
+    await settle();
+
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('bus wire format', () => {
   it('round-trips origin and binary payload', () => {
     const frame = encodeBusMessage({ origin: 'inst-1', data: new Uint8Array([0, 255, 7]) });

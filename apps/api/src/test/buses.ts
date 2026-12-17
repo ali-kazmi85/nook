@@ -65,12 +65,17 @@ export interface Link {
   delayMs?: (frame: Uint8Array) => number;
 }
 
+interface HubSubscription {
+  name: string;
+  onResubscribed: (() => void) | undefined;
+}
+
 /**
  * One in-process bus shared by named instances, where each instance's link can be
  * made deaf, lossy or slow independently of the others.
  */
 export function busHub() {
-  const channels = new Map<string, Map<BusHandler, string>>();
+  const channels = new Map<string, Map<BusHandler, HubSubscription>>();
   const links = new Map<string, Link>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -87,17 +92,23 @@ export function busHub() {
     link(name: string, link: Link) {
       links.set(name, link);
     },
+    /** Tells the instance's subscriptions they were subscribed again, like a Redis reconnect (#90). */
+    resubscribed(name: string) {
+      for (const subs of channels.values()) {
+        for (const sub of subs.values()) if (sub.name === name) sub.onResubscribed?.();
+      }
+    },
     view(name: string): Bus {
       return {
-        async subscribe(channel, handler) {
-          const subs = channels.get(channel) ?? new Map<BusHandler, string>();
+        async subscribe(channel, handler, onResubscribed) {
+          const subs = channels.get(channel) ?? new Map<BusHandler, HubSubscription>();
           channels.set(channel, subs);
-          subs.set(handler, name);
+          subs.set(handler, { name, onResubscribed });
           return async () => void subs.delete(handler);
         },
         async publish(channel, message) {
           let receivers = 0;
-          for (const [handler, receiver] of channels.get(channel) ?? []) {
+          for (const [handler, { name: receiver }] of channels.get(channel) ?? []) {
             const link = links.get(receiver) ?? {};
             if (link.deaf || link.miss?.(message.data)) continue;
             receivers += 1;
