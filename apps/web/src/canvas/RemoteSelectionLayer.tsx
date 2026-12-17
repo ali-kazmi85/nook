@@ -2,12 +2,10 @@ import type { BoardObject } from '@nook/shared';
 import { Layer, Rect } from 'react-konva';
 import type { RemoteOutline } from '@/presence/remoteSelections';
 import type { Camera } from './camera';
-import { proxyBox } from './transform';
+import { outlineBox } from './remoteOutline';
 
 /** Design system, "Remote-editing badge": a 2px outline in the participant's color. */
 const OUTLINE_WIDTH = 2;
-/** Screen pixels between an object and the outline around it, as in 02-board-active.png. */
-const OUTLINE_GAP = 4;
 const OUTLINE_RADIUS = 6;
 
 interface RemoteSelectionLayerProps {
@@ -22,7 +20,6 @@ interface RemoteSelectionLayerProps {
  */
 export function RemoteSelectionLayer({ camera, outlines }: RemoteSelectionLayerProps) {
   if (outlines.length === 0) return null;
-  const gap = OUTLINE_GAP / camera.zoom;
   return (
     <Layer
       name="remote-selections"
@@ -33,17 +30,10 @@ export function RemoteSelectionLayer({ camera, outlines }: RemoteSelectionLayerP
       listening={false}
     >
       {outlines.map(({ key, object, color }) => {
-        const box = proxyBox(object);
         return (
           <Rect
             key={key}
-            x={box.x}
-            y={box.y}
-            rotation={box.rotation}
-            offsetX={box.offsetX + gap}
-            offsetY={box.offsetY + gap}
-            width={box.width + gap * 2}
-            height={box.height + gap * 2}
+            {...outlineBox(object, camera.zoom)}
             cornerRadius={OUTLINE_RADIUS / camera.zoom}
             stroke={color}
             strokeWidth={OUTLINE_WIDTH}

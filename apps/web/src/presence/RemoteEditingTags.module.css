@@ -6,7 +6,7 @@
   pointer-events: none;
 }
 
-/* Placed by a transform at the top-right corner of the outline (see RemoteEditingTags). */
+/* Placed by a transform at the outline's top-right corner (see RemoteEditingTags). */
 .anchor {
   position: absolute;
   top: 0;

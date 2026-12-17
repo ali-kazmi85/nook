@@ -74,7 +74,11 @@ export async function expectCursorsBothWays(page: Page) {
   }
 }
 
-type KonvaRect = { getAttrs(): Record<string, unknown>; getClientRect(): Box };
+interface KonvaRect {
+  getAttrs(): Record<string, unknown>;
+  getClientRect(): Box;
+  getAbsoluteTransform(): { point(p: { x: number; y: number }): { x: number; y: number } };
+}
 interface Box {
   x: number;
   y: number;
@@ -87,7 +91,10 @@ type KonvaWindow = Window & {
   };
 };
 
-/** Others' selection outlines (#22): stroke color and box on the board, in screen pixels. */
+/**
+ * Others' selection outlines (#22): stroke color, box and the (turned) top-right corner
+ * of the rect, on the board in screen pixels, as Konva draws them.
+ */
 export const remoteOutlines = (page: Page) =>
   page.evaluate(() => {
     const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers() ?? [];
@@ -95,6 +102,7 @@ export const remoteOutlines = (page: Page) =>
     return (layer?.find('Rect') ?? []).map((rect) => ({
       color: String(rect.getAttrs().stroke),
       box: rect.getClientRect(),
+      topRight: rect.getAbsoluteTransform().point({ x: Number(rect.getAttrs().width), y: 0 }),
     }));
   });
 
@@ -170,6 +178,77 @@ export async function expectRemoteSelection(page: Page) {
     await send();
     await expect(tag).toHaveCount(0);
     await expect.poll(() => remoteOutlines(page)).toEqual([]);
+  } finally {
+    omar.destroy();
+  }
+}
+
+/**
+ * Outlines follow turned objects and point-based ones (#22): a note turned 30° is
+ * outlined with its turn, and its tag sits on the outline's turned top-right corner; an
+ * arrow whose points start left of and above its origin is outlined around its points.
+ */
+export async function expectTurnedOutlines(page: Page) {
+  await openBoard(page, 'remote-selection-turned');
+  const [noteId, arrowId] = await seed(page, [
+    {
+      type: 'sticky',
+      x: 300,
+      y: 250,
+      w: 200,
+      h: 200,
+      rotation: 30,
+      text: 'Turned',
+      color: 'butter',
+      fontSize: 16,
+    },
+    {
+      type: 'arrow',
+      x: 800,
+      y: 300,
+      rotation: 0,
+      points: [-20, -10, 80, 40],
+      color: 'ink',
+      dashed: false,
+      startArrowhead: false,
+      endArrowhead: true,
+    },
+  ]);
+  const omar = new Awareness(new Y.Doc());
+  try {
+    omar.setLocalState({
+      participantId: 'e2e-omar',
+      name: 'Omar',
+      color: participantColors[2],
+      selection: [arrowId],
+      editing: noteId,
+    });
+    await receivePresence(page, encodeAwarenessUpdate(omar, [omar.clientID]));
+    await expect.poll(() => remoteOutlines(page)).toHaveLength(2);
+    const [noteOutline, arrowOutline] = await remoteOutlines(page);
+    if (!noteOutline || !arrowOutline) throw new Error('outlines missing');
+
+    // The note's top-right corner (500, 250) turned 30° around (300, 250), then 4px
+    // further out along the turned top and right edges.
+    const turn = (30 * Math.PI) / 180;
+    const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+    const local = { x: 204, y: -4 };
+    const expected = {
+      x: 300 + local.x * cos - local.y * sin,
+      y: 250 + local.x * sin + local.y * cos,
+    };
+    expect(noteOutline.topRight.x).toBeCloseTo(expected.x, 1);
+    expect(noteOutline.topRight.y).toBeCloseTo(expected.y, 1);
+
+    // The arrow's points span (780, 290) to (880, 340): 4px out, plus half the stroke.
+    expect(arrowOutline.box).toEqual({ x: 775, y: 285, width: 110, height: 60 });
+
+    // The tag's bottom-right sits on the turned corner (2px down onto the outline).
+    const area = await board(page).boundingBox();
+    const tag = await editingTag(page, 'Omar').boundingBox();
+    if (!area || !tag) throw new Error('tag not visible');
+    expect(tag.x + tag.width - area.x).toBeCloseTo(noteOutline.topRight.x, 0);
+    expect(tag.y + tag.height - area.y).toBeCloseTo(noteOutline.topRight.y + 2, 0);
   } finally {
     omar.destroy();
   }

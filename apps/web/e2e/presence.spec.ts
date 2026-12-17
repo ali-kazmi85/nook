@@ -1,5 +1,9 @@
 import { test } from '@playwright/test';
-import { expectCursorsBothWays, expectRemoteSelection } from './presenceBoard';
+import {
+  expectCursorsBothWays,
+  expectRemoteSelection,
+  expectTurnedOutlines,
+} from './presenceBoard';
 
 /** Live cursors (#21) with a stub gateway; three real browsers are in realtime.spec.ts. */
 
@@ -13,4 +17,10 @@ test('others’ selections are outlined and their text edits tagged, following t
   page,
 }) => {
   await expectRemoteSelection(page);
+});
+
+test('others’ outlines turn with a note and wrap an arrow’s points, the tag on the turned corner', async ({
+  page,
+}) => {
+  await expectTurnedOutlines(page);
 });
