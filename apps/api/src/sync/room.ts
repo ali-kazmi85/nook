@@ -15,6 +15,7 @@ import {
 } from 'y-protocols/awareness';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
+import { AwarenessCoalescer, encodeAwarenessChunks } from './awareness-coalescer';
 import type { Bus, BusMessage, Unsubscribe } from './bus';
 import { BoardPeers, decodeControlFrame, HELLO_FRAME, MissedUpdates, welcomeFrame } from './peers';
 import {
@@ -50,6 +51,8 @@ export interface RoomContext {
   peerReplyTimeoutMs: number;
   /** While no other instance serves the board, PUBLISH at most one frame this often (#36). */
   aloneProbeMs: number;
+  /** At most one presence PUBLISH per board this often (ADR-003, #52). */
+  awarenessPublishMs: number;
 }
 
 /** Re-syncs a socket may need for `missing-deps` before it is closed instead. */
@@ -81,6 +84,7 @@ export class Room {
   private readonly awareness = new Awareness(new Y.Doc());
   private readonly peers: BoardPeers;
   private readonly unsent = new MissedUpdates();
+  private readonly presenceOut: AwarenessCoalescer;
   private catchUpQueued = false;
   /** When a catch-up last reached no peer; the next waits `aloneProbeMs` from then. */
   private catchUpMissedAt = Number.NEGATIVE_INFINITY;
@@ -112,6 +116,9 @@ export class Room {
       this.log({ event: 'bus_alone', alone, receivers });
       if (!alone) this.catchUpPeers();
     });
+    this.presenceOut = new AwarenessCoalescer(ctx.awarenessPublishMs, (clients) =>
+      this.publishPresence(clients),
+    );
     this.subscription = this.subscribe();
   }
 
@@ -182,6 +189,9 @@ export class Room {
 
   /** Frees the doc and presence state and unsubscribes from the bus. */
   async close(): Promise<void> {
+    // Departures still waiting for their coalesced PUBLISH reach the other instances.
+    this.presenceOut.flush();
+    this.presenceOut.close();
     this.closed = true;
     this.peers.close();
     clearTimeout(this.catchUpRetry);
@@ -386,9 +396,15 @@ export class Room {
       ws.close(SyncCloseCode.invalidMessage, 'invalid awareness');
       return;
     }
-    const frame = awarenessFrame(relayed);
-    this.broadcast(frame, ws);
-    this.publish(frame);
+    this.broadcast(awarenessFrame(relayed), ws);
+    this.presenceOut.add(accepted.map(({ clientId }) => clientId));
+  }
+
+  /** The coalesced presence PUBLISH: the current state of every client that changed. */
+  private publishPresence(clients: number[]): void {
+    for (const update of encodeAwarenessChunks(this.awareness, clients)) {
+      this.publish(awarenessFrame(update));
+    }
   }
 
   private sendAwareness(ws: WebSocket): void {
@@ -417,10 +433,10 @@ export class Room {
       this.controlled.get(owner)?.delete(id);
     }
     if (origin === DISCONNECT) {
-      // Departed users vanish everywhere at once, not after the 30 s timeout (AC-05).
-      const frame = awarenessFrame(encodeAwarenessUpdate(this.awareness, removed));
-      this.broadcast(frame);
-      this.publish(frame);
+      // Departed users vanish everywhere within one presence interval, not after the 30 s
+      // timeout (AC-05).
+      this.broadcast(awarenessFrame(encodeAwarenessUpdate(this.awareness, removed)));
+      this.presenceOut.add(removed);
     }
   };
 

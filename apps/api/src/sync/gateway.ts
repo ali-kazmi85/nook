@@ -30,14 +30,20 @@ export const RELOAD_INTERVAL_MS = 1_000;
 export const PEER_REPLY_TIMEOUT_MS = 1_000;
 /** A lone instance still PUBLISHes one frame this often, to notice peers it missed (#36). */
 export const ALONE_PROBE_MS = 10_000;
+/**
+ * At most one presence PUBLISH per board per instance this often: about 10 Hz
+ * (ADR-003, #52), however many participants move their cursors.
+ */
+export const AWARENESS_PUBLISH_MS = 100;
 /** Concurrent sockets per client IP per instance: a few tabs, not a botnet's worth. */
 export const MAX_SOCKETS_PER_IP = 8;
 
 /**
  * Inbound budget per connection (ADR-007, amended by #19): token buckets of
  * `burst` at once, refilled per second. All frames are generous for a client
- * dragging at 120 Hz. Awareness has its own, tighter bucket because every
- * awareness frame is a Redis PUBLISH; clients throttle cursors to 15 Hz (ADR-003).
+ * dragging at 120 Hz. Awareness has its own, tighter bucket because clients
+ * throttle cursors to 15 Hz (ADR-003) and each frame fans out to every local socket
+ * on the board. Its Redis PUBLISHes are coalesced per board (`AWARENESS_PUBLISH_MS`).
  */
 export interface MessageBudget {
   messages: number;
@@ -78,6 +84,7 @@ export interface GatewayOptions {
   reloadIntervalMs?: number;
   peerReplyTimeoutMs?: number;
   aloneProbeMs?: number;
+  awarenessPublishMs?: number;
   waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
@@ -154,6 +161,7 @@ export function createSyncGateway({
   reloadIntervalMs = RELOAD_INTERVAL_MS,
   peerReplyTimeoutMs = PEER_REPLY_TIMEOUT_MS,
   aloneProbeMs = ALONE_PROBE_MS,
+  awarenessPublishMs = AWARENESS_PUBLISH_MS,
   waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
@@ -178,6 +186,7 @@ export function createSyncGateway({
         reloadIntervalMs,
         peerReplyTimeoutMs,
         aloneProbeMs,
+        awarenessPublishMs,
         waitUntil,
       });
       rooms.set(board.id, room);
