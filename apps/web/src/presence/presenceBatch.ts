@@ -2,19 +2,23 @@ import type { Awareness } from 'y-protocols/awareness';
 import { createThrottle, type Throttle } from '@/canvas/throttle';
 
 /**
- * Frequent presence fields (cursor, stroke in progress) go out at most this often:
- * 15 Hz (ADR-003). The gateway allows 20 awareness frames a second per socket.
+ * Presence goes out at most this often: 15 Hz (ADR-003). The gateway closes a socket
+ * that sends more than 30 awareness frames at once or 20 a second.
  */
 export const PRESENCE_BROADCAST_INTERVAL = 1000 / 15;
 
 /**
- * Batches this tab's frequent presence changes into one awareness update per interval,
- * so a cursor and a stroke drawn at the same time share frames instead of doubling them.
+ * Batches this tab's presence changes into at most one awareness update per interval,
+ * so a cursor, a stroke and a selection changing together share frames, and no gesture
+ * can outrun the gateway's budget.
  */
 export interface PresenceBatch {
-  /** Sets fields with the next batch. */
+  /** Sets fields with the next batch. Everything frequent goes this way. */
   schedule(fields: Record<string, unknown>): void;
-  /** Sets fields now, with whatever was waiting. */
+  /**
+   * Sets fields now, with whatever was waiting, for rare clears that shouldn't wait (a
+   * finished stroke). It counts toward the rate: the next batch waits a full interval.
+   */
   publish(fields: Record<string, unknown>): void;
 }
 
@@ -45,8 +49,9 @@ class AwarenessBatch implements PresenceBatch {
 
   publish(fields: Record<string, unknown>): void {
     Object.assign(this.pending, fields);
-    this.throttle.cancel();
-    this.write();
+    // Through the throttle, so this write starts the next interval.
+    this.throttle.schedule(null);
+    this.throttle.flush();
   }
 
   /** Writes the waiting fields, unless they change nothing: every write is a frame. */

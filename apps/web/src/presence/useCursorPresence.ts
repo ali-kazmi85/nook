@@ -33,9 +33,10 @@ export function useCursorPresence(
       pointer.current = screen;
       batch.schedule({ cursor: cursorAt(cameraRef.current, screen) });
     }
+    // Batched too, so a pointer darting in and out of the canvas stays within the rate.
     function onLeave() {
       pointer.current = null;
-      batch.publish({ cursor: null });
+      batch.schedule({ cursor: null });
     }
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerleave', onLeave);
