@@ -10,6 +10,7 @@ import { createMemoryBus, encodeBusMessage, type Bus } from './bus';
 import { createSyncGateway, MAX_CATCH_UP_BYTES, type GatewayOptions } from './gateway';
 import { decodeControlFrame, RELOAD_FRAME, welcomeFrame } from './peers';
 import { awarenessFrame, decodeFrame, encodeAwarenessEntries, updateFrame } from './protocol';
+import { BUS_SUBSCRIBE_RETRY } from './bus-link';
 import { boardChannel, Room } from './room';
 
 const quiet = () => undefined;
@@ -631,6 +632,7 @@ describe('Room catch-up with nothing skipped (#36)', () => {
       awarenessPublishMs: 100,
       recoverRetryMs: 5_000,
       maxCatchUpBytes: 1024 * 1024,
+      busRetry: BUS_SUBSCRIBE_RETRY,
     });
     await room.subscription;
     const load = vi.spyOn(store, 'load');

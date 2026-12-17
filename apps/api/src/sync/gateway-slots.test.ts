@@ -123,10 +123,15 @@ describe('gateway: open sockets per IP across instances', () => {
 
   it('gives the slot back when the upgrade fails after claiming it', async () => {
     const shared = sharedSlots(2);
+    // A bus subscribe failure no longer fails the upgrade (#106); a log sink that throws
+    // on it still does, after the slot was claimed.
     const bus: Bus = { ...createMemoryBus(), subscribe: () => Promise.reject(new Error('down')) };
-    const server = await instance({ socketSlots: shared, bus });
+    const log: GatewayOptions['log'] = (event) => {
+      if (event.event === 'bus_subscribe_fail') throw new Error('log sink broke');
+    };
+    const server = await instance({ socketSlots: shared, bus, log });
 
-    await expect(connect(`${server.url}/api/sync/room`)).rejects.toThrow('503');
+    await expect(connect(`${server.url}/api/sync/room`)).rejects.toThrow();
     await settle();
     expect(shared.claims).toBe(1);
     expect(shared.held(IP)).toBe(0);

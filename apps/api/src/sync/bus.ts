@@ -72,7 +72,48 @@ export function decodeBusMessage(frame: Buffer): BusMessage {
 
 /** The ioredis calls the bus makes; tests substitute fakes. */
 export type RedisPublisher = Pick<Redis, 'publish' | 'quit'>;
-export type RedisSubscriber = Pick<Redis, 'subscribe' | 'unsubscribe' | 'on' | 'quit' | 'status'>;
+export type RedisSubscriber = Pick<
+  Redis,
+  'subscribe' | 'unsubscribe' | 'on' | 'once' | 'off' | 'quit' | 'status'
+>;
+
+/**
+ * How long a SUBSCRIBE waits for a subscriber connection that is still connecting,
+ * such as on a cold instance, before it fails (#106). Same as the socket slots' wait.
+ */
+export const BUS_READY_TIMEOUT_MS = 500;
+
+/** Thrown by a Redis bus SUBSCRIBE while its subscriber connection is down (#106). */
+export class BusUnavailableError extends Error {
+  constructor(status: string) {
+    super(`redis subscriber is ${status}`);
+    this.name = 'BusUnavailableError';
+  }
+}
+
+/** ioredis states in which a connection attempt is in progress. */
+const CONNECTING = new Set(['connecting', 'connect']);
+
+/**
+ * Resolves once the connection attempt in progress on `subscriber` makes it ready.
+ * Rejects when that attempt fails, or after `timeoutMs`.
+ */
+function attemptReady(subscriber: RedisSubscriber, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      subscriber.off('ready', done);
+      subscriber.off('close', done);
+      subscriber.off('end', done);
+      if (subscriber.status === 'ready') resolve();
+      else reject(new BusUnavailableError(subscriber.status));
+    };
+    const timer = setTimeout(done, timeoutMs);
+    subscriber.once('ready', done);
+    subscriber.once('close', done);
+    subscriber.once('end', done);
+  });
+}
 
 const logInvalidFrame = (error: unknown) =>
   console.log(JSON.stringify({ event: 'bus_frame_invalid', ...errorSummary(error) }));
@@ -89,11 +130,36 @@ export function createRedisBus(url: string, onError = logInvalidFrame): Bus {
   );
 }
 
+/**
+ * `subscribe` rejects with `BusUnavailableError` while the subscriber connection is
+ * down, and waits at most `readyTimeoutMs` for one that is still connecting (#106).
+ */
 export function createRedisBusFromClients(
   publisher: RedisPublisher,
   subscriber: RedisSubscriber,
   onError = logInvalidFrame,
+  readyTimeoutMs = BUS_READY_TIMEOUT_MS,
 ): Bus {
+  /** The wait for a connection attempt in progress, shared by every SUBSCRIBE during it. */
+  let connecting: Promise<void> | null = null;
+
+  /**
+   * Resolves once the subscriber is ready. Rejects at once when it isn't connecting
+   * (e.g. it is waiting to reconnect after Redis went away), when the attempt in
+   * progress fails, or after `readyTimeoutMs`. Without this, a SUBSCRIBE would wait
+   * in ioredis's offline queue until its retries ran out: up to about 15 s (#106).
+   */
+  function whenReady(): Promise<void> {
+    if (subscriber.status === 'ready') return Promise.resolve();
+    if (!CONNECTING.has(subscriber.status)) {
+      return Promise.reject(new BusUnavailableError(subscriber.status));
+    }
+    connecting ??= attemptReady(subscriber, readyTimeoutMs).finally(() => {
+      connecting = null;
+    });
+    return connecting;
+  }
+
   /** Per channel, each handler and what it runs once the channel is subscribed again. */
   const handlers = new Map<string, Map<BusHandler, (() => void) | undefined>>();
   /** SUBSCRIBEs in flight; later subscribers to the channel wait for the same one. */
@@ -153,7 +219,7 @@ export function createRedisBusFromClients(
         const fresh = new Map<BusHandler, (() => void) | undefined>();
         set = fresh;
         handlers.set(channel, fresh);
-        const subscribed = subscriber.subscribe(channel);
+        const subscribed = whenReady().then(() => subscriber.subscribe(channel));
         subscribing.set(channel, subscribed);
         try {
           await subscribed;

@@ -7,6 +7,7 @@ import { YClient } from '../test/yclient';
 import type { BoardState } from '../db/repository';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { decodeFrame } from './protocol';
+import { BUS_SUBSCRIBE_RETRY } from './bus-link';
 import { Room } from './room';
 
 const isDocUpdate = (frame: Uint8Array) => decodeFrame(frame)?.type === 'doc-update';
@@ -246,6 +247,7 @@ describe('gateway recovering what its bus subscription missed (#90)', () => {
       awarenessPublishMs: 100,
       recoverRetryMs: 5_000,
       maxCatchUpBytes: 1024 * 1024,
+      busRetry: BUS_SUBSCRIBE_RETRY,
     });
     await room.subscription;
 
