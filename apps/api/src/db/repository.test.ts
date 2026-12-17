@@ -317,6 +317,63 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     );
   });
 
+  /** The board's stored rows, by seq. */
+  async function storedSeqs(boardId: string): Promise<number[]> {
+    const rows = await handle.db
+      .select({ seq: boardUpdates.seq })
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, boardId));
+    return rows.map((r) => r.seq).sort((a, b) => a - b);
+  }
+
+  it('a board whose only row is corrupt loads empty, and compaction keeps the row (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('lone'), 'Lone');
+    const corrupt = await appendUpdate(handle.db, board.id, new Uint8Array(32).fill(0xff));
+
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [corrupt],
+      seq: corrupt,
+      tail: 1,
+    });
+    const state = await loadBoardState(handle.db, board.id);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(new Y.Doc()));
+
+    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [corrupt] });
+    expect(await storedSeqs(board.id)).toEqual([corrupt]);
+    const [snapshot] = await handle.db
+      .select()
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, board.id));
+    expect(snapshot?.uptoSeq).toBe(corrupt);
+    expect(() => Y.decodeUpdate(snapshot?.state as Uint8Array)).not.toThrow();
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [],
+      tail: 0,
+    });
+  });
+
+  it('a snapshot followed by one corrupt row loads the snapshot (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('snap-lone'), 'Snap');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+    await compact(handle.db, board.id);
+    const corrupt = await appendUpdate(handle.db, board.id, new Uint8Array([0xde, 0xad]));
+
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [corrupt],
+      tail: 1,
+    });
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [corrupt] });
+    expect(await storedSeqs(board.id)).toEqual([corrupt]);
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+  });
+
   it('skips a corrupt row in the middle of the tail and keeps the rows after it (#23)', async () => {
     const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('mid'), 'Mid');
     const { doc, updates } = recordingDoc();

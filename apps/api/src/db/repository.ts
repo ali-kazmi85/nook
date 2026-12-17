@@ -118,25 +118,34 @@ async function readState(db: Db, boardId: string): Promise<BoardState & { since:
 }
 
 /**
- * Merges the snapshot and the tail. A tail row that doesn't parse would make the merge
- * throw and the board unloadable, so when it throws, rows are checked one by one and the
- * ones that don't parse are left out and reported. Normal loads parse each row once.
+ * Merges the snapshot and the tail, leaving out tail rows that don't parse: one would
+ * make the merge throw (or, alone, become the board's state) and the board unloadable.
+ *
+ * The fast path relies on how yjs (13.6) merges: with two or more inputs, `mergeUpdates`
+ * reads every input to its end with the same struct reader and delete-set reader that
+ * `decodeUpdate` uses, so it throws exactly when some input doesn't parse. With one
+ * input it returns it unread, so a lone tail row is always checked with `parses`.
+ * `repository.merge.test.ts` pins both behaviours. Clean loads parse each row once.
  */
-function mergeSkippingCorrupt(
+export function mergeSkippingCorrupt(
   base: Uint8Array[],
   tail: { seq: number; update: Uint8Array }[],
 ): { update: Uint8Array; corrupt: number[] } {
-  try {
-    return { update: Y.mergeUpdates([...base, ...tail.map((r) => r.update)]), corrupt: [] };
-  } catch {
-    const parts = [...base];
-    const corrupt: number[] = [];
-    for (const row of tail) {
-      if (parses(row.update)) parts.push(row.update);
-      else corrupt.push(row.seq);
+  const inputs = [...base, ...tail.map((r) => r.update)];
+  if (inputs.length >= 2) {
+    try {
+      return { update: Y.mergeUpdates(inputs), corrupt: [] };
+    } catch {
+      // Some row doesn't parse: find it below.
     }
-    return { update: Y.mergeUpdates(parts), corrupt };
   }
+  const parts = [...base];
+  const corrupt: number[] = [];
+  for (const row of tail) {
+    if (parses(row.update)) parts.push(row.update);
+    else corrupt.push(row.seq);
+  }
+  return { update: Y.mergeUpdates(parts), corrupt };
 }
 
 /**
