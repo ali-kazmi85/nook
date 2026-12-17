@@ -209,6 +209,22 @@ describe('redis bus SUBSCRIBE while the subscriber is not ready (#106)', () => {
     expect(subscriber.listenerCount('close')).toBe(1);
   });
 
+  it('shares one wait for the attempt in progress between concurrent SUBSCRIBEs', async () => {
+    const { bus, subscriber, subscribeCalls } = fakes('connecting');
+    const channels = Array.from({ length: 20 }, (_, i) => `board:${i}`);
+    const subscribing = channels.map((channel) => bus.subscribe(channel, () => undefined));
+    // The bus's own resubscribe handler, plus the one shared wait.
+    expect(subscriber.listenerCount('ready')).toBe(2);
+    expect(subscriber.listenerCount('end')).toBe(1);
+
+    subscriber.status = 'ready';
+    subscriber.emit('ready');
+
+    await Promise.all(subscribing);
+    expect(subscribeCalls).toEqual(channels);
+    expect(subscriber.listenerCount('end')).toBe(0);
+  });
+
   it('fails as soon as the connection attempt in progress fails', async () => {
     const { bus, subscriber } = fakes('connecting');
     const subscribing = bus.subscribe('board:1', () => undefined);
