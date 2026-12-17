@@ -37,6 +37,11 @@ export const ALONE_PROBE_MS = 10_000;
  */
 export const AWARENESS_PUBLISH_MS = 100;
 /**
+ * A room that failed to reload the board after its bus subscription came back (#90)
+ * tries again this often, until it succeeds or the room closes.
+ */
+export const BUS_RECOVER_RETRY_MS = 5_000;
+/**
  * Concurrent sockets per client IP: enough for a team behind one NAT (owner's
  * decision, #53), not a botnet's worth. Enforced per instance in-process, and across
  * instances through `socketSlots`.
@@ -92,6 +97,7 @@ export interface GatewayOptions {
   peerReplyTimeoutMs?: number;
   aloneProbeMs?: number;
   awarenessPublishMs?: number;
+  recoverRetryMs?: number;
   waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
@@ -170,6 +176,7 @@ export function createSyncGateway({
   peerReplyTimeoutMs = PEER_REPLY_TIMEOUT_MS,
   aloneProbeMs = ALONE_PROBE_MS,
   awarenessPublishMs = AWARENESS_PUBLISH_MS,
+  recoverRetryMs = BUS_RECOVER_RETRY_MS,
   waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
@@ -195,6 +202,7 @@ export function createSyncGateway({
         peerReplyTimeoutMs,
         aloneProbeMs,
         awarenessPublishMs,
+        recoverRetryMs,
         waitUntil,
       });
       rooms.set(board.id, room);
