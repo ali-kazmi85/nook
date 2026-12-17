@@ -9,7 +9,7 @@ import type { BoardDoc } from './boardDocSession';
  * gate (`includesSyncGateway` in `scripts/vercel-output-plan.mjs`): builds without
  * the gateway (production until #67) keep the board local, with no status shown.
  */
-const SYNC_ENABLED = import.meta.env.VITE_SYNC_GATEWAY === 'true';
+export const SYNC_ENABLED = import.meta.env.VITE_SYNC_GATEWAY === 'true';
 
 /**
  * A board's sync provider shaped for `useSyncExternalStore`: subscribing connects,

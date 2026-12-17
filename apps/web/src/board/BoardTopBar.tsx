@@ -1,5 +1,6 @@
 import type { ConnectionStatus } from '@nook/shared';
 import { ChevronDown, Link, LockOpen } from 'lucide-react';
+import { AvatarCount } from '@/components/AvatarCount';
 import { AvatarStack, type Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { Logo } from '@/components/Logo';
@@ -45,6 +46,9 @@ export function BoardTopBar({ slug, title, status, participants }: BoardTopBarPr
           {title}
         </h1>
         {status && <StatusDot status={status} className={styles.phoneStatus} />}
+        {participants.length > 0 && (
+          <AvatarCount participants={participants} className={styles.phoneCount} />
+        )}
         <Button
           variant="secondary"
           className={styles.copy}

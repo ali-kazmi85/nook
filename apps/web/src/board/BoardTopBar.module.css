@@ -84,7 +84,8 @@
   white-space: nowrap;
 }
 
-.start .phoneStatus {
+.start .phoneStatus,
+.start .phoneCount {
   display: none;
 }
 
@@ -140,13 +141,17 @@
   }
 }
 
-/* Phones (#62): the right group is hidden, so the status shows as a dot by the title. */
+/*
+ * Phones (#62): the right group is hidden, so the status shows as a dot by the title,
+ * and the avatar stack as a count beside it.
+ */
 @media (max-width: 480px) {
   .end {
     display: none;
   }
 
-  .start .phoneStatus {
+  .start .phoneStatus,
+  .start .phoneCount {
     display: inline-flex;
   }
 }
