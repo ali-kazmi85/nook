@@ -1,3 +1,5 @@
+// First: the CSP forbids eval, and zod checks for it as schemas are created.
+import '@nook/shared/jitless';
 import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from '@/App';

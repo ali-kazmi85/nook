@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { SPA_PATHS, SPA_SECURITY_HEADERS } from './security-headers.mjs';
 import { outputPlan, syncGatewayDecision } from './vercel-output-plan.mjs';
 
 const names = (env: NodeJS.ProcessEnv) => outputPlan(env).functions.map((f) => f.name);
-const routes = (env: NodeJS.ProcessEnv) => outputPlan(env).routes.map((r) => r.src ?? r.handle);
+/** The routes after the security headers, which come first in every plan. */
+const routes = (env: NodeJS.ProcessEnv) =>
+  outputPlan(env)
+    .routes.slice(1)
+    .map((r) => r.src ?? r.handle);
 
 describe('Vercel build output plan', () => {
   it.each([
@@ -33,6 +38,21 @@ describe('Vercel build output plan', () => {
     (env) => {
       for (const fn of outputPlan(env).functions) {
         expect(fn.config.regions, fn.name).toEqual(['iad1']);
+      }
+    },
+  );
+
+  it.each([{ VERCEL: '1', VERCEL_ENV: 'production' }, { VERCEL: '1', VERCEL_ENV: 'preview' }, {}])(
+    'sends the security headers on every page and asset, but not the API, for %o (#24)',
+    (env) => {
+      const [first] = outputPlan(env).routes;
+      expect(first).toEqual({ src: SPA_PATHS, headers: SPA_SECURITY_HEADERS, continue: true });
+      const spa = new RegExp(first?.src ?? '$^');
+      for (const path of ['/', '/b/design-sync', '/assets/index-abc.js', '/apiary', '/b/api']) {
+        expect(spa.test(path), path).toBe(true);
+      }
+      for (const path of ['/api', '/api/', '/api/health', '/api/sync/design-sync']) {
+        expect(spa.test(path), path).toBe(false);
       }
     },
   );

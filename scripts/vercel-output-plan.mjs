@@ -1,8 +1,9 @@
 // What `scripts/vercel-output.mjs` emits, as data, so the gating is testable.
+import { SPA_PATHS, SPA_SECURITY_HEADERS } from './security-headers.mjs';
 
 /**
  * @typedef {{ name: string, bundle: string, config: Record<string, unknown> }} FunctionPlan
- * @typedef {{ src?: string, dest?: string, handle?: string }} Route
+ * @typedef {{ src?: string, dest?: string, handle?: string, headers?: Record<string, string>, continue?: boolean }} Route
  * @typedef {{ path: string, schedule: string }} Cron
  */
 
@@ -83,6 +84,8 @@ export function outputPlan(env) {
   return {
     functions,
     routes: [
+      // Pages and assets get the security headers (PRD 5.4); the API sets its own.
+      { src: SPA_PATHS, headers: { ...SPA_SECURITY_HEADERS }, continue: true },
       { handle: 'filesystem' },
       ...(sync ? [{ src: '^/api/sync/[^/]+/?$', dest: '/api/sync' }] : []),
       { src: '^/api(?:/.*)?$', dest: '/api' },

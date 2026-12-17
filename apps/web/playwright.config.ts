@@ -48,16 +48,33 @@ const localProjects: PlaywrightTestConfig['projects'] = [
   {
     name: 'chromium',
     use: { ...devices['Desktop Chrome'] },
-    testIgnore: /\.(perf|webkit)\.spec\.ts$/,
+    testIgnore: /\.(perf|webkit|gateway)\.spec\.ts$/,
   },
   // Safari's own pinch events (gesture*), which only WebKit has.
   { name: 'webkit', use: { ...devices['Desktop Safari'] }, testMatch: /\.webkit\.spec\.ts$/ },
+  // Tests that open many sockets to the real gateway (limits, XSS, CSP; #24) run one at
+  // a time after the rest, so they stay inside its per-IP limits (16 open sockets, 60
+  // connections a minute) alongside realtime.spec.ts.
+  {
+    name: 'gateway',
+    use: { ...devices['Desktop Chrome'] },
+    testMatch: /(?<!\.webkit)\.gateway\.spec\.ts$/,
+    dependencies: ['chromium', 'webkit'],
+    workers: 1,
+  },
+  {
+    name: 'gateway-webkit',
+    use: { ...devices['Desktop Safari'] },
+    testMatch: /\.webkit\.gateway\.spec\.ts$/,
+    dependencies: ['gateway'],
+    workers: 1,
+  },
   // Frame-rate tests run alone, after everything else, so other tests can't steal CPU.
   {
     name: 'perf',
     use: { ...devices['Desktop Chrome'] },
     testMatch: /\.perf\.spec\.ts$/,
-    dependencies: ['chromium', 'webkit'],
+    dependencies: ['chromium', 'webkit', 'gateway', 'gateway-webkit'],
     workers: 1,
   },
 ];
