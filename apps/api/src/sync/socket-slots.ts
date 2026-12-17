@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Redis } from 'ioredis';
+import type { Redis } from 'ioredis';
 import { errorSummary } from '../log';
 
 /**
@@ -23,6 +23,11 @@ export interface SocketSlots {
 export const SOCKET_SLOT_TTL_MS = 340_000;
 /** A slot still held this close to expiry is renewed for another TTL. */
 export const SOCKET_SLOT_RENEW_WITHIN_MS = 30_000;
+/**
+ * How long a claim waits for a connection that is still being set up, such as on
+ * a cold instance, before it gives up on Redis for that socket.
+ */
+export const SOCKET_SLOT_READY_TIMEOUT_MS = 500;
 
 /**
  * Keeps `key` for at least `ttl` ms more, never shortening it: a slot another
@@ -65,6 +70,7 @@ export interface RedisSocketSlotsOptions {
   prefix: string;
   ttlMs?: number;
   renewWithinMs?: number;
+  readyTimeoutMs?: number;
   now?: () => number;
   /** Redis failed: a claim is then allowed (the per-instance cap still applies). */
   onError?: (error: unknown) => void;
@@ -75,10 +81,34 @@ interface Held {
   expiresAt: number;
 }
 
+/** ioredis states in which the connection may still become ready. */
+const SETTING_UP = new Set(['connecting', 'connect', 'reconnecting']);
+
+/**
+ * Waits up to `timeoutMs` for `redis` to become ready, if it is still connecting.
+ * Without an offline queue, a command sent before then fails at once.
+ */
+function whenReady(redis: Redis, timeoutMs: number): Promise<void> {
+  if (!SETTING_UP.has(redis.status)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      redis.off('ready', done);
+      redis.off('end', done);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    redis.once('ready', done);
+    redis.once('end', done);
+  });
+}
+
 /**
  * Slots in Redis, keyed `<prefix>:<ip>`. While Redis errors (Upstash also errors
  * once its quota is spent), claims are allowed and not counted across instances,
  * so the per-instance cap is the limit, instead of refusing every connection.
+ * The connection belongs to the caller: `close` gives back the slots still held
+ * and leaves it open.
  */
 export function createRedisSocketSlots(
   redis: Redis,
@@ -87,6 +117,7 @@ export function createRedisSocketSlots(
     prefix,
     ttlMs = SOCKET_SLOT_TTL_MS,
     renewWithinMs = SOCKET_SLOT_RENEW_WITHIN_MS,
+    readyTimeoutMs = SOCKET_SLOT_READY_TIMEOUT_MS,
     now = Date.now,
     onError = () => undefined,
   }: RedisSocketSlotsOptions,
@@ -112,6 +143,11 @@ export function createRedisSocketSlots(
       .catch(onError);
   }
 
+  function stopRenewing() {
+    clearInterval(timer);
+    timer = undefined;
+  }
+
   function track(member: string, slot: Held) {
     held.set(member, slot);
     // Renew at least twice within the renewal window, so no tick skips past it.
@@ -124,10 +160,7 @@ export function createRedisSocketSlots(
     const slot = held.get(member);
     if (!slot) return;
     held.delete(member);
-    if (held.size === 0) {
-      clearInterval(timer);
-      timer = undefined;
-    }
+    if (held.size === 0) stopRenewing();
     // On failure the slot frees itself once it expires.
     redis.zrem(slot.key, member).catch(onError);
   }
@@ -136,6 +169,7 @@ export function createRedisSocketSlots(
     async claim(ip) {
       const key = `${prefix}:${ip}`;
       const member = randomUUID();
+      await whenReady(redis, readyTimeoutMs);
       const t = now();
       let claimed: unknown;
       try {
@@ -154,33 +188,27 @@ export function createRedisSocketSlots(
       };
     },
     async close() {
-      clearInterval(timer);
-      timer = undefined;
+      stopRenewing();
+      const left = [...held];
       held.clear();
-      // quit() refuses while disconnected (no offline queue); drop the connection then.
-      await redis.quit().catch(() => redis.disconnect());
+      if (left.length === 0) return;
+      // Best effort: a slot this misses frees itself once it expires.
+      const pipeline = redis.pipeline();
+      for (const [member, slot] of left) pipeline.zrem(slot.key, member);
+      await pipeline.exec().catch(onError);
     },
   };
 }
 
 /**
- * Slots in Redis when `REDIS_URL` is set and non-empty. Without Redis there is one
- * instance, and the gateway's per-instance cap is the whole cap (null).
+ * Slots on `redis`, or null without it: then there is one instance, and the
+ * gateway's per-instance cap is the whole cap.
  */
-export function createSocketSlotsFromEnv(
+export function createSocketSlotsOn(
+  redis: Redis | null,
   limit: number,
-  env: NodeJS.ProcessEnv = process.env,
   onError: (error: unknown) => void = (error) =>
     console.log(JSON.stringify({ event: 'socket_slots_fallback', ...errorSummary(error) })),
 ): SocketSlots | null {
-  if (!env.REDIS_URL) return null;
-  // No offline queue: while Redis is unreachable, claims fail fast to the per-instance
-  // cap instead of stalling every upgrade. Errors surface through `onError`.
-  const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 2, enableOfflineQueue: false });
-  redis.on('error', () => undefined);
-  return createRedisSocketSlots(redis, {
-    limit,
-    prefix: 'ws-open',
-    onError,
-  });
+  return redis ? createRedisSocketSlots(redis, { limit, prefix: 'ws-open', onError }) : null;
 }

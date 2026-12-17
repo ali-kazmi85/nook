@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { Redis } from 'ioredis';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { Redis } from 'ioredis';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createCommandRedis, quitRedis } from '../rate-limit';
 import { localRedisUrl } from '../test/redis';
 import { settle } from '../test/ws';
 import {
   createRedisSocketSlots,
-  createSocketSlotsFromEnv,
+  createSocketSlotsOn,
   type RedisSocketSlotsOptions,
   type SocketSlots,
 } from './socket-slots';
@@ -18,38 +19,118 @@ async function claims(slots: SocketSlots, ip: string, count: number) {
   return results;
 }
 
-describe('createSocketSlotsFromEnv', () => {
-  it('has no cross-instance slots without REDIS_URL', () => {
-    expect(createSocketSlotsFromEnv(8, {})).toBeNull();
-    expect(createSocketSlotsFromEnv(8, { REDIS_URL: '' })).toBeNull();
+/** A Redis that is always ready and records the commands sent to it. */
+function stubRedis() {
+  const removed: string[] = [];
+  const pipeline = {
+    zrem(_key: string, member: string) {
+      removed.push(member);
+      return pipeline;
+    },
+    exec: vi.fn(async () => []),
+  };
+  const redis = {
+    status: 'ready',
+    eval: vi.fn(async () => 1),
+    zrem: vi.fn(async () => 1),
+    pipeline: () => pipeline,
+    quit: vi.fn(async () => 'OK'),
+  };
+  return { redis, stub: redis as unknown as Redis, removed, pipeline };
+}
+
+describe('createSocketSlotsOn', () => {
+  it('has no cross-instance slots without Redis', () => {
+    expect(createSocketSlotsOn(null, 16)).toBeNull();
   });
 
-  it('allows claims and reports the error while Redis is unreachable', async () => {
-    const errors: unknown[] = [];
-    const slots = createSocketSlotsFromEnv(1, { REDIS_URL: 'redis://127.0.0.1:1' }, (e) =>
-      errors.push(e),
-    );
-
+  it('allows claims while Redis is unreachable, and logs socket_slots_fallback', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const redis = createCommandRedis('redis://127.0.0.1:1');
+    const slots = createSocketSlotsOn(redis, 1);
     if (!slots) throw new Error('expected Redis slots');
-    const results = await claims(slots, 'ip', 3);
-    expect(results.every((release) => typeof release === 'function')).toBe(true);
-    expect(errors.length).toBeGreaterThan(0);
-    await slots.close();
+
+    try {
+      const results = await claims(slots, 'ip', 3);
+      expect(results.every((release) => typeof release === 'function')).toBe(true);
+      const events = log.mock.calls.map(([line]) => JSON.parse(String(line)) as { event: string });
+      expect(events).toContainEqual(expect.objectContaining({ event: 'socket_slots_fallback' }));
+    } finally {
+      log.mockRestore();
+      await slots.close();
+      await quitRedis(redis);
+    }
   }, 20_000);
+});
+
+describe('socket slots renewal and close', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('renews every due slot in one EVAL per tick', async () => {
+    vi.useFakeTimers();
+    let t = 0;
+    const { redis, stub } = stubRedis();
+    const slots = createRedisSocketSlots(stub, {
+      limit: 16,
+      prefix: 'p',
+      ttlMs: 1_000,
+      renewWithinMs: 200,
+      now: () => t,
+    });
+    await claims(slots, 'a', 3);
+    await claims(slots, 'b', 2);
+    expect(redis.eval).toHaveBeenCalledTimes(5);
+
+    t = 850;
+    vi.advanceTimersByTime(100);
+    expect(redis.eval).toHaveBeenCalledTimes(6);
+    expect(redis.eval.mock.calls[5]).toHaveLength(2 + 5 * 2 + 2);
+
+    t = 950;
+    vi.advanceTimersByTime(100);
+    expect(redis.eval).toHaveBeenCalledTimes(6);
+    await slots.close();
+  });
+
+  it('gives back held slots in one pipeline on close, stops its timer and keeps the connection', async () => {
+    vi.useFakeTimers();
+    const { redis, stub, removed, pipeline } = stubRedis();
+    const slots = createRedisSocketSlots(stub, { limit: 16, prefix: 'p' });
+    const [first] = await claims(slots, 'a', 3);
+    first?.();
+    expect(vi.getTimerCount()).toBe(1);
+
+    await slots.close();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(removed).toHaveLength(2);
+    expect(pipeline.exec).toHaveBeenCalledTimes(1);
+    expect(redis.quit).not.toHaveBeenCalled();
+  });
 });
 
 describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
   let open: SocketSlots[] = [];
+  let connections: Redis[] = [];
   const ip = '203.0.113.7';
 
   afterEach(async () => {
     await Promise.allSettled(open.map((s) => s.close()));
+    await Promise.allSettled(connections.map(quitRedis));
     open = [];
+    connections = [];
   });
+
+  function connection() {
+    const redis = createCommandRedis(redisUrl ?? '');
+    connections.push(redis);
+    return redis;
+  }
 
   /** One gateway instance's slots, with its own Redis connection. */
   function instance(prefix: string, options: Partial<RedisSocketSlotsOptions> = {}) {
-    const redis = new Redis(redisUrl ?? '');
+    const redis = connection();
     const slots = createRedisSocketSlots(redis, { limit: 3, prefix, ...options });
     open.push(slots);
     return { slots, redis };
@@ -119,5 +200,35 @@ describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
     released?.();
     await settle(500);
     expect(await claims(other, ip, 3)).toEqual([expect.any(Function), expect.any(Function), null]);
+  });
+
+  it('waits for a connection that is still being set up instead of falling back', async () => {
+    const prefix = `test-${randomUUID()}`;
+    const errors: unknown[] = [];
+    const { slots, redis } = instance(prefix, { onError: (e) => errors.push(e) });
+    expect(redis.status).not.toBe('ready');
+
+    expect(await slots.claim(ip)).not.toBeNull();
+    expect(errors).toEqual([]);
+    expect(await redis.zcard(`${prefix}:${ip}`)).toBe(1);
+  });
+
+  it('never shortens the key expiry set by an instance with a longer TTL', async () => {
+    const prefix = `test-${randomUUID()}`;
+    const long = instance(prefix, { ttlMs: 60_000 });
+    const short = instance(prefix, { ttlMs: 300 }).slots;
+
+    await long.slots.claim(ip);
+    await short.claim(ip);
+    expect(await long.redis.pttl(`${prefix}:${ip}`)).toBeGreaterThan(50_000);
+  });
+
+  it('removes its held slots from Redis on close', async () => {
+    const prefix = `test-${randomUUID()}`;
+    const { slots, redis } = instance(prefix);
+    await claims(slots, ip, 2);
+
+    await slots.close();
+    expect(await redis.zcard(`${prefix}:${ip}`)).toBe(0);
   });
 });
