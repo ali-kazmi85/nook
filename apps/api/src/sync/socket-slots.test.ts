@@ -39,6 +39,34 @@ function stubRedis() {
   return { redis, stub: redis as unknown as Redis, removed, pipeline };
 }
 
+describe('a claim that fails (#128)', () => {
+  it('removes its member behind a claim that timed out, which may still run in Redis', async () => {
+    const { redis, stub } = stubRedis();
+    redis.eval.mockRejectedValueOnce(new Error('Command timed out'));
+    const errors: unknown[] = [];
+    const slots = createRedisSocketSlots(stub, {
+      limit: 2,
+      prefix: 'ws-open',
+      onError: (error) => errors.push(error),
+    });
+
+    const release = await slots.claim('ip');
+    expect(typeof release).toBe('function');
+    expect(errors).toHaveLength(1);
+    const member = (redis.eval.mock.calls[0] as unknown[])[6];
+    expect(redis.zrem.mock.calls).toEqual([['ws-open:ip', member]]);
+  });
+
+  it('sends nothing more after a claim that failed otherwise', async () => {
+    const { redis, stub } = stubRedis();
+    redis.eval.mockRejectedValueOnce(new Error('ERR max requests limit exceeded'));
+    const slots = createRedisSocketSlots(stub, { limit: 2, prefix: 'ws-open' });
+
+    expect(typeof (await slots.claim('ip'))).toBe('function');
+    expect(redis.zrem).not.toHaveBeenCalled();
+  });
+});
+
 describe('createSocketSlotsOn', () => {
   it('has no cross-instance slots without Redis', () => {
     expect(createSocketSlotsOn(null, 16)).toBeNull();

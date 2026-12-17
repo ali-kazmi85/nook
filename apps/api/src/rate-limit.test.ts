@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { Redis } from 'ioredis';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
@@ -142,6 +142,23 @@ describe('createRateLimiterFromEnv with an unreachable Redis', () => {
 });
 
 describe('quitRedis', () => {
+  it('resolves when the dropped connection emits an error before it ends (#128)', async () => {
+    const redis = Object.assign(new EventEmitter(), {
+      status: 'ready',
+      quit: async () => {
+        throw new Error('Command timed out');
+      },
+      disconnect() {
+        redis.emit('error', new Error('Socket timeout'));
+        redis.status = 'end';
+        redis.emit('end');
+      },
+    });
+    redis.on('error', () => undefined);
+    await quitRedis(redis as unknown as Redis);
+    expect(redis.status).toBe('end');
+  });
+
   it('ends a connection whether or not Redis is reachable', async () => {
     const urls = ['redis://127.0.0.1:1', ...(redisUrl ? [redisUrl] : [])];
     for (const url of urls) {

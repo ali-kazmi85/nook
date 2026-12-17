@@ -1,6 +1,7 @@
 import { errorSummary } from '../log';
 import { EventEmitter } from 'node:events';
 import { Redis } from 'ioredis';
+import { isCommandTimeout, REDIS_TIMEOUTS } from '../redis';
 
 /** A relayed frame, tagged with the gateway instance that published it. */
 export interface BusMessage {
@@ -119,15 +120,19 @@ const logInvalidFrame = (error: unknown) =>
   console.log(JSON.stringify({ event: 'bus_frame_invalid', ...errorSummary(error) }));
 
 /**
+ * One of the bus's two connections. The timeouts bound a PUBLISH or SUBSCRIBE on a
+ * connection that still reports ready while Redis has stopped answering (#128).
+ */
+export function createBusRedis(url: string): Redis {
+  return new Redis(url, { maxRetriesPerRequest: 2, ...REDIS_TIMEOUTS });
+}
+
+/**
  * Redis pub/sub bus. One connection publishes; a second one is in subscriber
  * mode. Each channel is SUBSCRIBEd once per instance, however many sockets use it.
  */
 export function createRedisBus(url: string, onError = logInvalidFrame): Bus {
-  return createRedisBusFromClients(
-    new Redis(url, { maxRetriesPerRequest: 2 }),
-    new Redis(url, { maxRetriesPerRequest: 2 }),
-    onError,
-  );
+  return createRedisBusFromClients(createBusRedis(url), createBusRedis(url), onError);
 }
 
 /**
@@ -225,7 +230,12 @@ export function createRedisBusFromClients(
           await subscribed;
         } catch (error) {
           // Forget the channel, so the next subscriber tries SUBSCRIBE again.
-          if (handlers.get(channel) === fresh) handlers.delete(channel);
+          if (handlers.get(channel) === fresh) {
+            handlers.delete(channel);
+            // A SUBSCRIBE that timed out may still reach Redis. Undo it right behind it
+            // on the same connection, so nobody stays subscribed without a handler (#128).
+            if (isCommandTimeout(error)) subscriber.unsubscribe(channel).catch(() => undefined);
+          }
           throw error;
         } finally {
           subscribing.delete(channel);

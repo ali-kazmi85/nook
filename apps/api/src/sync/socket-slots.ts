@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { errorSummary } from '../log';
+import { isCommandTimeout } from '../redis';
 
 /**
  * Open-socket slots per client IP, shared by every gateway instance (#53). The
@@ -176,6 +177,9 @@ export function createRedisSocketSlots(
         claimed = await redis.eval(CLAIM, 1, key, t, limit, t + ttlMs, member, ttlMs);
       } catch (error) {
         onError(error);
+        // A claim that timed out may still run once Redis answers again (#128). Its
+        // ZREM follows it on the same connection, so the slot doesn't count until expiry.
+        if (isCommandTimeout(error)) redis.zrem(key, member).catch(() => undefined);
         return () => undefined;
       }
       if (claimed !== 1) return null;

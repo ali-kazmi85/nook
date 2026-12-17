@@ -163,6 +163,40 @@ describe('redis bus when SUBSCRIBE fails', () => {
   });
 });
 
+describe('redis bus SUBSCRIBE that times out (#128)', () => {
+  function fakes(error: Error) {
+    const calls: string[] = [];
+    const subscriber = Object.assign(new EventEmitter(), {
+      status: 'ready',
+      async subscribe(channel: string) {
+        calls.push(`subscribe ${channel}`);
+        throw error;
+      },
+      async unsubscribe(channel: string) {
+        calls.push(`unsubscribe ${channel}`);
+        return 0;
+      },
+      quit: async () => 'OK' as const,
+    });
+    const publisher = { publish: async () => 0, quit: async () => 'OK' as const };
+    return { bus: createRedisBusFromClients(publisher as never, subscriber as never), calls };
+  }
+
+  it('unsubscribes the channel behind a SUBSCRIBE that timed out, which may still reach Redis', async () => {
+    const { bus, calls } = fakes(new Error('Command timed out'));
+    await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow('Command timed out');
+    expect(calls).toEqual(['subscribe board:1', 'unsubscribe board:1']);
+  });
+
+  it('sends nothing more after a SUBSCRIBE that failed otherwise', async () => {
+    const { bus, calls } = fakes(new Error('Connection is closed.'));
+    await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow(
+      'Connection is closed.',
+    );
+    expect(calls).toEqual(['subscribe board:1']);
+  });
+});
+
 describe('redis bus SUBSCRIBE while the subscriber is not ready (#106)', () => {
   function fakes(status: string) {
     const subscribeCalls: string[] = [];
