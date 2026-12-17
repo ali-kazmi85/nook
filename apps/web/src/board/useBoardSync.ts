@@ -7,7 +7,8 @@ import type { BoardDoc } from './boardDocSession';
 /**
  * Whether this build talks to the realtime gateway. It follows the deploy's own
  * gate (`includesSyncGateway` in `scripts/vercel-output-plan.mjs`): builds without
- * the gateway (production until #67) keep the board local, with no status shown.
+ * the gateway (a Vercel build with an unknown environment) keep the board local, with
+ * no status shown.
  */
 export const SYNC_ENABLED = import.meta.env.VITE_SYNC_GATEWAY === 'true';
 

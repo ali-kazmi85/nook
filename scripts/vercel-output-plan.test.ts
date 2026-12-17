@@ -6,18 +6,20 @@ const routes = (env: NodeJS.ProcessEnv) => outputPlan(env).routes.map((r) => r.s
 
 describe('Vercel build output plan', () => {
   it.each([
-    { VERCEL: '1', VERCEL_ENV: 'production' },
-    { VERCEL_ENV: 'production' },
     { VERCEL: '1' },
+    { VERCEL: '1', VERCEL_ENV: '' },
     { VERCEL: '1', VERCEL_ENV: 'staging' },
+    { VERCEL_ENV: 'staging' },
   ])('fails closed and leaves the gateway out for %o', (env) => {
     expect(names(env)).toEqual(['api']);
     expect(routes(env)).toEqual(['filesystem', '^/api(?:/.*)?$', '^/(.*)$']);
   });
 
   it.each([
+    { VERCEL: '1', VERCEL_ENV: 'production' },
     { VERCEL: '1', VERCEL_ENV: 'preview' },
     { VERCEL: '1', VERCEL_ENV: 'development' },
+    { VERCEL_ENV: 'production' },
     { VERCEL_ENV: 'preview' },
     {},
   ])('ships the gateway, routed before the REST catch-all, for %o', (env) => {
@@ -40,7 +42,7 @@ describe('Vercel build output plan', () => {
       'sync gateway: included (VERCEL_ENV=preview, VERCEL set)',
     );
     expect(syncGatewayDecision({ VERCEL: '1', VERCEL_ENV: 'production' })).toBe(
-      'sync gateway: excluded (VERCEL_ENV=production, VERCEL set)',
+      'sync gateway: included (VERCEL_ENV=production, VERCEL set)',
     );
     expect(syncGatewayDecision({ VERCEL: '1' })).toBe(
       'sync gateway: excluded (VERCEL_ENV unset, VERCEL set)',

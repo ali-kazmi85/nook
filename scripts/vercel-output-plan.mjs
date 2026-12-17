@@ -13,20 +13,22 @@
  */
 export const FUNCTION_REGIONS = ['iad1'];
 
+/** Vercel environments whose builds ship the WS gateway. */
+const GATEWAY_ENVIRONMENTS = ['production', 'preview', 'development'];
+
 /**
- * The WS gateway (ADR-003) ships to previews only. #19 added connection and
- * message limits, but they are per connection: with no production client yet
- * (#20, #46), it stays out of production until awareness coalescing (#52), the
- * single-instance PUBLISH skip (#36) and a cross-instance concurrent-socket cap
- * protect the shared Upstash quota. Fails closed: a Vercel build (`VERCEL` set)
- * includes it only for an explicit preview or development environment; local
- * and CI builds (neither set) include it. The web build reads the same gate
- * (`apps/web/vite.config.ts`), so the client only connects where the gateway ships.
+ * Whether the build ships the WS gateway (ADR-003). Production joined preview and
+ * development in #67, once awareness coalescing (#52), the single-instance PUBLISH
+ * skip (#36) and the cross-instance concurrent-socket cap (#53) protected the shared
+ * Upstash quota. Still fails closed: a Vercel build (`VERCEL` set) with an unknown or
+ * unset `VERCEL_ENV` leaves it out. Local and CI builds (neither set) include it. The
+ * web build reads the same gate (`apps/web/vite.config.ts`), so the client only
+ * connects where the gateway ships.
  * @param {NodeJS.ProcessEnv} env
  */
 export function includesSyncGateway(env) {
   if (env.VERCEL || env.VERCEL_ENV) {
-    return env.VERCEL_ENV === 'preview' || env.VERCEL_ENV === 'development';
+    return GATEWAY_ENVIRONMENTS.includes(env.VERCEL_ENV ?? '');
   }
   return true;
 }
