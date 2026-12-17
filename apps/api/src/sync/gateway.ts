@@ -37,10 +37,11 @@ export const ALONE_PROBE_MS = 10_000;
  */
 export const AWARENESS_PUBLISH_MS = 100;
 /**
- * Concurrent sockets per client IP: a few tabs, not a botnet's worth. Enforced per
- * instance in-process, and across instances through `socketSlots` (#53).
+ * Concurrent sockets per client IP: enough for a team behind one NAT (owner's
+ * decision, #53), not a botnet's worth. Enforced per instance in-process, and across
+ * instances through `socketSlots`.
  */
-export const MAX_SOCKETS_PER_IP = 8;
+export const MAX_SOCKETS_PER_IP = 16;
 
 /**
  * Inbound budget per connection (ADR-007, amended by #19): token buckets of
@@ -281,14 +282,7 @@ export function createSyncGateway({
       return null;
     }
     const ip = clientIp(req, trustProxy);
-    let scope: 'instance' | 'all_instances' | null = null;
-    if (!claimLocalSlot(ip, socket)) scope = 'instance';
-    else if (!(await claimSharedSlot(ip, socket))) scope = 'all_instances';
-    if (scope) {
-      log({ event: 'ws_concurrent_limited', instance: instanceId, scope });
-      rejectUpgrade(socket, 429, 'Too Many Requests');
-      return null;
-    }
+    if (!claimLocalSlot(ip, socket)) return refuseConcurrent(socket, 'instance');
     let allowed: boolean;
     try {
       allowed = await connectionLimiter.hit(ip);
@@ -302,15 +296,27 @@ export function createSyncGateway({
       rejectUpgrade(socket, 429, 'Too Many Requests');
       return null;
     }
+    let board: BoardRef | undefined;
     try {
-      const board = await store.findBoard(slug);
-      if (!board) rejectUpgrade(socket, 404, 'Not Found');
-      return board ?? null;
+      board = await store.findBoard(slug);
     } catch (error) {
       log({ event: 'board_lookup_fail', instance: instanceId, ...errorSummary(error) });
       rejectUpgrade(socket, 503, 'Service Unavailable');
       return null;
     }
+    if (!board) {
+      rejectUpgrade(socket, 404, 'Not Found');
+      return null;
+    }
+    // Last, so upgrades refused for any other reason cost no Redis claim and release.
+    if (!(await claimSharedSlot(ip, socket))) return refuseConcurrent(socket, 'all_instances');
+    return board;
+  }
+
+  function refuseConcurrent(socket: Duplex, scope: 'instance' | 'all_instances'): null {
+    log({ event: 'ws_concurrent_limited', instance: instanceId, scope });
+    rejectUpgrade(socket, 429, 'Too Many Requests');
+    return null;
   }
 
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {

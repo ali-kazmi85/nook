@@ -6,8 +6,9 @@ import { MemoryStore } from '../test/memory-store';
 import { localRedisUrl } from '../test/redis';
 import { sharedSlots } from '../test/socket-slots';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
-import { createMemoryBus } from './bus';
-import { createSyncGateway, type GatewayOptions } from './gateway';
+import { createMemoryRateLimiter, quitRedis } from '../rate-limit';
+import { createMemoryBus, type Bus } from './bus';
+import { createSyncGateway, MAX_SOCKETS_PER_IP, type GatewayOptions } from './gateway';
 import { createRedisSocketSlots, type SocketSlots } from './socket-slots';
 
 const redisUrl = localRedisUrl();
@@ -32,13 +33,26 @@ function rawUpgrade(url: string, path: string): Promise<net.Socket> {
 describe('gateway: open sockets per IP across instances', () => {
   let servers: TestServer[] = [];
   let slots: SocketSlots[] = [];
+  let connections: Redis[] = [];
 
   afterEach(async () => {
     await Promise.all(servers.map((server) => server.close()));
     await Promise.all(slots.map((s) => s.close()));
+    await Promise.all(connections.map(quitRedis));
     servers = [];
     slots = [];
+    connections = [];
   });
+
+  function connection(url: string, options: { lazyConnect?: boolean } = {}) {
+    const redis = new Redis(url, {
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 0,
+      ...options,
+    }).on('error', () => undefined);
+    connections.push(redis);
+    return redis;
+  }
 
   async function instance(options: Partial<GatewayOptions>) {
     const store = new MemoryStore();
@@ -53,6 +67,17 @@ describe('gateway: open sockets per IP across instances', () => {
     servers.push(server);
     return server;
   }
+
+  it('allows 16 open sockets per IP by default, on one instance and across them', async () => {
+    const shared = sharedSlots(MAX_SOCKETS_PER_IP);
+    const a = await instance({ socketSlots: shared });
+    const b = await instance({ socketSlots: shared });
+
+    for (let i = 0; i < 16; i++) await connect(`${a.url}/api/sync/room`);
+    await expect(connect(`${a.url}/api/sync/room`)).rejects.toThrow('429');
+    await expect(connect(`${b.url}/api/sync/room`)).rejects.toThrow('429');
+    expect(MAX_SOCKETS_PER_IP).toBe(16);
+  });
 
   it('refuses a socket once the IP holds the limit on all instances together', async () => {
     const shared = sharedSlots(2);
@@ -74,12 +99,36 @@ describe('gateway: open sockets per IP across instances', () => {
     await expect(connect(`${b.url}/api/sync/room`)).resolves.toBeDefined();
   });
 
-  it('gives the slot back when the upgrade is refused after claiming it', async () => {
-    const shared = sharedSlots(2);
-    const server = await instance({ socketSlots: shared });
+  it('claims no shared slot for upgrades refused before it', async () => {
+    const shared = sharedSlots(5);
+    const server = await instance({
+      socketSlots: shared,
+      maxSocketsPerIp: 1,
+      connectionLimiter: createMemoryRateLimiter({ limit: 2, windowMs: 60_000 }),
+    });
+    const url = `${server.url}/api/sync/room`;
 
-    await expect(connect(`${server.url}/api/sync/missing`)).rejects.toThrow('404');
+    const first = await connect(url);
+    expect(shared.claims).toBe(1);
+    await expect(connect(url)).rejects.toThrow('429');
+    expect(shared.claims).toBe(1);
+
+    first.ws.close();
+    await first.closed;
     await settle();
+    await expect(connect(`${server.url}/api/sync/missing`)).rejects.toThrow('404');
+    await expect(connect(url)).rejects.toThrow('429');
+    expect(shared.claims).toBe(1);
+  });
+
+  it('gives the slot back when the upgrade fails after claiming it', async () => {
+    const shared = sharedSlots(2);
+    const bus: Bus = { ...createMemoryBus(), subscribe: () => Promise.reject(new Error('down')) };
+    const server = await instance({ socketSlots: shared, bus });
+
+    await expect(connect(`${server.url}/api/sync/room`)).rejects.toThrow('503');
+    await settle();
+    expect(shared.claims).toBe(1);
     expect(shared.held(IP)).toBe(0);
   });
 
@@ -100,11 +149,7 @@ describe('gateway: open sockets per IP across instances', () => {
   it('keeps the per-instance cap while Redis is unreachable', async () => {
     const errors: unknown[] = [];
     const unreachable = createRedisSocketSlots(
-      new Redis('redis://127.0.0.1:1', {
-        enableOfflineQueue: false,
-        maxRetriesPerRequest: 0,
-        lazyConnect: true,
-      }).on('error', () => undefined),
+      connection('redis://127.0.0.1:1', { lazyConnect: true }),
       { limit: 2, prefix: `test-${randomUUID()}`, onError: (e) => errors.push(e) },
     );
     slots.push(unreachable);
@@ -119,7 +164,7 @@ describe('gateway: open sockets per IP across instances', () => {
 
   describe.skipIf(!redisUrl)('with slots in Redis (local REDIS_URL)', () => {
     function redisSlots(prefix: string, limit: number) {
-      const s = createRedisSocketSlots(new Redis(redisUrl ?? ''), { limit, prefix });
+      const s = createRedisSocketSlots(connection(redisUrl ?? ''), { limit, prefix });
       slots.push(s);
       return s;
     }
