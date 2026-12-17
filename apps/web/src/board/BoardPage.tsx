@@ -3,7 +3,7 @@ import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
 import { BoardCanvas } from '@/canvas/BoardCanvas';
 import type { StopEditingReason } from '@/canvas/TextEditor';
-import { requestFailureMessage } from '@/messages';
+import { requestFailureMessage, syncRejectionNotice } from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { usePresence } from '@/presence/usePresence';
 import { participantId } from '@/session/participantId';
@@ -11,6 +11,7 @@ import { ToolRail } from '@/tools/ToolRail';
 import { DEFAULT_TOOL, type ToolId } from '@/tools/tools';
 import { useUndo } from '@/history/useUndo';
 import { useToolShortcuts } from '@/tools/useToolShortcuts';
+import type { SyncRejection } from '@/sync/syncProvider';
 import { BoardNotice } from './BoardNotice';
 import { BoardTopBar } from './BoardTopBar';
 import { EmptyBoard } from './EmptyBoard';
@@ -36,8 +37,21 @@ export function BoardPage({ slug }: { slug: string }) {
   const joined = displayName !== '';
   const title = state.status === 'ready' ? state.board.displayName : slug;
 
-  const interactive = joined && state.status === 'ready';
-  const status = useBoardSync(slug, board, state.status === 'ready');
+  const toast = useToast();
+  // The gateway refused a change because the board reached its size limit (ADR-007).
+  const [readOnly, setReadOnly] = useState(false);
+  const syncRejected = useCallback(
+    (rejection: SyncRejection) => {
+      const notice = syncRejectionNotice(rejection);
+      if (notice.readOnly) setReadOnly(true);
+      // Repeats of one refusal (every reconnect resends the change) replace each other.
+      toast.show(notice.message, { tone: 'error', ...(notice.readOnly && { duration: null }) });
+    },
+    [toast],
+  );
+
+  const interactive = joined && state.status === 'ready' && !readOnly;
+  const status = useBoardSync(slug, board, state.status === 'ready', syncRejected);
   // Others' presence is known once the board has synced (the gateway sends it first),
   // so this participant's color can avoid theirs. Without the gateway, nobody else is here.
   const [synced, setSynced] = useState(false);

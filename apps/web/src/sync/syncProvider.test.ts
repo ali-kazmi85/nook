@@ -12,6 +12,7 @@ import {
   STABLE_AFTER_MS,
   SyncProvider,
   type SyncEnvironment,
+  type SyncRejection,
   type SyncSocket,
 } from './syncProvider';
 
@@ -49,10 +50,11 @@ class FakeSocket extends EventTarget implements SyncSocket {
     this.dispatchEvent(new MessageEvent('message', { data: buffer }));
   }
 
-  fireClose(code = 1006): void {
+  fireClose(code = 1006, reason = ''): void {
     this.readyState = CLOSED;
-    const event = new Event('close') as Event & { code: number };
+    const event = new Event('close') as Event & { code: number; reason: string };
     event.code = code;
+    event.reason = reason;
     this.dispatchEvent(event);
   }
 
@@ -115,6 +117,7 @@ describe('SyncProvider', () => {
   let environment: FakeEnvironment;
   let sockets: FakeSocket[];
   let provider: SyncProvider;
+  let rejections: SyncRejection[];
   const latest = () => {
     const socket = sockets.at(-1);
     if (!socket) throw new Error('no socket');
@@ -132,6 +135,7 @@ describe('SyncProvider', () => {
         sockets.push(socket);
         return socket;
       },
+      onRejected: (rejection) => rejections.push(rejection),
       random: () => 1,
     });
   }
@@ -152,6 +156,7 @@ describe('SyncProvider', () => {
     awareness = new Awareness(doc);
     environment = new FakeEnvironment();
     sockets = [];
+    rejections = [];
   });
 
   afterEach(() => {
@@ -341,6 +346,30 @@ describe('SyncProvider', () => {
     }
     expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 10_000]);
     expect(provider.getStatus()).toBe('offline');
+  });
+
+  it('reports the gateway refusing its frames (4422, 1009, 4429) with code and reason (#24)', () => {
+    start();
+    const closes: [number, string][] = [
+      [SyncCloseCode.updateRejected, 'too-many-objects'],
+      [SyncCloseCode.tooLarge, ''],
+      [SyncCloseCode.rateLimited, 'rate limited'],
+      [SyncCloseCode.rotate, 'rotate'],
+      [SyncCloseCode.persistFailed, 'persist failed'],
+      [1006, ''],
+    ];
+    for (const [code, reason] of closes) {
+      connect();
+      latest().fireClose(code, reason);
+      vi.advanceTimersByTime(20_000);
+    }
+    expect(rejections).toEqual([
+      { code: SyncCloseCode.updateRejected, reason: 'too-many-objects' },
+      { code: SyncCloseCode.tooLarge, reason: '' },
+      { code: SyncCloseCode.rateLimited, reason: 'rate limited' },
+    ]);
+    // A refusal still reconnects, with the usual backoff.
+    expect(sockets).toHaveLength(closes.length + 1);
   });
 
   it('resets the backoff once a socket has stayed synced for 10 s', () => {

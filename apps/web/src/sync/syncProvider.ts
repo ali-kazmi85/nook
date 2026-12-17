@@ -46,12 +46,28 @@ export interface SyncEnvironment {
   watch(handlers: { online(): void; offline(): void; visible(): void }): () => void;
 }
 
+/** A close by the gateway that refused what this client sent (ADR-007 limits). */
+export interface SyncRejection {
+  /** `updateRejected` (4422), `tooLarge` (1009) or `rateLimited` (4429). */
+  code: number;
+  /** The close reason: for 4422 the `DocUpdateError`, e.g. `too-many-objects`. */
+  reason: string;
+}
+
+const REJECTION_CODES: ReadonlySet<number> = new Set([
+  SyncCloseCode.updateRejected,
+  SyncCloseCode.tooLarge,
+  SyncCloseCode.rateLimited,
+]);
+
 export interface SyncProviderOptions {
   url: string;
   doc: Y.Doc;
   awareness: Awareness;
   environment: SyncEnvironment;
   createSocket: (url: string) => SyncSocket;
+  /** Called when the gateway closes the socket because it refused this client's frames. */
+  onRejected?: (rejection: SyncRejection) => void;
   random?: () => number;
 }
 
@@ -76,6 +92,8 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  * - While the browser is offline it doesn't try at all, and it tries again as soon
  *   as the network is back or the tab becomes visible (RT-06).
  * - A heartbeat (ADR-003 point 7) catches sockets that die silently.
+ * - A close that refuses this client's frames (4422, 1009, 4429) is reported through
+ *   `onRejected`, so the board can tell the participant; reconnects back off as usual.
  *
  * Status: Live while synced; Reconnecting once disconnected for 1 s; Offline when
  * the browser is offline or more than 3 attempts in a row failed. Null until the
@@ -155,8 +173,11 @@ export class SyncProvider {
       if (this.options.awareness.getLocalState() !== null) this.sendAwareness(socket);
     };
     const onMessage = (event: Event) => this.receive(socket, (event as MessageEvent).data);
-    const onClose = (event: Event) =>
-      this.drop((event as CloseEvent).code === SyncCloseCode.rotate);
+    const onClose = (event: Event) => {
+      const { code, reason } = event as CloseEvent;
+      this.drop(code === SyncCloseCode.rotate);
+      if (REJECTION_CODES.has(code)) this.options.onRejected?.({ code, reason });
+    };
 
     socket.addEventListener('open', onOpen);
     socket.addEventListener('message', onMessage);
