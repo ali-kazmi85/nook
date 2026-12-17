@@ -23,6 +23,9 @@ export const CRONS = [{ path: '/api/cron/compact', schedule: '0 4 * * *' }];
  */
 export const FUNCTION_REGIONS = ['iad1'];
 
+/** The REST function's limit, in seconds (Hobby allows up to 300). */
+export const API_MAX_DURATION_S = 120;
+
 /** Vercel environments whose builds ship the WS gateway. */
 const GATEWAY_ENVIRONMENTS = ['production', 'preview', 'development'];
 
@@ -60,7 +63,15 @@ export function syncGatewayDecision(env) {
 export function outputPlan(env) {
   const sync = includesSyncGateway(env);
   /** @type {FunctionPlan[]} */
-  const functions = [{ name: 'api', bundle: 'vercel.mjs', config: { regions: FUNCTION_REGIONS } }];
+  // Pinned rather than left to the platform default: the daily compaction (ADR-004)
+  // stops starting work after 60 s, and its last board needs time to finish.
+  const functions = [
+    {
+      name: 'api',
+      bundle: 'vercel.mjs',
+      config: { regions: FUNCTION_REGIONS, maxDuration: API_MAX_DURATION_S },
+    },
+  ];
   if (sync) {
     // ADR-003: Hobby closes connections at 300 s; the gateway rotates at ~280 s.
     functions.push({

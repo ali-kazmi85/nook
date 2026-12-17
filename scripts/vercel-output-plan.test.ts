@@ -61,6 +61,7 @@ describe('Vercel build output plan', () => {
     (env) => {
       const plan = outputPlan(env);
       expect(plan.crons).toEqual([{ path: '/api/cron/compact', schedule: '0 4 * * *' }]);
+      expect(plan.functions[0]?.config).toEqual({ regions: ['iad1'], maxDuration: 120 });
       for (const { path, schedule } of plan.crons) {
         // A fixed minute and hour with every other field `*`: at most once a day.
         expect(schedule).toMatch(/^\d{1,2} \d{1,2} \* \* \*$/);
