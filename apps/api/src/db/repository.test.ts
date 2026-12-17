@@ -281,12 +281,14 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     for (const u of updates.slice(half)) await appendUpdate(handle.db, board.id, u);
     const truncated = await appendUpdate(handle.db, board.id, cut.slice(0, cut.length - 2));
 
+    await expect(loadBoardState(handle.db, board.id)).resolves.toMatchObject({
+      corrupt: [garbage, truncated],
+      seq: truncated,
+    });
     const state = await loadBoardState(handle.db, board.id);
-    expect(state.corrupt).toEqual([garbage, truncated]);
-    expect(state.seq).toBe(truncated);
     expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
 
-    expect(await compact(handle.db, board.id)).toEqual({
+    await expect(compact(handle.db, board.id)).resolves.toEqual({
       rows: updates.length + 2,
       corrupt: [garbage, truncated],
     });

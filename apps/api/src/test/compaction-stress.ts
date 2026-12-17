@@ -4,7 +4,8 @@ import type { Db } from '../db/client';
 import { appendUpdate, compact, createBoardIfAbsent, loadBoardState } from '../db/repository';
 import { addNote, noteTexts } from './board';
 
-/** Pause between two compactions of the stress loop. */
+/** Concurrent compaction loops, and the pause between two compactions of one loop. */
+const COMPACTORS = 2;
 const COMPACT_GAP_MS = 20;
 
 export interface StressOutcome {
@@ -17,8 +18,8 @@ export interface StressOutcome {
 }
 
 /**
- * `writers` docs each append `perWriter` updates to one board, one at a time, while a
- * loop compacts the board until they finish (the #23 stress test). Each update adds a
+ * `writers` docs each append `perWriter` updates to one board, one at a time, while two
+ * compaction loops run on the board until they finish (the #23 stress test). Each update adds a
  * note or edits the writer's text, so a lost update shows up in the content.
  */
 export async function stressCompaction(
@@ -31,13 +32,17 @@ export async function stressCompaction(
 
   let writing = true;
   let compactionsDuringWrites = 0;
-  const compacting = (async () => {
-    while (writing) {
-      if ((await compact(db, board.id)).rows > 0) compactionsDuringWrites += 1;
-      // A short gap keeps the loop from hogging the CPU that parallel test files share.
-      await new Promise((resolve) => setTimeout(resolve, COMPACT_GAP_MS));
-    }
-  })();
+  // Two loops, like the gateways of two instances (or one and the daily job) compacting
+  // the same board at once.
+  const compacting = Promise.all(
+    Array.from({ length: COMPACTORS }, async () => {
+      while (writing) {
+        if ((await compact(db, board.id)).rows > 0) compactionsDuringWrites += 1;
+        // A short gap keeps the loop from hogging the CPU that parallel test files share.
+        await new Promise((resolve) => setTimeout(resolve, COMPACT_GAP_MS));
+      }
+    }),
+  );
 
   try {
     await Promise.all(

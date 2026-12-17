@@ -504,13 +504,18 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await first.close();
 
     const events: Record<string, unknown>[] = [];
-    const late = await joined(await instance({ log: (e) => events.push(e) }), slug);
+    const server = await instance({ log: (e) => events.push(e) });
+    const late = client();
+    const connecting = late.connect(`${server.url}/api/sync/${slug}`);
+    const loads = () => events.filter((e) => String(e.event).startsWith('board_load'));
+    await vi.waitFor(() => expect(loads()).not.toEqual([]));
 
-    expect(noteTexts(late.doc)).toEqual(['after', 'before']);
+    expect(loads()).toEqual([expect.objectContaining({ event: 'board_load' })]);
     expect(events).toContainEqual(
       expect.objectContaining({ event: 'persist_corrupt', board: id, seq: corrupt }),
     );
-    expect(events.some((e) => e.event === 'board_load_fail')).toBe(false);
+    await connecting;
+    expect(noteTexts(late.doc)).toEqual(['after', 'before']);
     addNote(late.doc, 'still editable');
     await vi.waitFor(async () =>
       expect(await storedTexts(id)).toEqual(['after', 'before', 'still editable']),
