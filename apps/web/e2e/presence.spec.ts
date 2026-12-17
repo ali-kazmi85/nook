@@ -19,7 +19,7 @@ test('others’ selections are outlined and their text edits tagged, following t
   await expectRemoteSelection(page);
 });
 
-test('others’ outlines turn with a note and wrap an arrow’s points, the tag on the turned corner', async ({
+test('others’ outlines turn with a note and wrap an arrow’s points; the editing tag stays above the note at any angle', async ({
   page,
 }) => {
   await expectTurnedOutlines(page);

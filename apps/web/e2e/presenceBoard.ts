@@ -183,29 +183,32 @@ export async function expectRemoteSelection(page: Page) {
   }
 }
 
+const TURNS = [30, 90, 180, -60] as const;
+
 /**
- * Outlines follow turned objects and point-based ones (#22): a note turned 30° is
- * outlined with its turn, and its tag sits on the outline's turned top-right corner; an
- * arrow whose points start left of and above its origin is outlined around its points.
+ * Outlines follow turned objects and point-based ones (#22): a turned note is outlined
+ * with its turn, an arrow whose points start left of and above its origin is outlined
+ * around its points, and an "is editing" tag sits above a note at the outline's
+ * top-right whatever its angle, never over the note.
  */
 export async function expectTurnedOutlines(page: Page) {
   await openBoard(page, 'remote-selection-turned');
-  const [noteId, arrowId] = await seed(page, [
-    {
-      type: 'sticky',
-      x: 300,
-      y: 250,
-      w: 200,
-      h: 200,
-      rotation: 30,
+  const ids = await seed(page, [
+    ...TURNS.map((rotation, i) => ({
+      type: 'sticky' as const,
+      x: 200 + i * 250,
+      y: 300,
+      w: 120,
+      h: 80,
+      rotation,
       text: 'Turned',
-      color: 'butter',
+      color: 'butter' as const,
       fontSize: 16,
-    },
+    })),
     {
       type: 'arrow',
-      x: 800,
-      y: 300,
+      x: 1000,
+      y: 500,
       rotation: 0,
       points: [-20, -10, 80, 40],
       color: 'ink',
@@ -214,41 +217,51 @@ export async function expectTurnedOutlines(page: Page) {
       endArrowhead: true,
     },
   ]);
+  const arrowId = ids.at(-1);
   const omar = new Awareness(new Y.Doc());
   try {
+    const send = () => receivePresence(page, encodeAwarenessUpdate(omar, [omar.clientID]));
     omar.setLocalState({
       participantId: 'e2e-omar',
       name: 'Omar',
       color: participantColors[2],
-      selection: [arrowId],
-      editing: noteId,
+      selection: ids,
+      editing: null,
     });
-    await receivePresence(page, encodeAwarenessUpdate(omar, [omar.clientID]));
-    await expect.poll(() => remoteOutlines(page)).toHaveLength(2);
-    const [noteOutline, arrowOutline] = await remoteOutlines(page);
-    if (!noteOutline || !arrowOutline) throw new Error('outlines missing');
+    await send();
+    await expect.poll(() => remoteOutlines(page)).toHaveLength(ids.length);
+    const outlines = await remoteOutlines(page);
 
-    // The note's top-right corner (500, 250) turned 30° around (300, 250), then 4px
+    // The 30° note's top-right corner (320, 300) turned around (200, 300), then 4px
     // further out along the turned top and right edges.
     const turn = (30 * Math.PI) / 180;
     const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
-    const local = { x: 204, y: -4 };
-    const expected = {
-      x: 300 + local.x * cos - local.y * sin,
-      y: 250 + local.x * sin + local.y * cos,
-    };
-    expect(noteOutline.topRight.x).toBeCloseTo(expected.x, 1);
-    expect(noteOutline.topRight.y).toBeCloseTo(expected.y, 1);
+    const local = { x: 124, y: -4 };
+    expect(outlines[0]?.topRight.x).toBeCloseTo(200 + local.x * cos - local.y * sin, 1);
+    expect(outlines[0]?.topRight.y).toBeCloseTo(300 + local.x * sin + local.y * cos, 1);
 
-    // The arrow's points span (780, 290) to (880, 340): 4px out, plus half the stroke.
-    expect(arrowOutline.box).toEqual({ x: 775, y: 285, width: 110, height: 60 });
+    // The arrow's points span (980, 490) to (1080, 540): 4px out, plus half the stroke.
+    expect(outlines.at(-1)?.box).toEqual({ x: 975, y: 485, width: 110, height: 60 });
 
-    // The tag's bottom-right sits on the turned corner (2px down onto the outline).
     const area = await board(page).boundingBox();
-    const tag = await editingTag(page, 'Omar').boundingBox();
-    if (!area || !tag) throw new Error('tag not visible');
-    expect(tag.x + tag.width - area.x).toBeCloseTo(noteOutline.topRight.x, 0);
-    expect(tag.y + tag.height - area.y).toBeCloseTo(noteOutline.topRight.y + 2, 0);
+    if (!area) throw new Error('board not visible');
+    // The steep turns first: a tag at the outline's own corner would cover those notes.
+    for (const rotation of [90, 180, -60, 30] as const) {
+      const id = ids[TURNS.indexOf(rotation)];
+      omar.setLocalState({ ...omar.getLocalState(), selection: [arrowId], editing: id });
+      await send();
+      await expect.poll(() => remoteOutlines(page)).toHaveLength(2);
+      const box = (await remoteOutlines(page))[0]?.box;
+      const tag = await editingTag(page, 'Omar').boundingBox();
+      if (!box || !tag) throw new Error(`no outline or tag at ${rotation}°`);
+      const bottom = tag.y + tag.height - area.y;
+      const right = tag.x + tag.width - area.x;
+      // Above the outline's top (the note starts 5px or more below it), right-aligned
+      // to its right; the turned stroke reaches up to 1.5px past the anchor.
+      expect(bottom, `tag bottom at ${rotation}°`).toBeLessThan(box.y + 4);
+      expect(right, `tag right at ${rotation}°`).toBeGreaterThan(box.x + box.width - 1.5);
+      expect(right, `tag right at ${rotation}°`).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    }
   } finally {
     omar.destroy();
   }

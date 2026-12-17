@@ -33,8 +33,24 @@ export function outlinePoint(box: ProxyBox, local: Point): Point {
   return { x: box.x + dx * cos - dy * sin, y: box.y + dx * sin + dy * cos };
 }
 
-/** The outline's top-right corner in the world, turned with the object: where its tag sits. */
-export function outlineTopRight(object: BoardObject, zoom: number): Point {
+/**
+ * Where an "is editing" tag sits (its bottom-right corner, in the world): the top-right
+ * corner of the box around the turned outline. The tag grows up and to the left from
+ * there, so it stays above the object at any angle. Unturned, and at a note's small
+ * tilt, that is the outline's own top-right corner or within a few pixels of it; at
+ * larger angles no corner of the outline has the whole object below it (at -60° the
+ * corner furthest up and right still has the object's top edge above it to its left).
+ */
+export function outlineTagAnchor(object: BoardObject, zoom: number): Point {
   const box = outlineBox(object, zoom);
-  return outlinePoint(box, { x: box.width, y: 0 });
+  const corners = [
+    { x: 0, y: 0 },
+    { x: box.width, y: 0 },
+    { x: box.width, y: box.height },
+    { x: 0, y: box.height },
+  ].map((local) => outlinePoint(box, local));
+  return {
+    x: Math.max(...corners.map((corner) => corner.x)),
+    y: Math.min(...corners.map((corner) => corner.y)),
+  };
 }
