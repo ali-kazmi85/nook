@@ -1,0 +1,340 @@
+/*
+ * Empty board (04-board-empty.png). Centred in the board area between the tool rail
+ * (left) and clear of the zoom card (bottom right): the insets match their footprint
+ * (24px margin + 66px rail + 24px gap; 24px margin + 58px card + 14px gap).
+ */
+.empty {
+  position: absolute;
+  inset: 96px 114px;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  align-items: center;
+  overflow: hidden;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(100%, 640px);
+  text-align: center;
+}
+
+/* A sticky note with a plus and a pointer, over a dashed outline of where it came from. */
+.illustration {
+  position: relative;
+  flex: none;
+  width: 212px;
+  height: 152px;
+  margin-bottom: var(--space-7);
+}
+
+.outline {
+  position: absolute;
+  top: 18px;
+  left: 2px;
+  width: 132px;
+  height: 128px;
+  border: 2px dashed color-mix(in srgb, var(--muted-ink) 40%, transparent);
+  border-radius: 4px;
+  transform: rotate(-3deg);
+}
+
+.note {
+  position: absolute;
+  top: 0;
+  left: 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 128px;
+  height: 128px;
+  background: var(--note-butter);
+  border-radius: var(--radius-note);
+  box-shadow: var(--shadow-note);
+  transform: rotate(3deg);
+}
+
+.plus {
+  color: var(--clay);
+}
+
+.pointer {
+  position: absolute;
+  top: 104px;
+  left: 172px;
+  fill: var(--clay);
+  stroke: var(--surface);
+}
+
+.title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 48px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+
+.subcopy {
+  margin: var(--space-4) 0 0;
+  color: var(--muted-ink);
+  font-size: 19px;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+/* The second sentence on its own line, as in the design, where there is room. */
+.line {
+  display: block;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+  width: 100%;
+  margin-top: var(--space-6);
+}
+
+.action {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    'tile tile'
+    'label kbd';
+  align-items: center;
+  row-gap: var(--space-5);
+  padding: var(--space-4) var(--space-4) var(--space-4) 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.action:hover {
+  border-color: color-mix(in srgb, var(--muted-ink) 40%, var(--line));
+}
+
+.action:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.tile {
+  grid-area: tile;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-control);
+  color: var(--ink);
+}
+
+.butter {
+  background: var(--note-butter);
+}
+
+.peach {
+  background: var(--note-peach);
+}
+
+.sage {
+  background: var(--note-sage);
+}
+
+.label {
+  grid-area: label;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.kbd {
+  grid-area: kbd;
+  min-width: 26px;
+  padding: 2px var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted-ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
+.invite {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  margin-top: var(--space-6);
+  padding: var(--space-4) 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+}
+
+.avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--note-sage) 60%, var(--surface));
+  color: var(--muted-ink);
+}
+
+.inviteText {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted-ink);
+  font-size: 16px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.inviteText strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.copy {
+  flex: none;
+  height: 44px;
+  padding: 0 var(--space-4);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Below the reference height, the illustration goes first so the actions stay in view. */
+@media (max-height: 860px) {
+  .illustration {
+    display: none;
+  }
+}
+
+@media (max-height: 720px) {
+  .title {
+    font-size: 40px;
+  }
+
+  .subcopy {
+    font-size: 17px;
+  }
+
+  .actions,
+  .invite {
+    margin-top: var(--space-5);
+  }
+
+  .action {
+    row-gap: var(--space-3);
+    padding-block: var(--space-3);
+  }
+}
+
+/* Phones: the rail stays on the left, so the content takes the space right of it. */
+@media (max-width: 640px) {
+  .empty {
+    inset: var(--space-5) var(--space-4) 96px 102px;
+  }
+
+  .title {
+    font-size: 40px;
+  }
+
+  .subcopy {
+    font-size: 16px;
+  }
+
+  .line {
+    display: inline;
+  }
+
+  .actions {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+    margin-top: var(--space-5);
+  }
+
+  .action {
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: 'tile label kbd';
+    column-gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .tile {
+    width: 36px;
+    height: 36px;
+  }
+
+  .label {
+    font-size: 16px;
+  }
+
+  .invite {
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    margin-top: var(--space-4);
+    padding: var(--space-3);
+  }
+
+  .inviteText {
+    flex-basis: calc(100% - 54px);
+    font-size: 15px;
+  }
+
+  .copy {
+    width: 100%;
+  }
+}
+
+/* Phones in landscape: just the heading and the tools. */
+@media (max-height: 520px) {
+  .empty {
+    inset-block: var(--space-4);
+  }
+
+  .title {
+    font-size: 28px;
+  }
+
+  .subcopy,
+  .invite {
+    display: none;
+  }
+
+  .actions {
+    margin-top: var(--space-3);
+  }
+
+  .action {
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: 'tile label kbd';
+    column-gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .tile {
+    width: 32px;
+    height: 32px;
+  }
+}

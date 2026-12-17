@@ -120,16 +120,17 @@ test('the hand tool pans with a primary drag and shows a grab cursor', async ({ 
 
   const box = await board(page).boundingBox();
   if (!box) throw new Error('board not visible');
-  await page.mouse.move(box.x + 400, box.y + 300);
+  // Above the empty board's buttons (#18), which keep their presses.
+  await page.mouse.move(box.x + 400, box.y + 150);
   await page.mouse.down();
-  await page.mouse.move(box.x + 460, box.y + 340);
+  await page.mouse.move(box.x + 460, box.y + 190);
   await page.mouse.up();
   await expect.poll(() => camera(page)).toEqual({ x: 60, y: 40, zoom: 1 });
 
   // Back on select, a primary drag no longer pans.
   await page.keyboard.press('v');
   await page.mouse.down();
-  await page.mouse.move(box.x + 300, box.y + 200);
+  await page.mouse.move(box.x + 300, box.y + 100);
   await page.mouse.up();
   await expect.poll(() => camera(page)).toEqual({ x: 60, y: 40, zoom: 1 });
 });

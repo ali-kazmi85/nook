@@ -40,7 +40,8 @@ test('undo and redo start disabled; seeded objects are not this participant’s 
 test('the rail undoes and redoes a note created with the sticky tool', async ({ page }) => {
   await openBoard(page, 'undo');
   await railButton(page, 'Sticky note').click();
-  await click(page, 400, 300);
+  // Above the empty board's buttons (#18), which keep their clicks.
+  await click(page, 400, 200);
   await expect(noteEditor(page)).toBeFocused();
   await page.keyboard.press('Escape');
   await expect.poll(() => stickies(page)).toHaveLength(1);
@@ -202,7 +203,8 @@ test('an abandoned text click leaves nothing to undo: undo goes to the step befo
 test('⌘Z inside a note editor stays with the text, not the board', async ({ page }) => {
   await openBoard(page, 'undo');
   await railButton(page, 'Sticky note').click();
-  await click(page, 400, 300);
+  // Above the empty board's buttons (#18), which keep their clicks.
+  await click(page, 400, 200);
   await expect(noteEditor(page)).toBeFocused();
   await page.keyboard.type('Hi');
   await page.keyboard.press(undoKey);

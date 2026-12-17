@@ -169,7 +169,8 @@ test('double-clicking empty canvas adds a note; double-clicking a note edits it'
   page,
 }) => {
   await openBoard(page);
-  const at = await onBoard(page, 400, 300);
+  // Above the empty board's buttons (#18), which keep their clicks.
+  const at = await onBoard(page, 400, 200);
   await page.mouse.dblclick(at.x, at.y);
   await expect(editor(page)).toBeFocused();
   await page.keyboard.type('First');
@@ -190,7 +191,8 @@ test('notes and their text persist across a reload', async ({ page }) => {
   await openBoard(page, 'notes-persist');
 
   await toolButton(page, 'Sticky note').click();
-  const first = await onBoard(page, 400, 300);
+  // Above the empty board's buttons (#18), which keep their clicks.
+  const first = await onBoard(page, 400, 200);
   await page.mouse.click(first.x, first.y);
   await page.keyboard.type('Made with the tool');
   await page.keyboard.press('Escape');
@@ -338,7 +340,8 @@ for (const [failure, label] of Object.entries(IDB_FAILURES)) {
     await openBoard(page);
 
     await toolButton(page, 'Sticky note').click();
-    const at = await onBoard(page, 500, 300);
+    // Above the empty board's buttons (#18), which keep their clicks.
+    const at = await onBoard(page, 500, 200);
     await page.mouse.click(at.x, at.y);
     await page.keyboard.type('Still here');
     await expect.poll(async () => (await stickies(page))[0]).toMatchObject({ text: 'Still here' });

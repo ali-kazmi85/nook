@@ -13,6 +13,7 @@ import { useUndo } from '@/history/useUndo';
 import { useToolShortcuts } from '@/tools/useToolShortcuts';
 import { BoardNotice } from './BoardNotice';
 import { BoardTopBar } from './BoardTopBar';
+import { EmptyBoard } from './EmptyBoard';
 import { JoinCard } from './JoinCard';
 import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
@@ -45,7 +46,9 @@ export function BoardPage({ slug }: { slug: string }) {
     () => (joined ? { id: selfId, name: displayName } : null),
     [joined, selfId, displayName],
   );
-  const participants = usePresence(awareness, self, synced || !SYNC_ENABLED);
+  // Likewise whether the board is empty: before the first sync, the doc may not have loaded.
+  const loaded = synced || !SYNC_ENABLED;
+  const participants = usePresence(awareness, self, loaded);
   useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
   const history = useUndo(doc, interactive);
 
@@ -82,6 +85,10 @@ export function BoardPage({ slug }: { slug: string }) {
             editingId={editingId}
             onEdit={setEditingId}
             onStopEditing={stopEditing}
+            empty={
+              interactive &&
+              loaded && <EmptyBoard slug={slug} title={title} onToolChange={setTool} />
+            }
           />
           {interactive && (
             <ToolRail

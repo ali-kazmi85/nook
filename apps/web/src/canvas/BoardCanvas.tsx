@@ -1,6 +1,15 @@
 import type { BoardDocError, BoardObject, NewBoardObject } from '@nook/shared';
 import type Konva from 'konva';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { Layer, Stage } from 'react-konva';
 import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
@@ -78,6 +87,11 @@ export interface BoardCanvasProps {
   editingId?: string | null;
   onEdit?(id: string): void;
   onStopEditing?(reason: StopEditingReason): void;
+  /**
+   * Shown over the canvas while the board has no objects and nothing is being drawn
+   * here, inside the canvas element so its non-button parts still reach the tools.
+   */
+  empty?: ReactNode;
 }
 
 const ignore = () => undefined;
@@ -124,6 +138,7 @@ export function BoardCanvas({
   editingId = null,
   onEdit = ignore,
   onStopEditing = ignore,
+  empty = null,
 }: BoardCanvasProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const size = useElementSize(element);
@@ -331,6 +346,7 @@ export function BoardCanvas({
           onError={showError}
         />
       )}
+      {objects.length === 0 && !draft && !shapeDraft && empty}
       <RemoteCursors awareness={awareness} camera={camera} selfId={selfId} />
       {interactive && (
         <ZoomControls
