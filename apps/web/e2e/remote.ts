@@ -1,4 +1,8 @@
-import { e2eTarget } from '../../../scripts/e2e-target.mjs';
+import {
+  browserBypassHeaders,
+  e2eTarget,
+  requestBypassHeaders,
+} from '../../../scripts/e2e-target.mjs';
 
 /**
  * Running the realtime e2e against a deployed build (#67) instead of a local one:
@@ -14,13 +18,8 @@ export const remoteBaseUrl = process.env.E2E_BASE_URL
   ? e2eTarget(process.env.E2E_BASE_URL).origin
   : undefined;
 
-/**
- * Headers that let requests through Deployment Protection. The bypass cookie Vercel
- * sets in reply also covers the requests a page makes on its own, its sockets included.
- */
-export function bypassHeaders(): Record<string, string> {
-  const secret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
-  return secret
-    ? { 'x-vercel-protection-bypass': secret, 'x-vercel-set-bypass-cookie': 'true' }
-    : {};
-}
+const secret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+/** Deployment Protection headers for the browser contexts. */
+export const browserHeaders = browserBypassHeaders(secret);
+/** Deployment Protection headers for the runner's own requests (Node's `fetch`). */
+export const requestHeaders = requestBypassHeaders(secret);

@@ -1,5 +1,5 @@
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
-import { bypassHeaders, remoteBaseUrl } from './e2e/remote';
+import { browserHeaders, remoteBaseUrl } from './e2e/remote';
 
 const isCI = Boolean(process.env.CI);
 
@@ -69,7 +69,7 @@ const localProjects: PlaywrightTestConfig['projects'] = [
 const remoteProjects: PlaywrightTestConfig['projects'] = [
   {
     name: 'chromium',
-    use: { ...devices['Desktop Chrome'], extraHTTPHeaders: bypassHeaders() },
+    use: { ...devices['Desktop Chrome'], extraHTTPHeaders: browserHeaders },
     testMatch: /(^|\/)realtime\.spec\.ts$/,
   },
 ];

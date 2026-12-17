@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { bypassHeaders, remoteBaseUrl } from './remote';
+import { remoteBaseUrl, requestHeaders } from './remote';
 
 /**
  * Tests against the real gateway need a board in a real database: a local, migrated
@@ -25,8 +25,10 @@ export async function createBoard(): Promise<string> {
   if (remoteBaseUrl) {
     const response = await fetch(new URL('/api/boards', remoteBaseUrl), {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...bypassHeaders() },
+      headers: { 'content-type': 'application/json', ...requestHeaders },
       body: JSON.stringify({ name: slug }),
+      // A redirect here means protection or routing went wrong: report it, don't follow.
+      redirect: 'manual',
     });
     if (response.status !== 201) throw new Error(`creating ${slug}: HTTP ${response.status}`);
     return slug;

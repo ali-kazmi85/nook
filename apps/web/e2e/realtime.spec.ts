@@ -146,7 +146,7 @@ test('notes created at the same time both survive, for both (AC-03)', async ({ b
 for (const phone of [false, true]) {
   test(`edits made apart converge after a network loss, with the status ${
     phone ? 'dot at 390×844' : 'pill'
-  } going Live → Offline → Live (AC-07)`, async ({ browser }) => {
+  } going Live → Offline → (Reconnecting →) Live (AC-07)`, async ({ browser }) => {
     const slug = await createBoard();
     const alice = await joinBoard(browser, slug, { viewport: phone ? PHONE : DESKTOP });
     const bob = await joinBoard(browser, slug);
@@ -167,7 +167,13 @@ for (const phone of [false, true]) {
     const all = ['alice offline', 'before', 'bob while alice is away'];
     for (const page of [alice, bob]) await expect.poll(() => texts(page)).toEqual(all);
     await expectSameBoard(bob, alice);
-    expect(await statusesSinceLive(alice)).toEqual(['live', 'offline', 'live']);
+    // Back online, a new 1 s grace starts. A resync that takes longer (the round trip to
+    // a deployment far away, or a loaded machine: #108) shows Reconnecting until it
+    // syncs, as RT-10 intends. Never anything else, and it must end Live.
+    expect([
+      ['live', 'offline', 'live'],
+      ['live', 'offline', 'reconnecting', 'live'],
+    ]).toContainEqual(await statusesSinceLive(alice));
 
     // The server holds each edit once: a newcomer loads exactly the same board.
     const carol = await joinBoard(browser, slug);

@@ -30,3 +30,26 @@ export function e2eTarget(url) {
       `https://<project>-git-<branch>-<team>.vercel.app) or localhost, not ${url}`,
   );
 }
+
+/**
+ * Deployment Protection headers for the browser (Playwright's `extraHTTPHeaders`). The
+ * bypass cookie Vercel sets in reply (a 307 to the same URL, which the browser follows
+ * with the cookie) also covers the requests a page makes on its own, its sockets included.
+ * @param {string | undefined} secret `VERCEL_AUTOMATION_BYPASS_SECRET`
+ * @returns {Record<string, string>}
+ */
+export function browserBypassHeaders(secret) {
+  return secret
+    ? { 'x-vercel-protection-bypass': secret, 'x-vercel-set-bypass-cookie': 'true' }
+    : {};
+}
+
+/**
+ * Deployment Protection headers for the test runner's own requests (Node's `fetch`). No
+ * cookie request: Node has no cookie jar, so the 307 would repeat until fetch gives up.
+ * @param {string | undefined} secret `VERCEL_AUTOMATION_BYPASS_SECRET`
+ * @returns {Record<string, string>}
+ */
+export function requestBypassHeaders(secret) {
+  return secret ? { 'x-vercel-protection-bypass': secret } : {};
+}

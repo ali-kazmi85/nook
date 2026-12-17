@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { e2eTarget } from './e2e-target.mjs';
+import { browserBypassHeaders, e2eTarget, requestBypassHeaders } from './e2e-target.mjs';
 
 describe('realtime e2e target (E2E_BASE_URL)', () => {
   it.each([
@@ -30,5 +30,20 @@ describe('realtime e2e target (E2E_BASE_URL)', () => {
 
   it('refuses a value that is not a URL', () => {
     expect(() => e2eTarget('nook-dun-five.vercel.app')).toThrow();
+  });
+});
+
+describe('Deployment Protection bypass headers', () => {
+  it('asks for the bypass cookie only from the browser, which keeps cookies', () => {
+    expect(browserBypassHeaders('s3cret')).toEqual({
+      'x-vercel-protection-bypass': 's3cret',
+      'x-vercel-set-bypass-cookie': 'true',
+    });
+    expect(requestBypassHeaders('s3cret')).toEqual({ 'x-vercel-protection-bypass': 's3cret' });
+  });
+
+  it('sends nothing without a secret', () => {
+    expect(browserBypassHeaders(undefined)).toEqual({});
+    expect(requestBypassHeaders('')).toEqual({});
   });
 });
