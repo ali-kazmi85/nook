@@ -13,6 +13,12 @@ export const MAX_PRESENCE_STATE_BYTES = 128 * 1024;
 
 const objectId = z.string().min(1).max(64);
 
+/** The objects a participant has selected (RT-05). */
+export const selectionSchema = z.array(objectId).max(MAX_OBJECTS);
+
+/** The object whose text a participant is editing, or null (RT-05). */
+export const editingSchema = objectId.nullable();
+
 /** A tab's participant id (PRD 3.4): one person in two tabs of a board shares it. */
 export const participantIdSchema = z.string().regex(/^[\w-]{1,64}$/);
 
@@ -75,8 +81,8 @@ export const presenceStateSchema = z.looseObject({
   color: participantColorSchema.optional(),
   /** Null while the pointer is off the canvas (RT-03). */
   cursor: cursorSchema.nullable().optional(),
-  selection: z.array(objectId).max(MAX_OBJECTS).optional(),
-  editing: objectId.nullable().optional(),
+  selection: selectionSchema.optional(),
+  editing: editingSchema.optional(),
   drawing: drawingSchema.nullable().optional(),
 });
 

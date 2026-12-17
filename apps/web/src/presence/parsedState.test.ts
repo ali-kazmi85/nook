@@ -21,16 +21,33 @@ describe('parsedState', () => {
         color: sage,
         cursor: { x: 1, y: 2 },
         drawing,
+        selection: ['a', 'b'],
+        editing: 'b',
       }),
     ).toEqual({
       identity: { participantId: 'p-1', name: 'Ada', color: sage },
       color: sage,
       cursor: { x: 1, y: 2 },
       drawing,
+      selection: ['a', 'b'],
+      editing: 'b',
     });
     expect(
-      parsedState({ color: sage, cursor: { x: 'left' }, drawing: { points: [0, 0, 1] } }),
-    ).toEqual({ identity: null, color: sage, cursor: null, drawing: null });
+      parsedState({
+        color: sage,
+        cursor: { x: 'left' },
+        drawing: { points: [0, 0, 1] },
+        selection: ['a', 7],
+        editing: '',
+      }),
+    ).toEqual({
+      identity: null,
+      color: sage,
+      cursor: null,
+      drawing: null,
+      selection: [],
+      editing: null,
+    });
   });
 
   it('parses each state received once, however often it is read', () => {
