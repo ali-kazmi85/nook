@@ -101,15 +101,16 @@ test('a plain wheel or two-finger scroll pans without zooming', async ({ page })
 test('dragging pans with the middle button and with space held', async ({ page }) => {
   await openBoard(page);
 
-  await pointAt(page, 400, 300);
+  // Above the empty board's buttons (#18), which keep their presses.
+  await pointAt(page, 400, 150);
   await page.mouse.down({ button: 'middle' });
-  await pointAt(page, 450, 280);
+  await pointAt(page, 450, 130);
   await page.mouse.up({ button: 'middle' });
   await expect.poll(() => camera(page)).toEqual({ x: 50, y: -20, zoom: 1 });
 
   // A plain primary drag does not pan (that is for selection, T13).
   await page.mouse.down();
-  await pointAt(page, 500, 300);
+  await pointAt(page, 500, 150);
   await page.mouse.up();
   await expect.poll(() => camera(page)).toEqual({ x: 50, y: -20, zoom: 1 });
 
@@ -117,7 +118,7 @@ test('dragging pans with the middle button and with space held', async ({ page }
   await page.keyboard.down('Space');
   await expect(page.locator('[style*="cursor: grab;"]')).toHaveCount(1);
   await page.mouse.down();
-  await pointAt(page, 400, 400);
+  await pointAt(page, 400, 250);
   await page.mouse.up();
   await page.keyboard.up('Space');
   await expect.poll(() => camera(page)).toEqual({ x: -50, y: 80, zoom: 1 });

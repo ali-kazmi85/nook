@@ -5,8 +5,7 @@ import { AvatarStack, type Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { Logo } from '@/components/Logo';
 import { StatusDot, StatusPill } from '@/components/StatusPill';
-import { useToast } from '@/components/toaster';
-import { boardPath } from '@/router';
+import { useCopyBoardLink } from './useCopyBoardLink';
 import styles from './BoardTopBar.module.css';
 
 const ICON = { size: 18, strokeWidth: 1.75 } as const;
@@ -21,18 +20,7 @@ export interface BoardTopBarProps {
 
 /** The board's top bar (02-board-active.png): brand, title, sharing, presence, export. */
 export function BoardTopBar({ slug, title, status, participants }: BoardTopBarProps) {
-  const toast = useToast();
-
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}${boardPath(slug)}`);
-      toast.show('Link copied');
-    } catch {
-      toast.show("Couldn't copy the link. Copy it from the address bar instead.", {
-        tone: 'error',
-      });
-    }
-  }
+  const copyLink = useCopyBoardLink(slug);
 
   return (
     <header className={styles.bar}>

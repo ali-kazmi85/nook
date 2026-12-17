@@ -249,7 +249,8 @@ test('the arrow tool drags from start to end; the toolbar makes it dashed or a l
 test('a shape drag released over the tool rail still creates the shape', async ({ page }) => {
   await openBoard(page, 'shapes');
   await page.keyboard.press('r');
-  const start = await onBoard(page, 400, 300);
+  // Above the empty board's buttons (#18), which keep their presses.
+  const start = await onBoard(page, 400, 200);
   const rail0 = await toolButton(page, 'Eraser').boundingBox();
   if (!rail0) throw new Error('rail not visible');
   await page.mouse.move(start.x, start.y);

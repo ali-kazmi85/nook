@@ -204,7 +204,7 @@ test('Copy link puts the full board URL on the clipboard', async ({ page, contex
   await mockLookup(page, { displayName: 'हिन्दी टीम' });
   await openAsJoined(page, '/b/हिन्दी-टीम');
 
-  await page.getByRole('button', { name: 'Copy link' }).click();
+  await page.getByRole('banner').getByRole('button', { name: 'Copy link' }).click();
 
   await expect(toasts(page).getByRole('status')).toHaveText('Link copied');
   const copied = await page.evaluate(() => navigator.clipboard.readText());
@@ -257,7 +257,7 @@ test('fits a 375 px wide screen', async ({ page }) => {
   await expect(joinCard(page)).toBeVisible();
   await yourName(page).fill('Ali');
   await enter(page).click();
-  await expect(page.getByRole('button', { name: 'Copy link' })).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('button', { name: 'Copy link' })).toBeVisible();
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
