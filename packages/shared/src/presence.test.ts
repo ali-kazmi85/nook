@@ -75,6 +75,7 @@ describe('parsePresenceState', () => {
     const parse = (name: string) => parsePresenceState(JSON.stringify({ name }));
     expect(parse('x'.repeat(32))).toEqual({ name: 'x'.repeat(32) });
     expect(parse('Ada Lovelace 👩\u200D💻')).toBeDefined();
+    expect(parse('Ada ❤\uFE0F \u263A\uFE0E')).toBeDefined();
     // Markup is plain text to the schema; the UI renders it as text (see xss.gateway.spec.ts).
     expect(parse('<img src=x onerror=alert(1)>')).toBeDefined();
     for (const name of [
@@ -87,6 +88,20 @@ describe('parsePresenceState', () => {
       'Ad\u200Ba',
       'Ada\uFEFF',
       '\u2066Ada\u2069',
+      // Invisible characters that render as nothing (#24 review).
+      '\u3164',
+      'Ada\u3164',
+      '\u115F\u1160',
+      'A\uFFA0da',
+      'Ad\u2060a',
+      'Ada\u2064',
+      'Ada\u206A',
+      'Ada\u206F',
+      'Ada\u{E0001}',
+      'Ada\u{E007F}',
+      'A\u00ADda',
+      'A\u034Fda',
+      'A\u180Eda',
     ]) {
       expect(parse(name), JSON.stringify(name)).toBeUndefined();
     }

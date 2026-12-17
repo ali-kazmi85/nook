@@ -98,9 +98,16 @@ export function boardDisplayName(input: string): string {
     .trim();
 }
 
-/** Strips control characters, trims, and enforces 1–32 characters (ADR-007). */
+/**
+ * Invisible characters a display name drops (#24): every default ignorable (Hangul
+ * fillers, word joiner, invisible operators, tag characters, soft hyphen, CGJ, Mongolian
+ * vowel separator, …) but ZWJ and the text/emoji variation selectors, which emoji need.
+ */
+const IGNORABLE_EXCEPT_EMOJI = /(?!\u200D|\uFE0E|\uFE0F)\p{Default_Ignorable_Code_Point}/gu;
+
+/** Strips control and invisible characters, trims, and enforces 1–32 characters (ADR-007). */
 export function validateDisplayName(input: string): ValidateDisplayNameResult {
-  const name = input.replace(UNSAFE_DISPLAY_CHARS, '').trim();
+  const name = input.replace(UNSAFE_DISPLAY_CHARS, '').replace(IGNORABLE_EXCEPT_EMOJI, '').trim();
   if (name.length === 0) return { ok: false, reason: 'empty' };
   if (codePointLength(name) > DISPLAY_NAME_MAX_LENGTH) return { ok: false, reason: 'too-long' };
   return { ok: true, name };
