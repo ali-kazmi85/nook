@@ -8,17 +8,23 @@ description: Nook software factory. Pick the next available backlog task (GitHub
 You are the **coordinator**. One run takes **exactly one** issue from backlog to merged PR, then stops.
 You don't write application code. The **`builder`** subagent does that, starting fresh each task, so quality doesn't degrade as a loop session grows. You own: picking the task, branching, launching the `builder`, `qa` and `reviewer` subagents, routing findings back to the builder, and shipping.
 Keep your own context lean. Don't read source files or diffs yourself. Rely on the subagents' reports.
+Throughout the run, keep a short **friction log**: each event that cost a round, an attempt or a relaunch, with one line on what happened. It feeds step 5b.
 
 ## 0. Preflight
 - `git status --porcelain` must be empty. If there's unknown dirt, stop and report it. Don't discard work.
 - `git checkout main && git pull --ff-only`.
+- **File approved proposals.** Read the pinned tracker: `gh issue list --label factory:proposals --state open --json number,body`. For each ticked row (`- [x] **R<id>** …`) under *Pending*:
+  - `gh issue create --label factory,factory:p<n>[,area:factory] --title "<title>" --body …`. Use the `→ p<n>` override if the line has one, otherwise the suggested priority. Add `area:factory` for `process` items. The body says `**Depends on:** none`, what to change, the evidence sub-bullets, and acceptance criteria that would show the friction is gone. End it with `From proposal R<id> in #<tracker>.`
+  - Remove the row from *Pending*.
+  - Move any row whose title is struck through (`~~…~~`) to *Rejected*, keeping just its id and title.
+  - Write the body back once (`gh issue edit <tracker> --body-file …`), and list the filed issues in the run report.
 
 ## 1. Pick the task
 Run `./factory/next.sh` and act on `status`:
 - `resume` → find the existing branch `t/<n>-*` (`git branch -a --list '*t/<n>-*'`) and check it out, or create one if none exists. Read the issue comments for progress notes to pass to the builder.
 - `ready` → `gh issue edit <n> --add-label factory:in-progress`, then `git checkout -b t/<n>-<short-slug>`.
 - `empty` → report "Backlog complete". If under `/loop`, **end the loop**. Stop.
-- `blocked` → list each open issue and why it's waiting (blocked label or unmet deps). Report it, end the loop if under `/loop`, and stop.
+- `blocked` → list each open issue and why it's waiting (blocked, triage or needs-human-merge label, or unmet deps). Report it, end the loop if under `/loop`, and stop.
 
 ## 2. Build: launch a fresh `builder`
 Launch the `builder` subagent (a **new** instance every task) with: the issue number, the branch name, and any progress notes from a resumed run. Instruct it to implement the issue and report in its format. **Keep its agent id/name.** Follow-up fixes go back to this same builder, so it keeps its context.
@@ -68,6 +74,10 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
   - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot. All-on-screen FPS is usually 38 to 59 for the same code, and occasionally as low as 29 on a slow runner. Playwright already retries once on CI (`retries: 1`), so a failure means two slow samples on the same runner. First re-run the failed job once on a fresh runner (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
   - **Anything else:** send the logs to the builder, push its fix, and watch again.
   - Max 3 attempts (a perf re-run counts), then **Blocked**.
+- **Factory changes wait for a human.** If the branch touches the factory itself (`git diff --name-only origin/main...HEAD | grep -E '^(\.claude/|factory/|\.github/|CLAUDE\.md$|docs/factory\.md$)'` prints anything), don't merge. Instead:
+  - `gh pr edit --add-label factory:needs-human-merge`, and add a PR comment listing the factory files it changes.
+  - `gh issue edit <n> --add-label factory:needs-human-merge --remove-label factory:in-progress`.
+  - `git checkout main`, skip **4b**, and go to step 5. The report says the PR awaits a human merge. `next.sh` skips the issue until the merge closes it.
 - `gh pr merge --squash --delete-branch`.
 - `gh issue edit <n> --remove-label factory:in-progress` (the merge closes the issue).
 - `git checkout main && git pull --ff-only`.
@@ -88,10 +98,37 @@ Print a short summary: the task, PR link, review rounds, QA result, CI attempts,
 
 **Triage digest:** if 5 or more issues are labelled `factory:triage` (`gh issue list --label factory:triage --state open`), add a digest to the report. Give one line per issue: what it is in plain words, and your recommendation (promote with a priority, keep, or close). The user promotes them in batches. Don't change triage labels yourself.
 
+### 5b. Reflect (only after friction)
+Skip this step if the friction log is empty. Friction is any of these:
+- more than one review round
+- a QA `FAIL`
+- a gate sent back to the builder
+- a CI attempt beyond the first (a perf re-run counts)
+- a verifier report discarded or a builder relaunched
+- a **Blocked** run
+- a production incident
+
+Otherwise, propose **at most 3** improvements that would have prevented or shortened this run's friction. Use only what's already in your context: the friction log and the subagents' reports. Don't read code to find more.
+- **Kinds:**
+  - `process` changes the factory itself: the skill, agent definitions, `next.sh`, CI, or how issues are written.
+  - `code-health` changes app code or test infra, so that a recurring finding or setup cost goes away. Examples: a shared helper, a lint rule, a test fixture, a local-services script.
+- **Every proposal cites evidence** from this run: the finding, round or attempt it cost. Don't propose anything speculative. Don't propose changes to ADRs or product decisions. Don't propose anything that loosens a gate (fewer rounds, softer review or QA, skipping tests) unless the evidence shows the gate caught nothing real.
+- **Score it:**
+  - Severity: **S1** means it could ship something wrong or break the factory. **S2** wastes rounds, CI attempts or tokens. **S3** is friction or polish.
+  - Value: high, med or low, from how often it happens × what it costs.
+  - Effort: S, M or L.
+  - Suggested priority: **p1** for S1, or for S2 seen 3+ times. **p3** for S3. **p2** otherwise.
+- **Update the tracker** (the pinned issue labelled `factory:proposals`):
+  - If a pending row describes the same problem, bump its `seen` count, add this run's evidence as a sub-bullet, and raise its suggested priority if the rule above now says so.
+  - Skip anything that matches a *Rejected* row.
+  - Otherwise, add a row under *Pending* with the next free `R<id>`: `- [ ] **R<id>** · <kind> · S<n> · value <v> · effort <e> · suggested p<n> · seen 1× · <title>`, with evidence sub-bullets (`#<issue>: …`).
+  - Write the body back once with `gh issue edit <tracker> --body-file …`. Never tick a box yourself.
+- Add one line per proposal to the run report: new or bumped, with its id and title.
+
 Then stop. Under `/loop`, the next iteration picks up the next task with a fresh builder.
 
 ## Blocked
 1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
 2. `gh issue comment <n>` stating exactly what's needed (a decision with options, a secret name, an account action, or unresolved findings) and what's done so far.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
-4. `git checkout main`, report it, and stop. The next run will pick another task.
+4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.

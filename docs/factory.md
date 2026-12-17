@@ -9,8 +9,9 @@ Claude Code builds Nook one backlog task at a time. The main session acts as a t
 | Constitution | `CLAUDE.md` | Stack, rules and conventions loaded by every run |
 | Specs | `context/nook-prd.md`, `docs/design/*.png`, `docs/design-system.md`, `docs/architecture.md` | What to build, how it looks, and decisions already made (ADRs) |
 | Backlog | GitHub Issues labeled `factory` (source: `factory/backlog.md`) | Tasks with acceptance criteria and `**Depends on:** #n` lines |
-| Picker | `factory/next.sh` (tests: `factory/next.test.sh`) | Deterministic choice: resume in-progress work, otherwise the highest-priority open task whose deps are closed, lowest number first within a priority |
-| Coordinator | `.claude/skills/next-task/SKILL.md` | The procedure: pick → builder → QA + review → PR → CI → merge. It writes no code |
+| Picker | `factory/next.sh` (tests: `factory/next.test.sh`) | Deterministic choice: resume in-progress work, otherwise the highest-priority open task whose deps are closed, lowest number first within a priority. Skips blocked, triage and needs-human-merge issues |
+| Coordinator | `.claude/skills/next-task/SKILL.md` | The procedure: pick → builder → QA + review → PR → CI → merge → reflect (only after friction). It writes no code |
+| Proposals tracker | The pinned issue labelled `factory:proposals` | Improvements proposed by runs that hit friction, waiting for a human to approve or reject them. See [Reflection](#reflection) |
 | Builder | `.claude/agents/builder.md` | Fresh subagent per task. Implements the issue with tests until the gates pass, runs a self-check of common review findings, and fixes findings routed back to it. It never pushes or merges |
 | Reviewer | `.claude/agents/reviewer.md` | Independent diff review against the issue, CLAUDE.md and ADRs, in its own worktree. Later rounds review only the changes since its last review |
 | QA | `.claude/agents/qa.md` | Drives the real app (multi-context for realtime) from its own worktree and build folder, and compares with the design PNGs. Rounds after the first re-test only what failed or changed, plus a smoke test. The approved SHA always gets one full QA before shipping |
@@ -34,6 +35,9 @@ Watch progress on the GitHub issues and PRs. Each issue gets the `factory:in-pro
 - `factory:in-progress`: claimed by a run. If a run dies, the next run resumes it.
 - `factory:blocked`: needs a human. The issue comment says what's needed. Fix it, then remove the label.
 - `factory:triage`: an out-of-scope finding a run filed. Review it, then either remove `factory:triage` (optionally adding a priority) to queue it, or close it. Each run's report includes a triage digest once 5 or more are waiting.
+- `factory:needs-human-merge`: the PR changes the factory itself. CI and review have passed; a human reviews and merges it. The picker skips the issue until the merge closes it.
+- `factory:proposals`: only the pinned proposals tracker. It isn't a task.
+- `area:factory`: the task changes the factory itself (filed from a `process` proposal).
 - `factory:p1` / `factory:p2` / `factory:p3`: priority. `p1` runs before everything else that's ready, and `p3` runs last. Unlabelled counts as `p2`. Within a priority, lower issue numbers run first.
 
 ## Steering
@@ -44,6 +48,20 @@ Watch progress on the GitHub issues and PRs. Each issue gets the `factory:in-pro
 - **Change a decision:** edit or add an ADR in `docs/architecture.md` on `main`. Every run reads it.
 - **Pause:** stop the loop (Esc / Ctrl-C), or add `factory:blocked` to the next issue.
 - **Re-seed from the backlog file:** `node factory/sync-issues.mjs`. It's idempotent and only creates tasks that are missing.
+
+## Reflection
+
+A run that hit friction ends with a short reflection. Friction means more than one review round, a QA failure, a gate sent back, a CI retry, a discarded verifier report or relaunched builder, a blocked run, or a production incident. Clean runs skip it.
+
+The coordinator proposes up to 3 improvements, using only what the run already produced: the subagents' reports and its own log of what went wrong. Each proposal is one of two kinds:
+- **process:** changes the factory itself, such as the skill, agent definitions, picker, CI or how issues are written.
+- **code-health:** removes a recurring cost, such as the same review finding showing up across tasks or repeated local setup.
+
+Each proposal has evidence from the run, a severity (S1 could ship something wrong or break the factory, S2 wastes rounds or tokens, S3 is polish), a value, an effort and a suggested priority. Proposals go to the pinned `factory:proposals` issue. A problem that comes up again bumps the existing row's `seen` count instead of adding a new row, and an S2 seen 3 or more times is suggested as p1.
+
+**Your part:** tick a proposal to approve it. Add `→ p1` (or `p2`, `p3`) to override its priority. Strike the title through (`~~title~~`) to reject it, and it won't be proposed again. At its next preflight, a run files approved proposals as `factory` issues with that priority.
+
+**Who merges:** code-health tasks run and merge like any other task. A task whose branch touches `.claude/`, `factory/`, `.github/`, `CLAUDE.md` or `docs/factory.md` gets its PR opened, reviewed and run through CI. Then it's labelled `factory:needs-human-merge` and left for you to merge. The factory never changes its own rules or gates without a human seeing it.
 
 ## Safety and verification
 
@@ -57,3 +75,4 @@ Even with an autonomous loop, these need you, and the factory will label the iss
 - Account or billing actions (Vercel, Neon, Upstash, GitHub settings).
 - The T04 spike outcome, if it recommends moving the gateway off Vercel.
 - Any change to an accepted ADR that the factory proposes but can't justify within the task.
+- Approving proposals in the pinned tracker, and merging PRs labelled `factory:needs-human-merge`. These don't stop the loop.
