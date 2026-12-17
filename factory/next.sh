@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Picks the next factory task deterministically.
 # Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"...","criteria":true|false}
-#   criteria (resume/ready only) - the body has an acceptance-criteria heading
-#             ("## Acceptance criteria" or "**Acceptance criteria**") followed by a list item.
-#             false means the builder must post proposed criteria before building.
+#   criteria (resume/ready only) - a hint: the body has a line starting with "Acceptance criteria"
+#             (optionally as a #-heading or in bold) directly followed by a list item. The builder
+#             makes the final call, since a section in an unusual format can read as false.
 #   resume  - an issue is already labeled factory:in-progress (a previous run didn't finish)
 #   ready   - highest-priority open factory issue (factory:p1 > p2 > p3; unlabeled = p2),
 #             lowest number first within a priority, not blocked, awaiting triage or
@@ -19,7 +19,7 @@ closed=$(gh issue list --label factory --state closed --limit 300 --json number 
 jq -c --argjson closed "$closed" '
   def labels: [.labels[].name];
   def prio: (labels | if index("factory:p1") then 1 elif index("factory:p3") then 3 else 2 end);
-  def criteria: (.body // "") | test("(?m)^(#{1,6}[ \\t]*|\\*\\*)acceptance criteria(\\*\\*)?[ \\t:]*\\r?\\n\\s*([-*]|[0-9]+\\.)[ \\t]+\\S"; "i");
+  def criteria: (.body // "") | test("(?m)^(#{1,6}[ \\t]*|\\*\\*)?acceptance criteria\\b[^\\n]*\\n\\s*([-*+]|[0-9]+[.)])[ \\t]+\\S"; "i");
   def deps: ((.body | capture("(?m)^\\*\\*Depends on:\\*\\*(?<d>.*)$").d // "") | [scan("#([0-9]+)")[] | tonumber]);
   (sort_by(.number)) as $open
   | ($open | map(select(labels | index("factory:in-progress"))) | first) as $wip

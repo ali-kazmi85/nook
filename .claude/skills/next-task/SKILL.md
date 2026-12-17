@@ -20,19 +20,22 @@ Throughout the run, keep a short **friction log**: each event that cost a round,
   - Write the body back once (`gh issue edit <tracker> --body-file …`), and list the filed issues in the run report.
 
 ## 1. Pick the task
-Run `./factory/next.sh` and act on `status`. For `resume` and `ready`, also note `criteria`: `false` means the issue body has no acceptance-criteria section, so the builder writes them first (step 2).
+Run `./factory/next.sh` and act on `status`. For `resume` and `ready`, also note `criteria`: `false` means the picker found no acceptance-criteria section in the issue body. It's a hint for the builder, which makes the final call (step 2).
 - `resume` → find the existing branch `t/<n>-*` (`git branch -a --list '*t/<n>-*'`) and check it out, or create one if none exists. Read the issue comments for progress notes to pass to the builder.
 - `ready` → `gh issue edit <n> --add-label factory:in-progress`, then `git checkout -b t/<n>-<short-slug>`.
 - `empty` → report "Backlog complete". If under `/loop`, **end the loop**. Stop.
 - `blocked` → list each open issue and why it's waiting (blocked, triage or needs-human-merge label, or unmet deps). Report it, end the loop if under `/loop`, and stop.
 
 ## 2. Build: launch a fresh `builder`
-Launch the `builder` subagent (a **new** instance every task) with: the issue number, the branch name, `criteria` from the picker, and any progress notes from a resumed run. If `criteria` is `false`, tell it to post proposed acceptance criteria on the issue before writing any code, or to report `BLOCKED` if they need a product decision. Instruct it to implement the issue and report in its format. **Keep its agent id/name.** Follow-up fixes go back to this same builder, so it keeps its context.
+Launch the `builder` subagent (a **new** instance every task) with: the issue number, the branch name, `criteria` from the picker, and any progress notes from a resumed run. If `criteria` is `false`, tell it to post proposed acceptance criteria on the issue before writing any code, unless the issue already has its own section or a `## Proposed acceptance criteria` comment. Instruct it to implement the issue and report in its format. **Keep its agent id/name.** Follow-up fixes go back to this same builder, so it keeps its context.
 
 Act on its report:
 - `STATUS: BLOCKED` → go to **Blocked** with its `BLOCKED_REASON`.
 - `STATUS: DONE` but a gate isn't `pass` (or e2e is `not run` without a good reason) → send it back once: "gates must pass". Still failing → **Blocked**.
-- `STATUS: DONE` but its `CRITERIA` don't match the criteria at its `CRITERIA_SOURCE` one for one (or, when `criteria` was `false`, `CRITERIA_SOURCE` isn't the URL of a `## Proposed acceptance criteria` comment) → send it back once: "report against the written criteria". Still not → **Blocked**.
+- `STATUS: DONE` but the criteria weren't written down first → send it back once: "report against the written criteria". Still not → **Blocked**. Check:
+  - `CRITERIA_SOURCE` is `issue` only if the issue body really has an acceptance-criteria section. Otherwise it's the URL of a `## Proposed acceptance criteria` comment.
+  - `CRITERIA` match the criteria at that source one for one.
+  - For a comment, the first (not `(amended)`) proposed-criteria comment was created before the branch's first commit. Compare its `created_at` (`gh api repos/{owner}/{repo}/issues/<n>/comments --jq '.[] | select(.body | startswith("## Proposed acceptance criteria")) | .created_at'`, first line) with `git log --reverse --format=%cI main..HEAD | head -1`.
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
 
 ## 3. Verify: QA and review (max 3 rounds)
