@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { getObjectsMap, getObjectText, updateObject } from '@nook/shared';
+import { deleteObjects, getObjectsMap, getObjectText, updateObject } from '@nook/shared';
 import { count, eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, type DbHandle } from '../db/client';
-import { createBoardIfAbsent, loadBoardState } from '../db/repository';
-import { boardSnapshots, boardUpdates } from '../db/schema';
+import { appendUpdate, createBoardIfAbsent, loadBoardState } from '../db/repository';
+import { boardSnapshots, boardUpdates, boards } from '../db/schema';
 import { testDatabaseUrl } from '../db/test-database';
 import { addNote, noteTexts } from '../test/board';
 import { localRedisUrl } from '../test/redis';
 import { serveGateway, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { Redis } from 'ioredis';
+import { compactIdleBoards, createDbIdleCompactor } from '../cron/compact-idle';
 import { createRedisBus, createRedisBusFromClients, type Bus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import { createDbStore } from './store';
@@ -388,6 +389,132 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     expect(snapshot).toBeDefined();
     await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(noteTexts(a.doc)));
     expect(noteTexts(a.doc)).toHaveLength(6);
+  });
+
+  /** Everything on the board, as plain values: objects with their text, and the doc's clocks. */
+  function boardContent(doc: Y.Doc) {
+    const objects = Object.fromEntries(
+      [...getObjectsMap(doc).entries()].map(([id, map]) => [
+        id,
+        { ...map.toJSON(), text: getObjectText(doc, id)?.toString() },
+      ]),
+    );
+    return { objects, stateVector: Array.from(Y.encodeStateVector(doc)) };
+  }
+
+  async function storedContent(boardId: string) {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, (await loadBoardState(handle.db, boardId)).update);
+    return boardContent(doc);
+  }
+
+  /** Waits until both clients and the store hold the same content, and returns it. */
+  async function settled(boardId: string, a: YClient, b: YClient) {
+    await vi.waitFor(() => expect(boardContent(b.doc)).toEqual(boardContent(a.doc)));
+    const content = boardContent(a.doc);
+    await vi.waitFor(async () => expect(await storedContent(boardId)).toEqual(content));
+    return content;
+  }
+
+  /** Creates notes on two clients, then modifies them: moves, recolors, retypes, deletes. */
+  async function createAndModify(boardId: string, a: YClient, b: YClient) {
+    const notes = ['one', 'two', 'three'].map((text, i) => addNote(a.doc, text, i * 50));
+    notes.push(addNote(b.doc, 'four'));
+    await a.until(() => noteTexts(a.doc).length === 4);
+    await b.until(() => noteTexts(b.doc).length === 4);
+    updateObject(a.doc, notes[0] as string, { x: 400, color: 'sage' });
+    getObjectText(b.doc, notes[3] as string)?.insert(4, ', edited');
+    deleteObjects(a.doc, [notes[1] as string]);
+    await settled(boardId, a, b);
+    return notes;
+  }
+
+  async function snapshotOf(boardId: string) {
+    const [row] = await handle.db
+      .select()
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, boardId));
+    return row;
+  }
+
+  it('AC-06: a new user restores identical content after all leave, across a gateway compaction (#23)', async () => {
+    const { id, slug } = await board();
+    const background: Promise<unknown>[] = [];
+    const server = await instance({ compactAfter: 5, waitUntil: (p) => void background.push(p) });
+    const a = await joined(server, slug);
+    const b = await joined(server, slug);
+
+    const notes = await createAndModify(id, a, b);
+    await vi.waitFor(() => expect(background.length).toBeGreaterThan(0));
+    await Promise.all(background);
+    // Edits after the compaction land in the tail, on top of the snapshot.
+    updateObject(b.doc, notes[2] as string, { y: 250 });
+    addNote(a.doc, 'after compaction');
+    const expected = await settled(id, a, b);
+    expect((await snapshotOf(id))?.uptoSeq).toBeGreaterThan(0);
+    expect((await loadBoardState(handle.db, id)).tail).toBeGreaterThan(0);
+
+    await a.disconnect();
+    await b.disconnect();
+    await server.close();
+
+    const late = await joined(await instance(), slug);
+    expect(boardContent(late.doc)).toEqual(expected);
+    expect(noteTexts(late.doc)).toEqual(['after compaction', 'four, edited', 'one', 'three']);
+  });
+
+  it('AC-06: a new user restores identical content after the daily idle compaction (#23)', async () => {
+    const { id, slug } = await board();
+    const server = await instance();
+    const a = await joined(server, slug);
+    const b = await joined(server, slug);
+    await createAndModify(id, a, b);
+    const expected = boardContent(a.doc);
+    await a.disconnect();
+    await b.disconnect();
+    await server.close();
+
+    // Long idle, so it's the first board the job picks.
+    await handle.db
+      .update(boards)
+      .set({ updatedAt: new Date('2000-01-01T00:00:00Z') })
+      .where(eq(boards.id, id));
+    const result = await compactIdleBoards(createDbIdleCompactor(handle.db), () => undefined, {
+      maxBoards: 1,
+    });
+    expect(result).toMatchObject({ boards: 1, failed: 0 });
+    expect(result.rows).toBeGreaterThan(0);
+    expect(await storedRows(id)).toBe(0);
+    expect((await snapshotOf(id))?.uptoSeq).toBeGreaterThan(0);
+
+    const late = await joined(await instance(), slug);
+    expect(boardContent(late.doc)).toEqual(expected);
+  });
+
+  it('loads a board past a corrupt stored update and logs persist_corrupt (#23)', async () => {
+    const { id, slug } = await board();
+    const first = await instance();
+    const a = await joined(first, slug);
+    addNote(a.doc, 'before');
+    await vi.waitFor(async () => expect(await storedRows(id)).toBe(1));
+    const corrupt = await appendUpdate(handle.db, id, new Uint8Array([0xff, 0xff, 0xff]));
+    addNote(a.doc, 'after');
+    await vi.waitFor(async () => expect(await storedRows(id)).toBe(3));
+    await a.disconnect();
+    await first.close();
+
+    const events: Record<string, unknown>[] = [];
+    const late = await joined(await instance({ log: (e) => events.push(e) }), slug);
+
+    expect(noteTexts(late.doc)).toEqual(['after', 'before']);
+    expect(events).toContainEqual(
+      expect.objectContaining({ event: 'persist_corrupt', board: id, seq: corrupt }),
+    );
+    expect(events.some((e) => e.event === 'board_load_fail')).toBe(false);
+    addNote(late.doc, 'still editable');
+    await vi.waitFor(async () =>
+      expect(await storedTexts(id)).toEqual(['after', 'before', 'still editable']),
+    );
   });
 
   it('delivers updates to a client on another instance in < 200 ms at P95', async () => {
