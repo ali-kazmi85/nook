@@ -94,7 +94,7 @@ function parses(update: Uint8Array): boolean {
   }
 }
 
-async function readState(db: Db, boardId: string): Promise<BoardState> {
+async function readState(db: Db, boardId: string): Promise<BoardState & { since: number }> {
   const [snapshot] = await db
     .select({ state: boardSnapshots.state, uptoSeq: boardSnapshots.uptoSeq })
     .from(boardSnapshots)
@@ -105,21 +105,38 @@ async function readState(db: Db, boardId: string): Promise<BoardState> {
     .from(boardUpdates)
     .where(and(eq(boardUpdates.boardId, boardId), gt(boardUpdates.seq, since)))
     .orderBy(asc(boardUpdates.seq));
-  // A tail row that doesn't parse would make the merge throw and the board unloadable,
-  // so it's left out and reported instead.
-  const parts = snapshot ? [snapshot.state] : [];
-  const corrupt: number[] = [];
-  for (const row of tail) {
-    if (parses(row.update)) parts.push(row.update);
-    else corrupt.push(row.seq);
-  }
+  const base = snapshot ? [snapshot.state] : [];
+  const { update, corrupt } = mergeSkippingCorrupt(base, tail);
   return {
-    update: Y.mergeUpdates(parts),
+    update,
+    since,
     seq: tail.at(-1)?.seq ?? since,
     tail: tail.length,
     tailBytes: tail.reduce((sum, r) => sum + r.update.byteLength, 0),
     corrupt,
   };
+}
+
+/**
+ * Merges the snapshot and the tail. A tail row that doesn't parse would make the merge
+ * throw and the board unloadable, so when it throws, rows are checked one by one and the
+ * ones that don't parse are left out and reported. Normal loads parse each row once.
+ */
+function mergeSkippingCorrupt(
+  base: Uint8Array[],
+  tail: { seq: number; update: Uint8Array }[],
+): { update: Uint8Array; corrupt: number[] } {
+  try {
+    return { update: Y.mergeUpdates([...base, ...tail.map((r) => r.update)]), corrupt: [] };
+  } catch {
+    const parts = [...base];
+    const corrupt: number[] = [];
+    for (const row of tail) {
+      if (parses(row.update)) parts.push(row.update);
+      else corrupt.push(row.seq);
+    }
+    return { update: Y.mergeUpdates(parts), corrupt };
+  }
 }
 
 /**
@@ -139,14 +156,14 @@ export async function loadBoardState(db: Db, boardId: string): Promise<BoardStat
  * compacted rows, in one transaction (ADR-004). The board row lock is the per-board
  * lock that makes this safe alongside appends: it's transaction-scoped, so it holds on
  * any driver that runs the transaction on one session (node-postgres, Neon's
- * WebSocket Pool). Corrupt tail rows are left out of the snapshot but not deleted, so
- * they stay available for inspection; the snapshot's `upto_seq` covers them, so loads
- * never read them again.
+ * WebSocket Pool). Corrupt tail rows are left out of the snapshot and never deleted, by
+ * this run or later ones, so they stay available for inspection; the snapshot's
+ * `upto_seq` covers them, so loads never read them again.
  */
 export async function compact(db: Db, boardId: string): Promise<CompactResult> {
   return db.transaction(async (tx) => {
     await tx.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId)).for('update');
-    const { update, seq, tail, corrupt } = await readState(tx, boardId);
+    const { update, since, seq, tail, corrupt } = await readState(tx, boardId);
     if (tail === 0) return { rows: 0, corrupt };
     await tx
       .insert(boardSnapshots)
@@ -155,15 +172,15 @@ export async function compact(db: Db, boardId: string): Promise<CompactResult> {
         target: boardSnapshots.boardId,
         set: { state: update, uptoSeq: seq, updatedAt: sql`now()` },
       });
-    await tx
-      .delete(boardUpdates)
-      .where(
-        and(
-          eq(boardUpdates.boardId, boardId),
-          lte(boardUpdates.seq, seq),
-          ...(corrupt.length > 0 ? [notInArray(boardUpdates.seq, corrupt)] : []),
-        ),
-      );
+    await tx.delete(boardUpdates).where(
+      and(
+        eq(boardUpdates.boardId, boardId),
+        // Only this run's range: corrupt rows kept by earlier runs sit at or below `since`.
+        gt(boardUpdates.seq, since),
+        lte(boardUpdates.seq, seq),
+        ...(corrupt.length > 0 ? [notInArray(boardUpdates.seq, corrupt)] : []),
+      ),
+    );
     return { rows: tail, corrupt };
   });
 }

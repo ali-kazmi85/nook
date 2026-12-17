@@ -296,11 +296,83 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     expect(after.corrupt).toEqual([]);
     expect(contentOf(docFrom(after.update))).toEqual(contentOf(doc));
     // Kept for inspection, below the snapshot.
-    const kept = await handle.db
-      .select({ seq: boardUpdates.seq })
-      .from(boardUpdates)
-      .where(eq(boardUpdates.boardId, board.id));
-    expect(kept.map((r) => r.seq).sort((a, b) => a - b)).toEqual([garbage, truncated]);
+    const kept = async () =>
+      (
+        await handle.db
+          .select({ seq: boardUpdates.seq })
+          .from(boardUpdates)
+          .where(eq(boardUpdates.boardId, board.id))
+      )
+        .map((r) => r.seq)
+        .sort((a, b) => a - b);
+    expect(await kept()).toEqual([garbage, truncated]);
+
+    // A later compaction deletes only its own range, so the kept rows survive it.
+    doc.getMap(META_KEY).set('title', 'Later');
+    await appendUpdate(handle.db, board.id, updates.at(-1) as Uint8Array);
+    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [] });
+    expect(await kept()).toEqual([garbage, truncated]);
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
+  });
+
+  it('skips a corrupt row in the middle of the tail and keeps the rows after it (#23)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('mid'), 'Mid');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    const [first, ...rest] = updates;
+    await appendUpdate(handle.db, board.id, first as Uint8Array);
+    const corrupt = await appendUpdate(handle.db, board.id, new Uint8Array(32).fill(0xff));
+    for (const u of rest) await appendUpdate(handle.db, board.id, u);
+
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.corrupt).toEqual([corrupt]);
+    expect(state.tail).toBe(updates.length + 1);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
+  });
+
+  /** Holds the board row lock from another session while `run` starts; returns its promise. */
+  async function whileRowLocked<T>(boardId: string, run: () => Promise<T>) {
+    const holder = new pg.Client({ connectionString: databaseUrl });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM boards WHERE id = $1 FOR UPDATE', [boardId]);
+      let settled = false;
+      const pending = run().finally(() => (settled = true));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const blocked = !settled;
+      await holder.query('COMMIT');
+      return { blocked, result: await pending };
+    } finally {
+      await holder.end();
+    }
+  }
+
+  it('appendUpdate waits for the board row lock (ADR-004)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('append-lock'), 'Lock');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+
+    const { blocked, result } = await whileRowLocked(board.id, () =>
+      appendUpdate(handle.db, board.id, updates[0] as Uint8Array),
+    );
+
+    expect(blocked).toBe(true);
+    expect(result).toBeGreaterThan(0);
+  });
+
+  it('compact waits for the board row lock (ADR-004)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('compact-lock'), 'Lock');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    for (const u of updates) await appendUpdate(handle.db, board.id, u);
+
+    const { blocked, result } = await whileRowLocked(board.id, () => compact(handle.db, board.id));
+
+    expect(blocked).toBe(true);
+    expect(result.rows).toBe(updates.length);
   });
 
   it('appends advance last_seq and updated_at; compaction changes neither (#23)', async () => {
