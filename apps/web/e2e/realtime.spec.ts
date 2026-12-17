@@ -1,4 +1,4 @@
-import { participantColors, type BoardObject } from '@nook/shared';
+import { participantColors } from '@nook/shared';
 import {
   expect,
   test,
@@ -7,25 +7,23 @@ import {
   type Page,
   type WebSocketRoute,
 } from '@playwright/test';
-import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
+import { boardObjects as objects, boardPersisted as persisted } from './boardState';
+import { canCreateBoards, createBoard, NO_DB_REASON } from './database';
 import { strokeFills } from './penBoard';
 
 /**
  * The sync provider (#20) and presence (#21) against the real gateway: every
- * participant is its own browser context, connected through the Vite proxy (AC-02,
+ * participant is its own browser context, connected through the Vite proxy, or
+ * straight to a deployed build with `E2E_BASE_URL` (#67, `e2e/remote.ts`) (AC-02,
  * AC-03, AC-04, AC-05, AC-07, RT-03, RT-04, RT-06, RT-07, RT-10).
  */
 
-test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
+test.skip(!canCreateBoards && !process.env.CI, NO_DB_REASON);
 // One test at a time: the gateway allows 16 open sockets per IP, and every
 // participant here is a socket from the same machine.
 test.describe.configure({ mode: 'default' });
 
-interface TestHooks {
-  objects(): BoardObject[];
-  persisted(): Promise<void>;
-}
-type HookedWindow = Window & { __nookTest: TestHooks; __statusLog: string[] };
+type StatusWindow = Window & { __statusLog: string[] };
 
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -35,15 +33,11 @@ const pill = (page: Page) => page.getByRole('banner').getByRole('status');
 const dot = (page: Page) =>
   page.getByRole('banner').getByRole('img', { name: /^(Live|Reconnecting|Offline)$/ });
 
-const objects = (page: Page) =>
-  page.evaluate(() => (window as unknown as HookedWindow).__nookTest.objects());
-const persisted = (page: Page) =>
-  page.evaluate(() => (window as unknown as HookedWindow).__nookTest.persisted());
 const texts = async (page: Page) =>
   (await objects(page)).map((o) => ('text' in o ? o.text : o.type)).sort();
 /** The statuses the top bar has shown since it first said Live (how fast that was varies). */
 const statusesSinceLive = async (page: Page) => {
-  const log = await page.evaluate(() => (window as unknown as HookedWindow).__statusLog);
+  const log = await page.evaluate(() => (window as unknown as StatusWindow).__statusLog);
   return log.slice(log.indexOf('live'));
 };
 

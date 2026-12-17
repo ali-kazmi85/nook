@@ -3,11 +3,7 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import type * as Y from 'yjs';
 import { exposeBoardForTests, exposePersistenceForTests } from '@/canvas/testHooks';
 import { BoardDocSession, type BoardDoc, type DocAttachment } from './boardDocSession';
-
-/** IndexedDB database holding this browser's copy of a board. */
-export function boardCacheName(slug: string): string {
-  return `nook:board:${slug}`;
-}
+import { boardCacheName } from './cacheName';
 
 /**
  * Opens (creating if needed) the board's own database and closes it again; true if
