@@ -96,6 +96,15 @@ async function addNote(page: Page, x: number, y: number, text: string) {
   await page.keyboard.press('Escape');
 }
 
+/**
+ * Both participants hold the same board. On a deployed build the boards are read from
+ * IndexedDB (`boardState.ts`), so first wait for writes still in flight there.
+ */
+async function expectSameBoard(page: Page, other: Page) {
+  await Promise.all([persisted(page), persisted(other)]);
+  expect(await objects(page)).toEqual(await objects(other));
+}
+
 /** Waits until the participant's status reads `label`, on the pill or (phones) the dot. */
 async function expectStatus(page: Page, label: 'Live' | 'Offline', phone: boolean) {
   if (phone) {
@@ -116,7 +125,7 @@ test('a second participant sees the same canvas (AC-02)', async ({ browser }) =>
   const bob = await joinBoard(browser, slug);
   await expect(pill(bob)).toHaveText('Live');
   await expect.poll(() => texts(bob)).toEqual(['hello from alice']);
-  expect(await objects(bob)).toEqual(await objects(alice));
+  await expectSameBoard(bob, alice);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
@@ -130,7 +139,7 @@ test('notes created at the same time both survive, for both (AC-03)', async ({ b
   for (const page of [alice, bob]) {
     await expect.poll(() => texts(page)).toEqual(['from alice', 'from bob']);
   }
-  expect(await objects(bob)).toEqual(await objects(alice));
+  await expectSameBoard(bob, alice);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
@@ -150,19 +159,20 @@ for (const phone of [false, true]) {
     await addNote(bob, 300, 500, 'bob while alice is away');
     await addNote(alice, 200, 400, 'alice offline');
     await expect.poll(() => texts(bob)).toEqual(['before', 'bob while alice is away']);
+    await persisted(alice);
     expect(await texts(alice)).toEqual(['alice offline', 'before']);
 
     await alice.context().setOffline(false);
     await expectStatus(alice, 'Live', phone);
     const all = ['alice offline', 'before', 'bob while alice is away'];
     for (const page of [alice, bob]) await expect.poll(() => texts(page)).toEqual(all);
-    expect(await objects(bob)).toEqual(await objects(alice));
+    await expectSameBoard(bob, alice);
     expect(await statusesSinceLive(alice)).toEqual(['live', 'offline', 'live']);
 
     // The server holds each edit once: a newcomer loads exactly the same board.
     const carol = await joinBoard(browser, slug);
     await expect.poll(() => texts(carol)).toEqual(all);
-    expect(await objects(carol)).toEqual(await objects(alice));
+    await expectSameBoard(carol, alice);
     await Promise.all([alice, bob, carol].map((page) => page.context().close()));
   });
 }
@@ -218,12 +228,13 @@ test('edits cached while the gateway is out of reach survive a reload and sync o
 
   const bob = await joinBoard(browser, slug);
   await expect(pill(bob)).toHaveText('Live');
+  await persisted(bob);
   expect(await texts(bob)).toEqual([]);
 
   reachable = true;
   await expect(pill(alice)).toHaveText('Live', { timeout: 15_000 });
   await expect.poll(() => texts(bob)).toEqual(['kept in the cache']);
-  expect(await objects(bob)).toEqual(await objects(alice));
+  await expectSameBoard(bob, alice);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
