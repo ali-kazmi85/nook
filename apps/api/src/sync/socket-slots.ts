@@ -144,6 +144,30 @@ export function createRedisSocketSlots(
       .catch(onError);
   }
 
+  /** Members to remove once the connection is ready again (#128), with their keys. */
+  const unsentRemovals = new Map<string, string>();
+
+  /**
+   * Removes the member of a claim that timed out, behind its EVAL on the connection.
+   * If the connection dropped first, the EVAL waits to be resent on the next 'ready'
+   * and this ZREM fails at once (no offline queue), so it is sent again on that
+   * 'ready', which ioredis emits after resending. A ZREM that times out is itself
+   * queued behind the EVAL, and Redis errors on a ready connection are final.
+   */
+  function forget(key: string, member: string) {
+    redis.zrem(key, member).catch((error: unknown) => {
+      if (isCommandTimeout(error) || redis.status === 'ready' || redis.status === 'end') return;
+      if (unsentRemovals.size === 0) redis.once('ready', resendRemovals);
+      unsentRemovals.set(member, key);
+    });
+  }
+
+  function resendRemovals() {
+    const left = [...unsentRemovals];
+    unsentRemovals.clear();
+    for (const [member, key] of left) forget(key, member);
+  }
+
   function stopRenewing() {
     clearInterval(timer);
     timer = undefined;
@@ -179,7 +203,7 @@ export function createRedisSocketSlots(
         onError(error);
         // A claim that timed out may still run once Redis answers again (#128). Its
         // ZREM follows it on the same connection, so the slot doesn't count until expiry.
-        if (isCommandTimeout(error)) redis.zrem(key, member).catch(() => undefined);
+        if (isCommandTimeout(error)) forget(key, member);
         return () => undefined;
       }
       if (claimed !== 1) return null;
@@ -193,6 +217,8 @@ export function createRedisSocketSlots(
     },
     async close() {
       stopRenewing();
+      redis.off('ready', resendRemovals);
+      unsentRemovals.clear();
       const left = [...held];
       held.clear();
       if (left.length === 0) return;
