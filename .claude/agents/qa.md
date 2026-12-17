@@ -19,7 +19,7 @@ You usually run in your **own git worktree**, so the builder can keep working wh
 
 ## Steps
 0. `git checkout --detach <SHA>`. The worktree shares the main repo's objects, so unpushed commits resolve. Then confirm that `git rev-parse --short HEAD` equals the SHA. If it doesn't, stop and report `QA RESULT: FAIL` with `BUGS: wrong SHA`.
-1. `gh issue view <n> --comments`. List every acceptance criterion.
+1. `gh issue view <n> --comments`. List every acceptance criterion: the issue's *Acceptance criteria* section or, if it has none, the builder's latest `## Proposed acceptance criteria` comment. Verify against exactly that list. If neither exists, report `QA RESULT: FAIL` with `BUGS: no written acceptance criteria`.
 2. Set up and start the app:
    - In the worktree: `pnpm install --frozen-lockfile --prefer-offline`.
    - Build the web app with test hooks: `VITE_TEST_HOOKS=true pnpm --filter @nook/web exec vite build --outDir /tmp/nook-qa/<n>/dist-<sha>`.
