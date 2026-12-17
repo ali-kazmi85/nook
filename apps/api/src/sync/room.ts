@@ -317,6 +317,7 @@ export class Room {
     try {
       await this.spaceLoads();
       state = await this.ctx.store.load(this.ctx.board.id);
+      this.logCorrupt(state.corrupt);
     } catch (error) {
       this.log({ event: 'bus_resync_fail', ...errorSummary(error) });
       if (this.closed) return;
@@ -348,6 +349,7 @@ export class Room {
       // Reloads after rejected updates are spaced out and shared by everyone waiting.
       const started = await this.spaceLoads();
       const state = await this.ctx.store.load(this.ctx.board.id);
+      this.logCorrupt(state.corrupt);
       const doc = new Y.Doc();
       Y.applyUpdate(doc, state.update, FROM_BUS);
       for (const update of this.backlog) Y.applyUpdate(doc, update, FROM_BUS);
@@ -473,7 +475,8 @@ export class Room {
     const bytesAtStart = this.sinceSnapshotBytes;
     const run = this.ctx.store
       .compact(this.ctx.board.id)
-      .then((rows) => {
+      .then(({ rows, corrupt }) => {
+        this.logCorrupt(corrupt);
         this.sinceSnapshot = Math.max(0, this.sinceSnapshot - rows);
         // Updates that arrived while compacting are still in the tail.
         this.sinceSnapshotBytes = Math.max(0, this.sinceSnapshotBytes - bytesAtStart);
@@ -755,6 +758,11 @@ export class Room {
       return;
     }
     ws.send(frame, { binary: true });
+  }
+
+  /** Stored updates the store skipped because they don't parse (ADR-004). */
+  private logCorrupt(seqs: number[]): void {
+    for (const seq of seqs) this.log({ event: 'persist_corrupt', seq });
   }
 
   private log(event: Record<string, unknown>): void {
