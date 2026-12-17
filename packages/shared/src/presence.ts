@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DISPLAY_NAME_MAX_LENGTH } from './boardName';
+import { validateDisplayName } from './boardName';
 import { participantColors } from './design';
 import { MAX_OBJECTS, MAX_STROKE_POINTS } from './doc/limits';
 import { INK_COLORS, pressureSchema } from './doc/schema';
@@ -30,10 +30,15 @@ export const participantColorSchema = z.enum(participantColors);
 
 export type ParticipantColor = z.infer<typeof participantColorSchema>;
 
-const displayNameSchema = z
-  .string()
-  .min(1)
-  .refine((name) => [...name].length <= DISPLAY_NAME_MAX_LENGTH);
+/**
+ * A display name exactly as `validateDisplayName` leaves it (ADR-007): 1–32 characters,
+ * trimmed, with no control, invisible or bidi characters. Anything else on the wire
+ * came from a client that skipped the check, and isn't shown or relayed.
+ */
+const displayNameSchema = z.string().refine((name) => {
+  const result = validateDisplayName(name);
+  return result.ok && result.name === name;
+}, 'unsanitized display name');
 
 /** Who a presence state belongs to. A state without all three isn't shown as a participant. */
 export const participantIdentitySchema = z.object({

@@ -71,6 +71,27 @@ describe('parsePresenceState', () => {
     expect(parsePresenceState(JSON.stringify({ name: '😀'.repeat(32) }))).toBeDefined();
   });
 
+  it('accepts a display name only as display-name validation leaves it (#24)', () => {
+    const parse = (name: string) => parsePresenceState(JSON.stringify({ name }));
+    expect(parse('x'.repeat(32))).toEqual({ name: 'x'.repeat(32) });
+    expect(parse('Ada Lovelace 👩\u200D💻')).toBeDefined();
+    // Markup is plain text to the schema; the UI renders it as text (see xss.gateway.spec.ts).
+    expect(parse('<img src=x onerror=alert(1)>')).toBeDefined();
+    for (const name of [
+      'x'.repeat(33),
+      ' Ada',
+      'Ada ',
+      'Ada\u0000',
+      'A\nda',
+      '\u202Eadmin',
+      'Ad\u200Ba',
+      'Ada\uFEFF',
+      '\u2066Ada\u2069',
+    ]) {
+      expect(parse(name), JSON.stringify(name)).toBeUndefined();
+    }
+  });
+
   it(`rejects a state over ${MAX_PRESENCE_STATE_BYTES} bytes`, () => {
     const json = JSON.stringify({ pad: 'x'.repeat(MAX_PRESENCE_STATE_BYTES) });
     expect(parsePresenceState(json)).toBeUndefined();
