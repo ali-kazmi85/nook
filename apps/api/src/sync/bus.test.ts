@@ -4,6 +4,8 @@ import { Redis } from 'ioredis';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localRedisUrl } from '../test/redis';
 import {
+  BUS_READY_TIMEOUT_MS,
+  BusUnavailableError,
   createBusFromEnv,
   createMemoryBus,
   createRedisBus,
@@ -125,6 +127,7 @@ describe('redis bus when SUBSCRIBE fails', () => {
     const subscribeCalls: string[] = [];
     let fail = true;
     const subscriber = Object.assign(new EventEmitter(), {
+      status: 'ready',
       async subscribe(channel: string) {
         subscribeCalls.push(channel);
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -157,6 +160,89 @@ describe('redis bus when SUBSCRIBE fails', () => {
 
     expect(subscribeCalls).toEqual(['board:1', 'board:1']);
     expect(received).toHaveLength(1);
+  });
+});
+
+describe('redis bus SUBSCRIBE while the subscriber is not ready (#106)', () => {
+  function fakes(status: string) {
+    const subscribeCalls: string[] = [];
+    const subscriber = Object.assign(new EventEmitter(), {
+      status,
+      async subscribe(channel: string) {
+        subscribeCalls.push(channel);
+        return 1;
+      },
+      unsubscribe: async () => 0,
+      quit: async () => 'OK' as const,
+    });
+    const publisher = { publish: async () => 0, quit: async () => 'OK' as const };
+    const bus = createRedisBusFromClients(
+      publisher as never,
+      subscriber as never,
+      () => undefined,
+      200,
+    );
+    return { bus, subscriber, subscribeCalls };
+  }
+
+  it('fails at once, without queueing a SUBSCRIBE, while the subscriber waits to reconnect', async () => {
+    for (const status of ['reconnecting', 'close', 'end']) {
+      const { bus, subscribeCalls } = fakes(status);
+      const started = performance.now();
+      await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow(BusUnavailableError);
+      expect(performance.now() - started).toBeLessThan(50);
+      expect(subscribeCalls).toEqual([]);
+    }
+  });
+
+  it('waits for a connection attempt in progress, and subscribes once it is ready', async () => {
+    const { bus, subscriber, subscribeCalls } = fakes('connecting');
+    const subscribing = bus.subscribe('board:1', () => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(subscribeCalls).toEqual([]);
+
+    subscriber.status = 'ready';
+    subscriber.emit('ready');
+
+    await expect(subscribing).resolves.toBeTypeOf('function');
+    expect(subscribeCalls).toEqual(['board:1']);
+    expect(subscriber.listenerCount('close')).toBe(1);
+  });
+
+  it('fails as soon as the connection attempt in progress fails', async () => {
+    const { bus, subscriber } = fakes('connecting');
+    const subscribing = bus.subscribe('board:1', () => undefined);
+    const started = performance.now();
+
+    subscriber.status = 'reconnecting';
+    subscriber.emit('close');
+
+    await expect(subscribing).rejects.toThrow('redis subscriber is reconnecting');
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it('gives up on a connection attempt that hangs after the ready timeout', async () => {
+    const { bus, subscriber, subscribeCalls } = fakes('connecting');
+    const started = performance.now();
+
+    await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow(BusUnavailableError);
+
+    expect(performance.now() - started).toBeGreaterThanOrEqual(190);
+    expect(subscribeCalls).toEqual([]);
+    // Its listeners are gone; the bus's own 'close' and 'ready' handlers remain.
+    expect(subscriber.listenerCount('ready')).toBe(1);
+    expect(subscriber.listenerCount('end')).toBe(0);
+  });
+
+  it('fails within the ready timeout on a cold instance whose Redis is unreachable', async () => {
+    const bus = createRedisBus('redis://127.0.0.1:1');
+    try {
+      const started = performance.now();
+      await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow(BusUnavailableError);
+      expect(performance.now() - started).toBeLessThan(BUS_READY_TIMEOUT_MS + 100);
+    } finally {
+      await bus.close();
+    }
   });
 });
 
