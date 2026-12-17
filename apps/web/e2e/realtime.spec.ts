@@ -10,6 +10,7 @@ import {
 import { boardObjects as objects, boardPersisted as persisted } from './boardState';
 import { canCreateBoards, createBoard, NO_DB_REASON } from './database';
 import { strokeFills } from './penBoard';
+import { editingTag, remoteOutlines } from './presenceBoard';
 
 /**
  * The sync provider (#20) and presence (#21) against the real gateway: every
@@ -378,28 +379,6 @@ test('a stroke shows for others in the drawer’s color before the pen lifts (AC
 });
 
 // Remote selection (#22, RT-05).
-type KonvaRect = { getAttrs(): Record<string, unknown>; getClientRect(): Box };
-type Box = { x: number; y: number; width: number; height: number };
-type KonvaWindow = Window & {
-  Konva: {
-    stages: { getLayers(): { getAttrs(): { name?: string }; find(s: string): KonvaRect[] }[] }[];
-  };
-};
-
-/** Others' selection outlines on the page: color, and box on the board in screen pixels. */
-function remoteOutlines(page: Page): Promise<{ color: string; box: Box }[]> {
-  return page.evaluate(() => {
-    const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers() ?? [];
-    const layer = layers.find((candidate) => candidate.getAttrs().name === 'remote-selections');
-    return (layer?.find('Rect') ?? []).map((rect) => ({
-      color: String(rect.getAttrs().stroke),
-      box: rect.getClientRect(),
-    }));
-  });
-}
-
-const editingTag = (page: Page, name: string) => page.locator(`[data-remote-editing="${name}"]`);
-
 test('others see a selection outline and an "is editing" tag in the selector’s color, gone when they deselect or stop (RT-05)', async ({
   browser,
 }) => {

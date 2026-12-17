@@ -3,7 +3,7 @@ import { expect, type Page } from '@playwright/test';
 import { Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { presence, receivePresence } from './penBoard';
-import { board, onBoard, openBoard } from './selectionBoard';
+import { board, onBoard, openBoard, seed } from './selectionBoard';
 
 /** Helpers for the live cursor tests (#21), shared by Chromium and WebKit. */
 
@@ -69,6 +69,107 @@ export async function expectCursorsBothWays(page: Page) {
     await send();
     await expect(cursorOf(page, 'Omar')).toHaveCount(0);
     await expect(board(page)).toBeVisible();
+  } finally {
+    omar.destroy();
+  }
+}
+
+type KonvaRect = { getAttrs(): Record<string, unknown>; getClientRect(): Box };
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+type KonvaWindow = Window & {
+  Konva: {
+    stages: { getLayers(): { getAttrs(): { name?: string }; find(s: string): KonvaRect[] }[] }[];
+  };
+};
+
+/** Others' selection outlines (#22): stroke color and box on the board, in screen pixels. */
+export const remoteOutlines = (page: Page) =>
+  page.evaluate(() => {
+    const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers() ?? [];
+    const layer = layers.find((candidate) => candidate.getAttrs().name === 'remote-selections');
+    return (layer?.find('Rect') ?? []).map((rect) => ({
+      color: String(rect.getAttrs().stroke),
+      box: rect.getClientRect(),
+    }));
+  });
+
+export const editingTag = (page: Page, name: string) =>
+  page.locator(`[data-remote-editing="${name}"]`);
+
+/**
+ * Someone else's selection is outlined in their color and their text edit tagged above
+ * the object (#22, RT-05), both following the view; a long name gives way to "is
+ * editing", and both go when they deselect.
+ */
+export async function expectRemoteSelection(page: Page) {
+  await openBoard(page, 'remote-selection');
+  const [id] = await seed(page, [
+    {
+      type: 'sticky',
+      x: 300,
+      y: 250,
+      w: 200,
+      h: 200,
+      rotation: 0,
+      text: 'Plan',
+      color: 'butter',
+      fontSize: 16,
+    },
+  ]);
+  const omar = new Awareness(new Y.Doc());
+  const name = 'Omar Abdelrahman Al-Khwarizmi Jr';
+  try {
+    const send = () => receivePresence(page, encodeAwarenessUpdate(omar, [omar.clientID]));
+    omar.setLocalState({
+      participantId: 'e2e-omar',
+      name,
+      color: participantColors[2],
+      selection: [id],
+      editing: null,
+    });
+    await send();
+    await expect.poll(() => remoteOutlines(page)).toHaveLength(1);
+    const [outline] = await remoteOutlines(page);
+    expect(outline?.color).toBe(participantColors[2]);
+    // 4px out from the note on each side, plus half the 2px stroke.
+    expect(outline?.box).toEqual({ x: 295, y: 245, width: 210, height: 210 });
+    await expect(editingTag(page, name)).toHaveCount(0);
+
+    omar.setLocalState({ ...omar.getLocalState(), selection: [], editing: id });
+    await send();
+    const tag = editingTag(page, name);
+    await expect(tag).toBeVisible();
+    await expect(tag).toContainText('is editing');
+    const area = await board(page).boundingBox();
+    const shown = await tag.boundingBox();
+    const verb = await tag.getByText('is editing').boundingBox();
+    if (!area || !shown || !verb) throw new Error('tag not visible');
+    // Above the note's top-right corner, its long name cut short so "is editing" fits.
+    expect(shown.y + shown.height).toBeLessThanOrEqual(area.y + 250);
+    expect(Math.round(shown.x + shown.width)).toBe(Math.round(area.x + 504));
+    expect(shown.width).toBeLessThanOrEqual(240);
+    expect(verb.x + verb.width).toBeLessThanOrEqual(shown.x + shown.width);
+    expect((await remoteOutlines(page)).map((o) => o.color)).toEqual([participantColors[2]]);
+
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    const view = await camera(page);
+    expect(view.zoom).toBeGreaterThan(1);
+    await expect
+      .poll(async () => {
+        const moved = await tag.boundingBox();
+        return moved && Math.round(moved.x + moved.width - area.x);
+      })
+      .toBe(Math.round(view.x + 500 * view.zoom + 4));
+
+    omar.setLocalState({ ...omar.getLocalState(), editing: null });
+    await send();
+    await expect(tag).toHaveCount(0);
+    await expect.poll(() => remoteOutlines(page)).toEqual([]);
   } finally {
     omar.destroy();
   }
