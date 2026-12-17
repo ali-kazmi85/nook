@@ -168,7 +168,7 @@ describe('redis bus SUBSCRIBE that times out (#128)', () => {
     const calls: string[] = [];
     const subscriber = Object.assign(new EventEmitter(), {
       status: 'ready',
-      async subscribe(channel: string) {
+      async subscribe(channel: string): Promise<number> {
         calls.push(`subscribe ${channel}`);
         throw error;
       },
@@ -179,13 +179,46 @@ describe('redis bus SUBSCRIBE that times out (#128)', () => {
       quit: async () => 'OK' as const,
     });
     const publisher = { publish: async () => 0, quit: async () => 'OK' as const };
-    return { bus: createRedisBusFromClients(publisher as never, subscriber as never), calls };
+    return {
+      bus: createRedisBusFromClients(publisher as never, subscriber as never),
+      calls,
+      subscriber,
+    };
   }
 
   it('unsubscribes the channel behind a SUBSCRIBE that timed out, which may still reach Redis', async () => {
     const { bus, calls } = fakes(new Error('Command timed out'));
     await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow('Command timed out');
     expect(calls).toEqual(['subscribe board:1', 'unsubscribe board:1']);
+  });
+
+  it('unsubscribes it again on the next ready until an UNSUBSCRIBE goes through', async () => {
+    const { bus, calls, subscriber } = fakes(new Error('Command timed out'));
+    let unsubscribeFails = true;
+    subscriber.unsubscribe = async (channel: string) => {
+      calls.push(`unsubscribe ${channel}`);
+      if (unsubscribeFails) throw new Error('MaxRetriesPerRequestError');
+      return 0;
+    };
+    await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow('Command timed out');
+    await expect(bus.subscribe('board:2', () => undefined)).rejects.toThrow('Command timed out');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // board:2 gets a handler meanwhile, so only board:1 is still abandoned.
+    subscriber.subscribe = async (channel: string) => {
+      calls.push(`subscribe ${channel}`);
+      return 1;
+    };
+    await bus.subscribe('board:2', () => undefined);
+    unsubscribeFails = false;
+    calls.length = 0;
+    subscriber.emit('ready');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toEqual(['unsubscribe board:1']);
+
+    calls.length = 0;
+    subscriber.emit('ready');
+    expect(calls).toEqual([]);
   });
 
   it('sends nothing more after a SUBSCRIBE that failed otherwise', async () => {
@@ -354,7 +387,7 @@ describe('redis bus while its subscriber reconnects', () => {
 
 describe('redis bus telling subscribers it subscribed again (#90)', () => {
   function fakes() {
-    const pending: { channels: string[]; resolve: () => void; reject: () => void }[] = [];
+    const pending: { channels: string[]; resolve: () => void; reject: (e: Error) => void }[] = [];
     let first = true;
     const subscriber = Object.assign(new EventEmitter(), {
       status: 'ready',
@@ -370,11 +403,11 @@ describe('redis bus telling subscribers it subscribed again (#90)', () => {
     });
     const publisher = { publish: async () => 1, quit: async () => 'OK' as const };
     const bus = createRedisBusFromClients(publisher as never, subscriber as never);
-    /** Settles the oldest SUBSCRIBE still waiting. */
-    const settle = async (ok = true) => {
+    /** Settles the oldest SUBSCRIBE still waiting: `true` resolves, `false` or an error rejects. */
+    const settle = async (ok: boolean | Error = true) => {
       const next = pending.shift();
-      if (ok) next?.resolve();
-      else next?.reject();
+      if (ok === true) next?.resolve();
+      else next?.reject(ok === false ? new Error('Connection is closed.') : ok);
       await new Promise((resolve) => setImmediate(resolve));
     };
     const reconnect = () => {
@@ -443,6 +476,37 @@ describe('redis bus telling subscribers it subscribed again (#90)', () => {
     await settle();
 
     expect(calls).toEqual([1]);
+  });
+
+  it('tries the resubscribe again when it times out on a connection still up (#128)', async () => {
+    const { bus, settle, reconnect, pending } = fakes();
+    const calls: number[] = [];
+    await bus.subscribe(
+      'board:1',
+      () => undefined,
+      () => calls.push(1),
+    );
+    const message = { origin: 'a', data: new Uint8Array([1]) };
+
+    reconnect();
+    await settle(new Error('Command timed out'));
+    expect(pending.map((p) => p.channels)).toEqual([['board:1']]);
+    expect(calls).toEqual([]);
+    expect(await bus.publish('board:1', message)).toBe(2);
+
+    await settle();
+    expect(calls).toEqual([1]);
+    expect(await bus.publish('board:1', message)).toBe(1);
+  });
+
+  it('leaves a resubscribe that timed out on a dropped connection to the next reconnect (#128)', async () => {
+    const { bus, settle, reconnect, pending } = fakes();
+    await bus.subscribe('board:1', () => undefined);
+
+    reconnect();
+    reconnect();
+    await settle(new Error('Command timed out'));
+    expect(pending.map((p) => p.channels)).toEqual([['board:1']]);
   });
 
   it('never tells an unsubscribed handler or a closed bus', async () => {
