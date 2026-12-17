@@ -1,11 +1,25 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import net from 'node:net';
+import { Redis } from 'ioredis';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createCommandRedis,
+  createRateLimiterOn,
+  quitRedis,
+  WS_CONNECTIONS_PER_IP,
+} from '../rate-limit';
 import { addNote, noteTexts } from '../test/board';
 import { busHub } from '../test/buses';
 import { MemoryStore } from '../test/memory-store';
 import { serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
-import { BusUnavailableError, type Bus } from './bus';
-import { createSyncGateway, type GatewayOptions } from './gateway';
+import {
+  BUS_READY_TIMEOUT_MS,
+  BusUnavailableError,
+  createRedisBusFromClients,
+  type Bus,
+} from './bus';
+import { createSyncGateway, MAX_SOCKETS_PER_IP, type GatewayOptions } from './gateway';
+import { createSocketSlotsOn, SOCKET_SLOT_READY_TIMEOUT_MS } from './socket-slots';
 
 /** A bus that fails every SUBSCRIBE and PUBLISH while `outage.down` is set, like Redis down. */
 function outageBus(bus: Bus, outage: { down: boolean }): Bus {
@@ -177,5 +191,67 @@ describe('gateway with its bus subscribe failing (#106)', () => {
 
     expect(attempts).toBeGreaterThan(1);
     expect(subscribe.mock.calls.length).toBe(attempts);
+  });
+});
+
+/**
+ * A cold instance whose Redis accepts connections but never answers, as when it is
+ * blackholed: every ioredis connection stays `connecting` until its connect timeout.
+ */
+describe('gateway on a cold instance with a silent Redis (#106)', () => {
+  let silent: net.Server;
+  const accepted = new Set<net.Socket>();
+  let cleanups: (() => Promise<unknown>)[] = [];
+
+  beforeEach(async () => {
+    silent = net.createServer((socket) => {
+      accepted.add(socket);
+      socket.on('close', () => accepted.delete(socket));
+    });
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  });
+
+  afterEach(async () => {
+    await Promise.all(cleanups.map((cleanup) => cleanup()));
+    cleanups = [];
+    for (const socket of accepted) socket.destroy();
+    await new Promise<void>((resolve) => silent.close(() => resolve()));
+  });
+
+  it('waits for Redis once, not once for the socket slots and again for the bus', async () => {
+    const { port } = silent.address() as net.AddressInfo;
+    const url = `redis://127.0.0.1:${port}`;
+    const busConnections = [0, 1].map(() =>
+      new Redis(url, { maxRetriesPerRequest: 2 }).on('error', () => undefined),
+    );
+    const [publisher, subscriber] = busConnections as [Redis, Redis];
+    const redis = createCommandRedis(url);
+    const events: Record<string, unknown>[] = [];
+    const store = new MemoryStore();
+    store.addBoard('room');
+    const gateway = createSyncGateway({
+      bus: createRedisBusFromClients(publisher, subscriber),
+      store,
+      connectionLimiter: createRateLimiterOn(redis, WS_CONNECTIONS_PER_IP, 'ws', () => undefined),
+      socketSlots: createSocketSlotsOn(redis, MAX_SOCKETS_PER_IP, () => undefined),
+      log: (event) => events.push(event),
+    });
+    const server = await serveGateway(gateway);
+    const client = new YClient();
+    cleanups.push(async () => {
+      client.destroy();
+      await server.close();
+      for (const connection of busConnections) connection.disconnect();
+      await quitRedis(redis);
+    });
+
+    const started = performance.now();
+    await client.connect(`${server.url}/api/sync/room`);
+    const elapsed = performance.now() - started;
+
+    // Both wait up to 500 ms; one after the other would take at least 1 s.
+    expect(elapsed).toBeGreaterThanOrEqual(SOCKET_SLOT_READY_TIMEOUT_MS - 10);
+    expect(elapsed).toBeLessThan(SOCKET_SLOT_READY_TIMEOUT_MS + BUS_READY_TIMEOUT_MS - 100);
+    expect(events).toContainEqual(expect.objectContaining({ event: 'bus_fallback_local' }));
   });
 });

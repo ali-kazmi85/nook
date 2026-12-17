@@ -296,7 +296,14 @@ export function createSyncGateway({
     return true;
   }
 
-  async function admit(req: IncomingMessage, socket: Duplex): Promise<BoardRef | null> {
+  /**
+   * Every admission check but the cross-instance socket cap, which `upgrade` claims
+   * while the room subscribes (#106).
+   */
+  async function admit(
+    req: IncomingMessage,
+    socket: Duplex,
+  ): Promise<{ board: BoardRef; ip: string } | null> {
     const slug = parseSyncSlug(req.url);
     if (!slug) {
       rejectUpgrade(socket, 400, 'Bad Request');
@@ -329,9 +336,7 @@ export function createSyncGateway({
       rejectUpgrade(socket, 404, 'Not Found');
       return null;
     }
-    // Last, so upgrades refused for any other reason cost no Redis claim and release.
-    if (!(await claimSharedSlot(ip, socket))) return refuseConcurrent(socket, 'all_instances');
-    return board;
+    return { board, ip };
   }
 
   function refuseConcurrent(socket: Duplex, scope: 'instance' | 'all_instances'): null {
@@ -346,8 +351,9 @@ export function createSyncGateway({
     const onSocketError = (error: Error) =>
       log({ event: 'upgrade_socket_error', instance: instanceId, ...errorSummary(error) });
     socket.on('error', onSocketError);
-    const board = await admit(req, socket);
-    if (!board || socket.destroyed) return;
+    const admitted = await admit(req, socket);
+    if (!admitted || socket.destroyed) return;
+    const { board, ip } = admitted;
     const room = acquire(board);
     let counted = true;
     /** Gives back this upgrade's hold on the room, exactly once. */
@@ -357,10 +363,26 @@ export function createSyncGateway({
       room.pending -= 1;
       releaseIfIdle(board.id, room);
     };
+    // Never refuses the upgrade: a room whose bus subscribe failed serves its own
+    // sockets while it retries in the background (#106). It rejects only if logging
+    // throws; then every upgrade waiting on it fails, and the next starts a new room.
+    const subscribed = room.subscription.catch((error: unknown) => {
+      if (rooms.get(board.id) === room) {
+        rooms.delete(board.id);
+        void room.close();
+      }
+      throw error;
+    });
     try {
-      // Never refuses the upgrade: a room whose bus subscribe failed serves its own
-      // sockets while it retries in the background (#106).
-      await room.subscription;
+      // The cross-instance claim comes after every other check, so upgrades refused by
+      // them cost no Redis claim and release. It runs alongside the subscribe, so on a
+      // cold instance their waits for Redis overlap instead of adding up (#106).
+      const [claimed] = await Promise.all([claimSharedSlot(ip, socket), subscribed]);
+      if (!claimed) {
+        abort();
+        refuseConcurrent(socket, 'all_instances');
+        return;
+      }
       if (socket.destroyed) {
         abort();
         return;
