@@ -14,6 +14,14 @@ import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './h
 
 /** How long a dropped connection may take to come back before the status says so (RT-10). */
 export const RECONNECTING_AFTER_MS = 1_000;
+/**
+ * The same, after a planned rotation (4000) of a synced socket, which every connection
+ * gets about every 280 s and which should go unnoticed (RT-07). On a deployment, the
+ * new socket's upgrade took 0.8–1.3 s from a client far from `iad1` (#67), and a fresh
+ * room may wait up to 1 s for its peers' welcomes before the sync round trip: about
+ * 3 s at worst, so 5 s leaves margin. A reconnect slower than that still shows.
+ */
+export const RECONNECTING_AFTER_ROTATION_MS = 5_000;
 /** Attempts in a row that may fail before the status turns Offline (RT-10). */
 export const MAX_QUIET_FAILURES = 3;
 /**
@@ -84,7 +92,10 @@ export class SyncProvider {
   private stableTimer: ReturnType<typeof setTimeout> | undefined;
   private stable = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
-  /** Runs out 1 s after the connection was lost (or first tried). */
+  /**
+   * Runs out 1 s after the connection was lost (or first tried), or 5 s after a
+   * planned rotation.
+   */
   private grace: ReturnType<typeof setTimeout> | undefined;
   private graceOver = false;
   private status: ConnectionStatus | null = null;
@@ -172,7 +183,9 @@ export class SyncProvider {
     this.synced = false;
     this.stable = false;
     clearTimeout(this.stableTimer);
-    if (wasSynced) this.startGrace();
+    if (wasSynced) {
+      this.startGrace(rotated ? RECONNECTING_AFTER_ROTATION_MS : RECONNECTING_AFTER_MS);
+    }
     // A planned rotation is never a failure, however soon it comes.
     if (!wasStable && !(rotated && wasSynced)) this.failures += 1;
     // Others' presence can't be kept current while apart; the gateway resends it.
@@ -234,13 +247,13 @@ export class SyncProvider {
     this.refreshStatus();
   }
 
-  private startGrace(): void {
+  private startGrace(ms = RECONNECTING_AFTER_MS): void {
     clearTimeout(this.grace);
     this.graceOver = false;
     this.grace = setTimeout(() => {
       this.graceOver = true;
       this.refreshStatus();
-    }, RECONNECTING_AFTER_MS);
+    }, ms);
   }
 
   private refreshStatus(): void {

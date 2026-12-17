@@ -7,11 +7,13 @@ import { errorSummary } from './log';
 
 export interface AppOptions {
   version: string;
+  /** Reported on `/api/health`: `VERCEL_ENV`, or `local` (the default) off Vercel. */
+  environment?: string;
   /** The boards API's dependencies, or null when there's no database (boards then answer 503). */
   boards?: () => BoardsDeps | null;
 }
 
-export function createApp({ version, boards = () => null }: AppOptions) {
+export function createApp({ version, environment = 'local', boards = () => null }: AppOptions) {
   const app = new Hono().basePath('/api');
 
   // The API only serves JSON: nothing may load, frame or run from its responses,
@@ -24,7 +26,7 @@ export function createApp({ version, boards = () => null }: AppOptions) {
     }),
   );
 
-  app.get('/health', (c) => c.json({ ok: true, version } satisfies HealthResponse));
+  app.get('/health', (c) => c.json({ ok: true, version, environment } satisfies HealthResponse));
   app.route('/boards', boardsRoutes(boards));
 
   app.notFound((c) => apiError(c, 404, 'not_found', 'Not found.'));

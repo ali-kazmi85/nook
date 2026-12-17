@@ -7,6 +7,8 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { HEARTBEAT_TIMEOUT_MS } from './heartbeat';
 import {
+  RECONNECTING_AFTER_MS,
+  RECONNECTING_AFTER_ROTATION_MS,
   STABLE_AFTER_MS,
   SyncProvider,
   type SyncEnvironment,
@@ -251,6 +253,55 @@ describe('SyncProvider', () => {
     connect();
     vi.advanceTimersByTime(5_000);
     expect(provider.getStatus()).toBe('live');
+  });
+
+  it('stays Live through a planned rotation whose reconnect syncs within the longer grace', () => {
+    start();
+    connect();
+    const seen: (string | null)[] = [];
+    provider.subscribe(() => seen.push(provider.getStatus()));
+    latest().fireClose(SyncCloseCode.rotate);
+    expect(sockets).toHaveLength(2);
+    // A slow upgrade from far away (#67): well past the 1 s an unplanned drop gets.
+    vi.advanceTimersByTime(RECONNECTING_AFTER_ROTATION_MS - 1);
+    expect(provider.getStatus()).toBe('live');
+    connect();
+    vi.advanceTimersByTime(RECONNECTING_AFTER_ROTATION_MS);
+    expect(provider.getStatus()).toBe('live');
+    expect(seen).toEqual([]);
+  });
+
+  it('says Reconnecting once a rotation’s reconnect has not synced within the longer grace', () => {
+    start();
+    connect();
+    latest().fireClose(SyncCloseCode.rotate);
+    vi.advanceTimersByTime(RECONNECTING_AFTER_ROTATION_MS - 1);
+    expect(provider.getStatus()).toBe('live');
+    vi.advanceTimersByTime(1);
+    expect(provider.getStatus()).toBe('reconnecting');
+    connect();
+    expect(provider.getStatus()).toBe('live');
+  });
+
+  it('keeps the longer grace when the reconnect after a rotation fails', () => {
+    start();
+    connect();
+    latest().fireClose(SyncCloseCode.rotate);
+    latest().fireClose();
+    vi.advanceTimersByTime(RECONNECTING_AFTER_ROTATION_MS - 1);
+    expect(provider.getStatus()).toBe('live');
+    vi.advanceTimersByTime(1);
+    expect(provider.getStatus()).toBe('reconnecting');
+  });
+
+  it('gives an unplanned close of a synced socket only the 1 s grace', () => {
+    start();
+    connect();
+    latest().fireClose(SyncCloseCode.persistFailed);
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS - 1);
+    expect(provider.getStatus()).toBe('live');
+    vi.advanceTimersByTime(1);
+    expect(provider.getStatus()).toBe('reconnecting');
   });
 
   it('backs off exponentially with jitter and turns Offline after more than 3 failures', () => {

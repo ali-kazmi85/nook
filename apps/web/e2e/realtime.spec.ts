@@ -1,4 +1,4 @@
-import { participantColors, type BoardObject } from '@nook/shared';
+import { participantColors } from '@nook/shared';
 import {
   expect,
   test,
@@ -7,25 +7,23 @@ import {
   type Page,
   type WebSocketRoute,
 } from '@playwright/test';
-import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
+import { boardObjects as objects, boardPersisted as persisted } from './boardState';
+import { canCreateBoards, createBoard, NO_DB_REASON } from './database';
 import { strokeFills } from './penBoard';
 
 /**
  * The sync provider (#20) and presence (#21) against the real gateway: every
- * participant is its own browser context, connected through the Vite proxy (AC-02,
+ * participant is its own browser context, connected through the Vite proxy, or
+ * straight to a deployed build with `E2E_BASE_URL` (#67, `e2e/remote.ts`) (AC-02,
  * AC-03, AC-04, AC-05, AC-07, RT-03, RT-04, RT-06, RT-07, RT-10).
  */
 
-test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
+test.skip(!canCreateBoards && !process.env.CI, NO_DB_REASON);
 // One test at a time: the gateway allows 16 open sockets per IP, and every
 // participant here is a socket from the same machine.
 test.describe.configure({ mode: 'default' });
 
-interface TestHooks {
-  objects(): BoardObject[];
-  persisted(): Promise<void>;
-}
-type HookedWindow = Window & { __nookTest: TestHooks; __statusLog: string[] };
+type StatusWindow = Window & { __statusLog: string[] };
 
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -35,15 +33,11 @@ const pill = (page: Page) => page.getByRole('banner').getByRole('status');
 const dot = (page: Page) =>
   page.getByRole('banner').getByRole('img', { name: /^(Live|Reconnecting|Offline)$/ });
 
-const objects = (page: Page) =>
-  page.evaluate(() => (window as unknown as HookedWindow).__nookTest.objects());
-const persisted = (page: Page) =>
-  page.evaluate(() => (window as unknown as HookedWindow).__nookTest.persisted());
 const texts = async (page: Page) =>
   (await objects(page)).map((o) => ('text' in o ? o.text : o.type)).sort();
 /** The statuses the top bar has shown since it first said Live (how fast that was varies). */
 const statusesSinceLive = async (page: Page) => {
-  const log = await page.evaluate(() => (window as unknown as HookedWindow).__statusLog);
+  const log = await page.evaluate(() => (window as unknown as StatusWindow).__statusLog);
   return log.slice(log.indexOf('live'));
 };
 
@@ -102,6 +96,15 @@ async function addNote(page: Page, x: number, y: number, text: string) {
   await page.keyboard.press('Escape');
 }
 
+/**
+ * Both participants hold the same board. On a deployed build the boards are read from
+ * IndexedDB (`boardState.ts`), so first wait for writes still in flight there.
+ */
+async function expectSameBoard(page: Page, other: Page) {
+  await Promise.all([persisted(page), persisted(other)]);
+  expect(await objects(page)).toEqual(await objects(other));
+}
+
 /** Waits until the participant's status reads `label`, on the pill or (phones) the dot. */
 async function expectStatus(page: Page, label: 'Live' | 'Offline', phone: boolean) {
   if (phone) {
@@ -122,7 +125,7 @@ test('a second participant sees the same canvas (AC-02)', async ({ browser }) =>
   const bob = await joinBoard(browser, slug);
   await expect(pill(bob)).toHaveText('Live');
   await expect.poll(() => texts(bob)).toEqual(['hello from alice']);
-  expect(await objects(bob)).toEqual(await objects(alice));
+  await expectSameBoard(bob, alice);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
@@ -136,14 +139,14 @@ test('notes created at the same time both survive, for both (AC-03)', async ({ b
   for (const page of [alice, bob]) {
     await expect.poll(() => texts(page)).toEqual(['from alice', 'from bob']);
   }
-  expect(await objects(bob)).toEqual(await objects(alice));
+  await expectSameBoard(bob, alice);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
 for (const phone of [false, true]) {
   test(`edits made apart converge after a network loss, with the status ${
     phone ? 'dot at 390×844' : 'pill'
-  } going Live → Offline → Live (AC-07)`, async ({ browser }) => {
+  } going Live → Offline → (Reconnecting →) Live (AC-07)`, async ({ browser }) => {
     const slug = await createBoard();
     const alice = await joinBoard(browser, slug, { viewport: phone ? PHONE : DESKTOP });
     const bob = await joinBoard(browser, slug);
@@ -156,19 +159,26 @@ for (const phone of [false, true]) {
     await addNote(bob, 300, 500, 'bob while alice is away');
     await addNote(alice, 200, 400, 'alice offline');
     await expect.poll(() => texts(bob)).toEqual(['before', 'bob while alice is away']);
+    await persisted(alice);
     expect(await texts(alice)).toEqual(['alice offline', 'before']);
 
     await alice.context().setOffline(false);
     await expectStatus(alice, 'Live', phone);
     const all = ['alice offline', 'before', 'bob while alice is away'];
     for (const page of [alice, bob]) await expect.poll(() => texts(page)).toEqual(all);
-    expect(await objects(bob)).toEqual(await objects(alice));
-    expect(await statusesSinceLive(alice)).toEqual(['live', 'offline', 'live']);
+    await expectSameBoard(bob, alice);
+    // Back online, a new 1 s grace starts. A resync that takes longer (the round trip to
+    // a deployment far away, or a loaded machine: #108) shows Reconnecting until it
+    // syncs, as RT-10 intends. Never anything else, and it must end Live.
+    expect([
+      ['live', 'offline', 'live'],
+      ['live', 'offline', 'reconnecting', 'live'],
+    ]).toContainEqual(await statusesSinceLive(alice));
 
     // The server holds each edit once: a newcomer loads exactly the same board.
     const carol = await joinBoard(browser, slug);
     await expect.poll(() => texts(carol)).toEqual(all);
-    expect(await objects(carol)).toEqual(await objects(alice));
+    await expectSameBoard(carol, alice);
     await Promise.all([alice, bob, carol].map((page) => page.context().close()));
   });
 }
@@ -224,12 +234,13 @@ test('edits cached while the gateway is out of reach survive a reload and sync o
 
   const bob = await joinBoard(browser, slug);
   await expect(pill(bob)).toHaveText('Live');
+  await persisted(bob);
   expect(await texts(bob)).toEqual([]);
 
   reachable = true;
   await expect(pill(alice)).toHaveText('Live', { timeout: 15_000 });
   await expect.poll(() => texts(bob)).toEqual(['kept in the cache']);
-  expect(await objects(bob)).toEqual(await objects(alice));
+  await expectSameBoard(bob, alice);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
