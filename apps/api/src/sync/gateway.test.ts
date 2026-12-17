@@ -247,10 +247,14 @@ describe('sync gateway', () => {
       messageBudget: { ...DEFAULT_MESSAGE_BUDGET, messages: 5, messagesPerSecond: 1 },
     });
     const raw = await connect(`${(await server).url}/api/sync/room`);
+    let closed: { code: number; reason: string } | undefined;
+    void raw.closed.then((close) => (closed = close));
 
     for (let i = 0; i < 10; i++) raw.ws.send(HEARTBEAT_FRAME);
 
-    expect(await raw.closed).toEqual({ code: SyncCloseCode.rateLimited, reason: 'rate limited' });
+    await expect
+      .poll(() => closed, { timeout: 3_000 })
+      .toEqual({ code: SyncCloseCode.rateLimited, reason: 'rate limited' });
   });
 
   it('gives awareness its own, tighter budget than other frames', async () => {
@@ -475,10 +479,11 @@ describe('sync gateway', () => {
     for (let i = 0; i < 20; i++) addNote(seed, `${i}${'x'.repeat(9_000)}`);
     await store.append(board.id, Y.encodeStateAsUpdate(seed), 'seed');
 
-    const late = await joined(`${(await server).url}/api/sync/room`);
+    const late = client();
+    void late.connect(`${(await server).url}/api/sync/room`);
 
-    expect(noteTexts(late.doc)).toHaveLength(20);
-    expect(late.ws?.readyState).toBe(WebSocket.OPEN);
+    await expect.poll(() => noteTexts(late.doc).length, { timeout: 3_000 }).toBe(20);
+    expect(late.closes).toEqual([]);
   });
 
   it('subscribes to board:<id> once and unsubscribes when the last socket leaves', async () => {

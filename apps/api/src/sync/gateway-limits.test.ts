@@ -57,8 +57,16 @@ describe('sync gateway limits', () => {
   }
 
   async function refused(client: YClient, reason: string) {
-    await client.until(() => client.closes.length > 0);
-    expect(client.closes).toEqual([{ code: SyncCloseCode.updateRejected, reason }]);
+    await expect
+      .poll(() => client.closes, { timeout: 3_000 })
+      .toEqual([{ code: SyncCloseCode.updateRejected, reason }]);
+  }
+
+  /** The close a raw client got, once it comes. */
+  function closeOf(client: { closed: Promise<{ code: number; reason: string }> }) {
+    let close: { code: number; reason: string } | undefined;
+    void client.closed.then((c) => (close = c));
+    return () => close;
   }
 
   /** A stroke map with `count` points, written raw like a client skipping the helpers. */
@@ -80,7 +88,7 @@ describe('sync gateway limits', () => {
     // Raw Y.Text inserts: the editor's helper would cut the text at the limit.
     getObjectText(sender.doc, id)?.insert(0, 'x'.repeat(MAX_TEXT_LENGTH - 1));
     getObjectText(sender.doc, id)?.insert(0, 'x');
-    await peer.until(() => textOf(peer.doc) === MAX_TEXT_LENGTH);
+    await expect.poll(() => textOf(peer.doc), { timeout: 3_000 }).toBe(MAX_TEXT_LENGTH);
     getObjectText(sender.doc, id)?.insert(0, 'x');
 
     await refused(sender, 'text-too-long');
@@ -94,7 +102,7 @@ describe('sync gateway limits', () => {
     const [sender, peer] = [await join(), await join()];
 
     getObjectsMap(sender.doc).set('full', stroke(MAX_STROKE_POINTS));
-    await peer.until(() => getObjectsMap(peer.doc).has('full'));
+    await expect.poll(() => getObjectsMap(peer.doc).has('full'), { timeout: 3_000 }).toBe(true);
     getObjectsMap(sender.doc).set('over', stroke(MAX_STROKE_POINTS + 1));
 
     await refused(sender, 'too-many-points');
@@ -114,7 +122,7 @@ describe('sync gateway limits', () => {
     for (let i = 0; i < 20; i++) {
       const [from, to] = i % 2 === 0 ? [a, b] : [b, a];
       addNotes(from.doc, [1]);
-      await to.until(() => count(to.doc) === MAX_OBJECTS - 19 + i);
+      await expect.poll(() => count(to.doc), { timeout: 3_000 }).toBe(MAX_OBJECTS - 19 + i);
     }
     expect(count(store.docOf(board.id))).toBe(MAX_OBJECTS);
     // The raw helper skips the client-side check that would stop this note.
@@ -146,7 +154,7 @@ describe('sync gateway limits', () => {
 
     sender.ws.send(frame);
 
-    await peer.until(() => getObjectsMap(peer.doc).size === notes);
+    await expect.poll(() => getObjectsMap(peer.doc).size, { timeout: 3_000 }).toBe(notes);
     expect(getObjectsMap(store.docOf(board.id)).size).toBe(notes);
     expect(sender.ws.readyState).toBe(sender.ws.OPEN);
   });
@@ -158,9 +166,10 @@ describe('sync gateway limits', () => {
     const { frame } = frameOf(MAX_MESSAGE_BYTES + 1);
     expect(frame.byteLength).toBe(MAX_MESSAGE_BYTES + 1);
 
+    const closed = closeOf(sender);
     sender.ws.send(frame);
 
-    expect((await sender.closed).code).toBe(SyncCloseCode.tooLarge);
+    await expect.poll(() => closed()?.code, { timeout: 3_000 }).toBe(SyncCloseCode.tooLarge);
     await settle();
     expect(getObjectsMap(peer.doc).size).toBe(0);
     expect(store.updates.get(board.id)).toEqual([]);
@@ -196,7 +205,7 @@ describe('sync gateway limits', () => {
 
     sender.ws.send(updateFrame(update));
 
-    await peer.until(() => getObjectsMap(peer.doc).size === before + 1, 20_000);
+    await expect.poll(() => getObjectsMap(peer.doc).size, { timeout: 10_000 }).toBe(before + 1);
     expect(Y.encodeStateAsUpdate(store.docOf(board.id)).byteLength).toBe(MAX_SNAPSHOT_BYTES);
   }, 60_000);
 
@@ -208,12 +217,12 @@ describe('sync gateway limits', () => {
     const before = getObjectsMap(peer.doc).size;
     const sender = await connect(url);
 
+    const closed = closeOf(sender);
     sender.ws.send(updateFrame(over.update));
 
-    expect(await sender.closed).toEqual({
-      code: SyncCloseCode.updateRejected,
-      reason: 'board-too-large',
-    });
+    await expect
+      .poll(closed, { timeout: 10_000 })
+      .toEqual({ code: SyncCloseCode.updateRejected, reason: 'board-too-large' });
     // Now small notes, one update each, until the board refuses one.
     const grower = await join();
     let sent = 0;
