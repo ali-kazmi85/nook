@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { waitUntil } from '@vercel/functions';
 import { createGatewayFromEnv } from './env';
 import { attachSyncGateway } from './server';
+import { shutdownOnce, shutdownOnSignals } from './shutdown';
 
 /**
  * The WebSocket gateway function (ADR-003). Vercel Functions accept an exported
@@ -14,6 +15,13 @@ export function createSyncServer(env: NodeJS.ProcessEnv): Server {
   // Vercel sets x-forwarded-for to the real client address, so it's safe to trust here.
   const gateway = createGatewayFromEnv(env, { trustProxy: true, waitUntil });
   attachSyncGateway(server, gateway);
-  server.on('close', () => void gateway?.close());
+  const shutdown = shutdownOnce(server, gateway);
+  // Upgraded sockets keep `close` from firing, so the gateway also closes on SIGTERM,
+  // giving back its socket slots at once instead of leaving them to expire (#53).
+  const removeSignalHandlers = shutdownOnSignals(shutdown, ['SIGTERM']);
+  server.on('close', () => {
+    removeSignalHandlers();
+    void shutdown();
+  });
   return server;
 }
