@@ -16,7 +16,7 @@ A socket left **idle** is never rotated. Instead it goes silently dead: the clie
 |---|---|
 | Bus interface, in-process bus, Redis bus (`ioredis`, one publisher and one subscriber connection per instance, one SUBSCRIBE per room per instance) | `apps/api/src/sync/bus.ts` |
 | Relay gateway at `/api/sync/:room`: relays to local peers directly and to other instances through the bus, skips its own echo by instance id, rotates connections with `close(4000, 'rotate')` at 280 s, 1 MB frame limit (ADR-007), rooms must already be normalized board slugs (`normalizeBoardName`), receivers with more than 4 MB unsent are closed with 1013, `x-nook-instance` response header for measurement, JSON logs (`ws_connect`, `ws_disconnect` with code) | `apps/api/src/sync/gateway.ts` |
-| Vercel function: exports a Node `http.Server` that Vercel forwards the upgrade to. Emitted as `functions/api/sync.func` with `maxDuration: 300`, routed before the REST catch-all. **Preview and local builds only.** Production builds (`VERCEL_ENV=production`) leave it out until #19 adds rate limits, because an open relay would let anyone burn the shared Upstash quota. (#19 added rate limits; the gate stays until #52 and #36 land, see ADR-003.) | `apps/api/src/vercel-sync.ts`, `scripts/vercel-output.mjs`, `scripts/vercel-output-plan.mjs` |
+| Vercel function: exports a Node `http.Server` that Vercel forwards the upgrade to. Emitted as `functions/api/sync.func` with `maxDuration: 300`, routed before the REST catch-all. Preview-only at first, because an open relay would let anyone burn the shared Upstash quota. Production builds include it since #67, once #19 (rate limits), #36, #52 and #53 were in; see ADR-003 and [the re-estimate below](#re-estimate-with-36-and-52-in-place-67). | `apps/api/src/vercel-sync.ts`, `scripts/vercel-output.mjs`, `scripts/vercel-output-plan.mjs` |
 | Local dev: same gateway attached to the Hono dev server. The Vite dev/preview proxy already forwards `ws` | `apps/api/src/server.ts` |
 | Load and rotate harness | `apps/api/src/spike/*`, `scripts/spike-ws.ts` (`pnpm spike:ws`) |
 
@@ -102,6 +102,36 @@ Mitigations, in order of payoff:
 2. Coalesce awareness at 10 Hz per board per instance (already planned in ADR-003), batching all local cursor changes into one PUBLISH.
 3. Publish awareness only when it changes. Idle cursors send nothing. The client already throttles.
 
+### Re-estimate with #36 and #52 in place (#67)
+
+The estimate above predates the gateway's actual rules. `estimateBoardHour` in `apps/api/src/spike/quota.ts` (unit tested) counts what the code does now, for one board with 4 participants for one hour:
+
+- **Alone (#36).** While one instance serves every socket on the board, it PUBLISHes no doc updates or presence, only a probe at most every 10 s (`ALONE_PROBE_MS`): 3,600 / 10 = **360**.
+- **Presence (#52).** Otherwise an instance PUBLISHes presence at most once per 100 ms window (`AWARENESS_PUBLISH_MS`), and only in windows where one of its participants' presence changed. A moving cursor changes in every window (clients send 15 Hz, more than one per 100 ms). A still one changes only when y-protocols renews it every 15 s, in 0.1 / 15 = 0.67% of windows. With share *a* of the time moving, a participant changes in *p* = *a* + (1 − *a*) × 0.0067 of windows, and an instance with *k* participants flushes in 1 − (1 − *p*)^*k* of them.
+- **Doc updates** are PUBLISHed one per inbound update while not alone. 30 per participant per minute, as in the T04 model (a 50 ms live-edit throttle means a 1.5 s drag a minute): 4 × 30 × 60 = **7,200**.
+- **Connections.** Sockets rotate every 280 s: 4 × ⌈3,600 / 280⌉ = 52 connections an hour, each costing the connection-limit EVAL, the socket-slot claim EVAL and its ZREM (#53): 52 × 3 = **156**.
+- **Rooms**, upper bound: every connection opens a room on its instance and closes it again. That is SUBSCRIBE, hello and UNSUBSCRIBE (3), plus, when the board spans *n* instances, a welcome from each other instance and a catch-up of updates and presence (*n* − 1 + 2). Alone: 52 × 3 = **156**. On 2 instances: 52 × 6 = **312**.
+- Not counted: heartbeats (answered locally, never published), the board lookup's REST rate-limit EVAL (one per page load), and ioredis's ready check per Redis connection when an instance starts.
+
+The target in #67 is 1/10 of the free month per 8 hours of use: 500,000 / 10 / 8 = **6,250 commands per 4-person hour**.
+
+| Board spread | Cursors moving | Presence | Doc | Probes | Connections | Rooms | **Total per hour** | 8 hours, share of free month |
+|---|---|---|---|---|---|---|---|---|
+| 1 instance (alone) | any | 0 | 0 | 360 | 156 | 156 | **672** | 5,376 = 1.1% ✓ |
+| 2 instances, 2 + 2 | never (renewals only) | 2 × 10 × (1 − (1 − 0.0067)²) × 3,600 = 957 | 7,200 | 0 | 156 | 312 | **8,625** | 69,000 = 13.8% |
+| 2 instances, 2 + 2 | 30% of the time | 2 × 10 × (1 − 0.6953²) × 3,600 = 37,189 | 7,200 | 0 | 156 | 312 | **44,857** | 358,856 = 72% |
+| 2 instances, 2 + 2 | always | 2 × 10 × 3,600 = 72,000 | 7,200 | 0 | 156 | 312 | **79,668** | 637,344 = 127% |
+| 4 instances, 1 each | 30% of the time | 4 × 10 × 0.3047 × 3,600 = 43,872 | 7,200 | 0 | 156 | 416 | **51,644** | 413,152 = 83% |
+
+**Result: the target holds only while a board's sockets share one instance.** Then a 4-person hour costs about 670 commands, and 8 hours about 1% of the free month. Once a board spans two instances, presence dominates: with cursors moving 30% of the time a 4-person hour costs about **45K commands**, 7× the target, and 8 such hours use about **72%** of the free month. The T04 preview spread a single room of 20 sockets over 2–3 instances. How often a 4-person board stays on one instance in production is not measured yet.
+
+**Plan.**
+1. **Measure after launch.** For the first week, read the Upstash console's daily command count and the gateway's `bus_alone` logs (`alone`, `receivers`), which show how often boards span instances. Compare with the table.
+2. **Owner decision, before usage grows: pay for Redis or slow cross-instance presence.** Pay-as-you-go costs $0.20 per 100K commands, so about $0.09 per 4-person hour spread over two instances (about $0.72 per 8-hour day of one board). The alternative is a longer `AWARENESS_PUBLISH_MS` for the bus only (local sockets keep the full rate). At 500 ms (2 Hz) the 30% row drops to 7,807 presence PUBLISHes, 15,475 in total: still above the target, and cursors on another instance would move in 2 Hz steps. Reaching 6,250 across two instances also needs doc updates batched per board (the 7,200 doc PUBLISHes alone exceed it), so cross-instance edits would arrive in batches too. Neither is decided here.
+3. **When the free quota runs out**, Upstash rejects commands, which the gateway already handles as a Redis outage (#106): PUBLISHes fail and count as missed (#36), every room keeps serving its own sockets and storing each update, and the connection limit and socket slots fall back to per-instance limits. Boards stay available, but participants on different instances stop seeing each other's changes live until Redis accepts commands again; nothing is lost, since every update is stored before it is relayed.
+
+Known gap, not covered here: #128 (a Redis that stops answering without closing the connection can stall upgrades on a warm instance, since commands have no timeout).
+
 **A second quota risk is unmeasured: Vercel Fluid usage.** Long-lived sockets keep instances alive. Provisioned memory (GB-hours) is billed for as long as any socket is open on an instance, and heartbeats add active CPU. The Hobby limits for both weren't measured. Check the Vercel usage dashboard after a multi-hour session before relying on this at scale.
 
 Mitigation 1 is an engineering change inside the gateway. It needs no product decision. Choosing pay-as-you-go instead (a billing/account action) would be a human decision.
@@ -122,3 +152,4 @@ Mitigation 1 is an engineering change inside the gateway. It needs no product de
 3. Fan-out: `pnpm spike:ws https://<preview-host> --board <existing-slug> --runs 3`. Since #19 the board must exist, and the gateway allows 60 connections per IP per minute, so space out runs of 20 clients.
 4. Rotation: `pnpm spike:ws https://<preview-host> --board <existing-slug> --runs 0 --rotate`. This takes ~5 minutes. Add `--rotate-probe 0` to hold the socket idle instead of probing every 10 s.
 5. Compare the Upstash console's command count before and after.
+6. Realtime e2e against the deployment (#67): `E2E_BASE_URL=https://<preview-host> pnpm test:e2e`, with `VERCEL_AUTOMATION_BYPASS_SECRET` exported as in step 2. It runs `apps/web/e2e/realtime.spec.ts` in Chromium only and creates its boards through the boards API, about 10 per run (the API allows 20 creations per IP per minute).
