@@ -87,5 +87,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   projects: remoteBaseUrl ? remoteProjects : localProjects,
+  // A deployed build must say it is a preview before any board is created there.
+  ...(remoteBaseUrl ? { globalSetup: './e2e/remoteTarget.ts' } : {}),
   webServer: remoteBaseUrl ? [] : localServers,
 });

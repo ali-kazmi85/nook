@@ -5,12 +5,13 @@ import { lazyBoardsFromEnv } from './boards/env';
 import { createGatewayFromEnv } from './sync/env';
 import { attachSyncGateway } from './sync/server';
 import { shutdownOnce, shutdownOnSignals } from './sync/shutdown';
-import { appVersion } from './version';
+import { appEnvironment, appVersion } from './version';
 
 const port = Number(process.env.API_PORT ?? 3001);
 
 const app = createApp({
   version: appVersion(),
+  environment: appEnvironment(),
   boards: lazyBoardsFromEnv(process.env, { trustProxy: false }),
 });
 
