@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { MAX_MESSAGE_BYTES, MAX_OBJECTS, MAX_STROKE_POINTS, MAX_TEXT_LENGTH } from './limits';
 import { createObject, deleteObjects, duplicateObjects, updateObject } from './objects';
-import { getObjectsMap, getObjectsSorted, getObjectText, META_KEY } from './read';
+import { getObjectsMap, getObjectText, META_KEY } from './read';
 import type { NewBoardObject } from './schema';
 import {
   MAX_UPDATE_PIECE_BYTES,
@@ -10,60 +10,14 @@ import {
   splitStateAsUpdate,
   UPDATE_PIECE_BYTES,
 } from './splitUpdate';
+import { applyAll, copyOf, expectSame, penStroke, sticky } from './splitTesting';
 import { addNotes, newObjects } from './testFixtures';
-import { applyValidatedUpdate } from './validateUpdate';
 
 /**
  * Large changes are sent in pieces (ADR-011, #147). Every piece must apply on its own
  * to the board the gateway has, leave it valid, and all of them together must give
  * the same board as the whole change.
  */
-
-/** A 2,000-point pen stroke, as the pen tool commits one, with pressure if given. */
-function penStroke(seed: number, pressure?: number[]): NewBoardObject {
-  const points = Array.from({ length: MAX_STROKE_POINTS * 2 }, (_, i) => seed + i * 0.37);
-  return pressure ? { ...newObjects.stroke, points, pressure } : { ...newObjects.stroke, points };
-}
-
-/** A copy of `doc`, with a client id of its own: the gateway's doc, or another tab. */
-function copyOf(doc: Y.Doc): Y.Doc {
-  const copy = new Y.Doc();
-  Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
-  return copy;
-}
-
-/**
- * Applies each piece to `server` the way the gateway does, failing on the first one
- * that it would refuse or that leaves it waiting for something.
- */
-function applyAll(server: Y.Doc, pieces: Uint8Array[]): void {
-  pieces.forEach((piece, i) => {
-    const stateBytes = Y.encodeStateAsUpdate(server).byteLength;
-    const result = applyValidatedUpdate(server, piece, { stateBytes });
-    expect({ piece: i, of: pieces.length, result }).toEqual({
-      piece: i,
-      of: pieces.length,
-      result: { ok: true },
-    });
-  });
-}
-
-/** The board as participants see it, plus which items exist and which are deleted. */
-function expectSame(server: Y.Doc, client: Y.Doc): void {
-  expect(getObjectsSorted(server)).toEqual(getObjectsSorted(client));
-  expect(server.getMap(META_KEY).toJSON()).toEqual(client.getMap(META_KEY).toJSON());
-  expect(Y.decodeStateVector(Y.encodeStateVector(server))).toEqual(
-    Y.decodeStateVector(Y.encodeStateVector(client)),
-  );
-  expect(
-    Y.equalDeleteSets(
-      Y.createDeleteSetFromStructStore(server.store),
-      Y.createDeleteSetFromStructStore(client.store),
-    ),
-  ).toBe(true);
-}
-
-const sticky = (text: string, x = 0): NewBoardObject => ({ ...newObjects.sticky, text, x });
 
 describe('splitStateAsUpdate', () => {
   it('sends 40 offline strokes of 2,000 points (about 1.4 MB) in pieces under 1 MB', () => {

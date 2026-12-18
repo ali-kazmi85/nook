@@ -28,10 +28,15 @@ interface Entry {
   piece: number;
 }
 
-/** A piece being built: its structs in order, and its deletions per client. */
+/**
+ * A piece being built: its structs in order, and its deletions per client: `before`
+ * of what the receiver had already, `after` of the piece's own structs, or of values
+ * its structs replace. They only part when the deletions don't fit with the structs.
+ */
 interface Piece {
   entries: Entry[];
-  deletes: Map<number, DeleteRange[]>;
+  before: Map<number, DeleteRange[]>;
+  after: Map<number, DeleteRange[]>;
 }
 
 /** An upper bound on the encoded size of one delete range, with its client's header. */
@@ -112,7 +117,8 @@ function split(
   });
   const pieces: Piece[] = Array.from({ length: piece + 1 }, () => ({
     entries: [],
-    deletes: new Map(),
+    before: new Map(),
+    after: new Map(),
   }));
   for (const entry of entries) pieces[entry.piece]?.entries.push(entry);
   assignDeletes(doc, from, entries, ds, pieces);
@@ -181,7 +187,8 @@ function orderStructs(doc: Y.Doc, from: Map<number, number>, to: Map<number, num
     cursors.set(client, Y.findIndexSS(structs, start));
   }
   const objects = doc.getMap(OBJECTS_KEY);
-  const has = (id: Y.ID) => id.clock < (sent.get(id.client) ?? 0);
+  // A client outside the diff is one the receiver has as far as this doc does.
+  const has = (id: Y.ID) => !to.has(id.client) || id.clock < (sent.get(id.client) ?? 0);
   const next = (client: number): { struct: Struct; offset: number } | null => {
     const structs = doc.store.clients.get(client);
     const index = cursors.get(client);
@@ -198,17 +205,19 @@ function orderStructs(doc: Y.Doc, from: Map<number, number>, to: Map<number, num
   };
 
   const entries: Entry[] = [];
+  let waiting = [...cursors.keys()];
   let current: number | undefined;
   for (;;) {
-    const waiting = [...cursors.keys()].filter((client) => next(client) !== null);
-    if (waiting.length === 0) return entries;
-    // Stay on one client while it can go on; a struct whose dependencies never come
-    // (the receiver lacks them too) goes anyway, and the gateway asks for a re-sync.
+    // Stay on one client while it can go on.
     if (current === undefined || !ready(current)) {
-      current = waiting.find(ready) ?? waiting[0];
+      waiting = waiting.filter((client) => next(client) !== null);
+      if (waiting.length === 0) return entries;
+      current = waiting.find(ready);
+      // Every struct in a doc builds on structs the doc had before it, so one is ready.
+      if (current === undefined) throw new Error('No struct of the diff can go next');
     }
-    const head = current === undefined ? null : next(current);
-    if (current === undefined || !head) return entries;
+    const head = next(current);
+    if (!head) continue;
     const { struct, offset } = head;
     const written = standIn(struct, objects);
     const bytes = measure(written, offset);
@@ -272,9 +281,9 @@ function assignDeletes(
   pieces: Piece[],
 ): void {
   const byClient = groupByClient(entries);
-  /** The piece that brings the receiver the struct at `clock`, or 0 if it has it. */
+  /** The piece that brings the receiver the struct at `clock`, or -1 if it has it. */
   const pieceAt = (client: number, clock: number): number => {
-    if (clock < (from.get(client) ?? 0)) return 0;
+    if (clock < (from.get(client) ?? 0)) return -1;
     const list = byClient.get(client) ?? [];
     let low = 0;
     let high = list.length - 1;
@@ -288,16 +297,17 @@ function assignDeletes(
       else return entry.piece;
     }
     // Not part of this diff, so the receiver must have it already.
-    return 0;
+    return -1;
   };
-  const add = (piece: number, client: number, clock: number, len: number) => {
+  const add = (piece: number, own: boolean, client: number, clock: number, len: number) => {
     const target = pieces[piece];
     if (!target) return;
-    const ranges = target.deletes.get(client) ?? [];
+    const deletes = own ? target.after : target.before;
+    const ranges = deletes.get(client) ?? [];
     const last = ranges.at(-1);
     if (last && last.clock + last.len === clock) last.len += len;
     else ranges.push({ clock, len });
-    target.deletes.set(client, ranges);
+    deletes.set(client, ranges);
   };
 
   for (const [client, ranges] of ds.clients) {
@@ -309,33 +319,53 @@ function assignDeletes(
         index = Y.findIndexSS(structs, clock);
       } catch {
         // A deletion of something this doc doesn't have: it can only go last.
-        add(pieces.length - 1, client, clock, len);
+        add(pieces.length - 1, true, client, clock, len);
         continue;
       }
       for (let at = clock; at < end && index < structs.length; index++) {
         const struct = structs[index];
         if (!struct) break;
         const stop = Math.min(end, struct.id.clock + struct.length);
-        let piece = pieceAt(client, at);
-        if (struct instanceof Y.Item && struct.parentSub !== null && struct.right !== null) {
-          piece = Math.max(piece, pieceAt(struct.right.id.client, struct.right.id.clock));
-        }
-        add(piece, client, at, stop - at);
+        const target = pieceAt(client, at);
+        const replaced =
+          struct instanceof Y.Item && struct.parentSub !== null && struct.right !== null
+            ? pieceAt(struct.right.id.client, struct.right.id.clock)
+            : -1;
+        const piece = Math.max(0, target, replaced);
+        add(piece, piece === target || piece === replaced, client, at, stop - at);
         at = stop;
       }
     }
   }
 }
 
-/** Encodes a piece, moving its deletions into pieces of their own if it's too large. */
+/**
+ * Encodes a piece. If its deletions don't fit with its structs, they go in pieces of
+ * their own: those of what the receiver had first, as they would have gone with the
+ * structs, and those of the piece's own structs (or of values they replace) after.
+ */
 function encodePiece(piece: Piece, limit: number): Uint8Array[] {
-  const whole = encode(piece.entries, piece.deletes);
-  if (whole.byteLength <= limit || piece.deletes.size === 0) return [whole];
-  const out = piece.entries.length > 0 ? [encode(piece.entries, new Map())] : [];
+  const all = new Map(piece.before);
+  for (const [client, ranges] of piece.after) {
+    all.set(client, [...(all.get(client) ?? []), ...ranges]);
+  }
+  const whole = encode(piece.entries, all);
+  if (whole.byteLength <= limit || all.size === 0) return [whole];
+  const structs = piece.entries.length > 0 ? [encode(piece.entries, new Map())] : [];
+  return [
+    ...deletionPieces(piece.before, limit),
+    ...structs,
+    ...deletionPieces(piece.after, limit),
+  ];
+}
+
+/** Deletions alone, in pieces within `limit`. */
+function deletionPieces(deletes: Map<number, DeleteRange[]>, limit: number): Uint8Array[] {
+  const out: Uint8Array[] = [];
   const perPiece = Math.max(1, Math.floor((limit - HEADER_BYTES) / DELETE_RANGE_BYTES));
   let chunk = new Map<number, DeleteRange[]>();
   let count = 0;
-  for (const [client, ranges] of piece.deletes) {
+  for (const [client, ranges] of deletes) {
     for (const range of ranges) {
       if (count === perPiece) {
         out.push(encode([], chunk));
