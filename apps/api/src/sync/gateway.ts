@@ -37,6 +37,11 @@ export const COMPACT_AFTER_BYTES = 4 * 1024 * 1024;
 export const RELOAD_INTERVAL_MS = 1_000;
 /** How long a new room waits for the other instances on its board to answer (#36). */
 export const PEER_REPLY_TIMEOUT_MS = 1_000;
+/**
+ * A room answers hellos from any one newcomer instance at most this often (#98), so a
+ * room opening and closing over and over elsewhere can't flood the bus with presence.
+ */
+export const WELCOME_INTERVAL_MS = 250;
 /** A lone instance still PUBLISHes one frame this often, to notice peers it missed (#36). */
 export const ALONE_PROBE_MS = 10_000;
 /**
@@ -114,6 +119,7 @@ export interface GatewayOptions {
   recoverRetryMs?: number;
   maxCatchUpBytes?: number;
   busRetry?: BusRetry;
+  welcomeIntervalMs?: number;
   waitUntil?: (promise: Promise<unknown>) => void;
   log?: GatewayLog;
 }
@@ -195,6 +201,7 @@ export function createSyncGateway({
   recoverRetryMs = BUS_RECOVER_RETRY_MS,
   maxCatchUpBytes = MAX_CATCH_UP_BYTES,
   busRetry = BUS_SUBSCRIBE_RETRY,
+  welcomeIntervalMs = WELCOME_INTERVAL_MS,
   waitUntil = () => undefined,
   log = (event) => console.log(JSON.stringify(event)),
 }: GatewayOptions): SyncGateway {
@@ -223,6 +230,7 @@ export function createSyncGateway({
         recoverRetryMs,
         maxCatchUpBytes,
         busRetry,
+        welcomeIntervalMs,
         waitUntil,
       });
       rooms.set(board.id, room);

@@ -107,10 +107,10 @@ describe('BoardPeers', () => {
     const announced = peers.announce(async () => 3, LONG).then(() => (done = true));
     await Promise.resolve();
 
-    peers.welcomed();
+    peers.welcomed('b');
     await Promise.resolve();
     expect(done).toBe(false);
-    peers.welcomed();
+    peers.welcomed('c');
     await announced;
 
     expect(peers.alone).toBe(false);
@@ -120,7 +120,7 @@ describe('BoardPeers', () => {
     const peers = new BoardPeers(LONG);
 
     await peers.announce(async () => {
-      peers.welcomed();
+      peers.welcomed('b');
       return 2;
     }, LONG);
 

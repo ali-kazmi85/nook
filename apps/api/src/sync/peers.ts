@@ -1,6 +1,7 @@
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import * as Y from 'yjs';
+import { z } from 'zod';
 
 /**
  * Bus-only control messages (#36). They never reach a client, so their types are
@@ -24,6 +25,13 @@ export type ControlFrame =
   /** `awareness` carries the replying instance's local presence, or null if it has none. */
   | { type: 'welcome'; to: string; awareness: Uint8Array | null };
 
+/**
+ * A gateway instance's id as it appears on the bus: the origin of every message and
+ * the addressee of a welcome. Anything else came from a client of Redis that isn't a
+ * gateway, and its frames are dropped (#98).
+ */
+export const instanceIdSchema = z.string().regex(/^[\w.:-]{1,64}$/);
+
 export const HELLO_FRAME = Uint8Array.of(BusControl.hello);
 export const RELOAD_FRAME = Uint8Array.of(BusControl.reload);
 
@@ -45,9 +53,14 @@ export function decodeControlFrame(data: Uint8Array): ControlFrame | null {
       case BusControl.reload:
         return { type: 'reload' };
       case BusControl.welcome: {
-        const to = decoding.readVarString(decoder);
+        const to = instanceIdSchema.safeParse(decoding.readVarString(decoder));
         const awareness = decoding.readVarUint8Array(decoder);
-        return { type: 'welcome', to, awareness: awareness.byteLength > 0 ? awareness : null };
+        if (!to.success) return null;
+        return {
+          type: 'welcome',
+          to: to.data,
+          awareness: awareness.byteLength > 0 ? awareness : null,
+        };
       }
       default:
         return null;
@@ -81,7 +94,8 @@ export class BoardPeers {
   private others = true;
   /** Bumped by every sign of another instance; a PUBLISH result older than that is stale. */
   private epoch = 0;
-  private welcomes = 0;
+  /** Instances that answered this instance's hello; a repeated welcome counts once. */
+  private readonly welcomes = new Set<string>();
   private expected = 0;
   private settle: (() => void) | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -128,18 +142,22 @@ export class BoardPeers {
   async announce(send: () => Promise<number>, timeoutMs: number): Promise<void> {
     const receivers = await this.publish(send);
     this.expected = receivers - 1;
-    if (this.closed || this.welcomes >= this.expected) return;
+    if (this.closed || this.welcomes.size >= this.expected) return;
     await new Promise<void>((resolve) => {
       this.settle = resolve;
       this.timer = setTimeout(() => this.finish(), timeoutMs);
     });
   }
 
-  /** A welcome addressed to this instance arrived. Replies may beat the hello's PUBLISH result. */
-  welcomed(): void {
+  /**
+   * A welcome addressed to this instance arrived from instance `from`. Replies may beat
+   * the hello's PUBLISH result. A repeat from the same instance doesn't count again, so
+   * it can't end the wait before another instance has answered (#98).
+   */
+  welcomed(from: string): void {
     this.seen();
-    this.welcomes += 1;
-    if (this.settle && this.welcomes >= this.expected) this.finish();
+    this.welcomes.add(from);
+    if (this.settle && this.welcomes.size >= this.expected) this.finish();
   }
 
   /** Stops waiting for replies, now and in any later `announce`: the room closed. */
@@ -160,6 +178,52 @@ export class BoardPeers {
     if (others === this.others) return;
     this.others = others;
     this.onChange(!others, receivers);
+  }
+}
+
+/**
+ * Paces the welcomes one room sends (#98): at most one per newcomer instance every
+ * `intervalMs`, so a burst of hellos (a room on another instance opening and closing
+ * over and over) can't flood the bus with presence. A hello inside the interval gets
+ * one welcome at its end, so the newcomer still hears back, later.
+ */
+export class HelloReplies {
+  private readonly sent = new Map<string, number>();
+  private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly intervalMs: number;
+  private readonly reply: (to: string) => void;
+
+  constructor(intervalMs: number, reply: (to: string) => void) {
+    this.intervalMs = intervalMs;
+    this.reply = reply;
+  }
+
+  /** Instance `from` said hello: answer now, or once its interval is over. */
+  hello(from: string): void {
+    if (this.trailing.has(from)) return;
+    const wait =
+      (this.sent.get(from) ?? Number.NEGATIVE_INFINITY) + this.intervalMs - performance.now();
+    if (wait <= 0) return this.send(from);
+    const timer = setTimeout(() => {
+      this.trailing.delete(from);
+      this.send(from);
+    }, wait);
+    this.trailing.set(from, timer);
+  }
+
+  /** Cancels the welcomes still waiting: the room closed. */
+  close(): void {
+    for (const timer of this.trailing.values()) clearTimeout(timer);
+    this.trailing.clear();
+    this.sent.clear();
+  }
+
+  private send(to: string): void {
+    const now = performance.now();
+    // Only newcomers answered within the interval matter; forget the rest.
+    for (const [id, at] of this.sent) if (now - at >= this.intervalMs) this.sent.delete(id);
+    this.sent.set(to, now);
+    this.reply(to);
   }
 }
 

@@ -2,8 +2,8 @@ import { errorSummary } from '../log';
 import {
   applyValidatedUpdate,
   HEARTBEAT_FRAME,
+  MAX_MESSAGE_BYTES,
   MAX_SNAPSHOT_BYTES,
-  parsePresenceState,
   SyncCloseCode,
   type DocUpdateError,
 } from '@nook/shared';
@@ -11,6 +11,7 @@ import {
   applyAwarenessUpdate,
   Awareness,
   encodeAwarenessUpdate,
+  outdatedTimeout,
   removeAwarenessStates,
 } from 'y-protocols/awareness';
 import type { WebSocket } from 'ws';
@@ -22,6 +23,8 @@ import {
   BoardPeers,
   decodeControlFrame,
   HELLO_FRAME,
+  HelloReplies,
+  instanceIdSchema,
   MissedUpdates,
   RELOAD_FRAME,
   welcomeFrame,
@@ -31,12 +34,14 @@ import {
   decodeFrame,
   decodeAwarenessUpdate,
   encodeAwarenessEntries,
+  type AwarenessEntry,
   syncStep1Frame,
   syncStep2Frame,
   updateFrame,
 } from './protocol';
 import type { BoardState } from '../db/repository';
 import { SocketOutbox } from './outbox';
+import { PresenceOwners, type PresenceSource } from './presence-owners';
 import type { BoardRef, BoardStore } from './store';
 
 export type GatewayLog = (event: Record<string, unknown>) => void;
@@ -69,6 +74,8 @@ export interface RoomContext {
   maxCatchUpBytes: number;
   /** Backoff for retrying a failed bus subscription in the background (#106). */
   busRetry: BusRetry;
+  /** At most one welcome to each newcomer instance this often (#98). */
+  welcomeIntervalMs: number;
 }
 
 /** Re-syncs a socket may need for `missing-deps` before it is closed instead. */
@@ -78,6 +85,12 @@ const FROM_BUS = Symbol('bus');
 const DISCONNECT = Symbol('disconnect');
 
 export const boardChannel = (boardId: string) => `board:${boardId}`;
+
+/**
+ * The most presence one PUBLISH of this instance's own states carries (a welcome, a
+ * catch-up), so the frame with its headers stays within what a client may send (#98).
+ */
+export const PRESENCE_CHUNK_BYTES = MAX_MESSAGE_BYTES - 128;
 
 /**
  * One board on one gateway instance: the sockets connected here, a cached live
@@ -113,8 +126,9 @@ export class Room {
   /** A recovery from the store waits in the queue and hasn't started yet (#90). */
   private recoverQueued = false;
   private recoverRetry: ReturnType<typeof setTimeout> | undefined;
-  /** Awareness client ids each socket has announced, removed when it leaves. */
-  private readonly controlled = new Map<WebSocket, Set<number>>();
+  /** Which socket or instance owns each awareness client id (#98). */
+  private readonly presence = new PresenceOwners<WebSocket>(outdatedTimeout);
+  private readonly replies: HelloReplies;
   private readonly resyncs = new WeakMap<WebSocket, number>();
   private readonly outbox: SocketOutbox;
   private doc: Y.Doc | null = null;
@@ -126,8 +140,6 @@ export class Room {
   private sinceSnapshot = 0;
   private sinceSnapshotBytes = 0;
   private lastLoadAt = Number.NEGATIVE_INFINITY;
-  /** Which socket announced each awareness client id, so no other socket can claim it. */
-  private readonly owners = new Map<number, WebSocket>();
   private compacting = false;
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
@@ -145,6 +157,7 @@ export class Room {
     this.presenceOut = new AwarenessCoalescer(ctx.awarenessPublishMs, (clients) =>
       this.publishPresence(clients),
     );
+    this.replies = new HelloReplies(ctx.welcomeIntervalMs, (to) => this.sendWelcome(to));
     this.link = new BusLink({
       bus: ctx.bus,
       channel: this.channel,
@@ -175,19 +188,22 @@ export class Room {
 
   async join(ws: WebSocket): Promise<void> {
     this.sockets.add(ws);
-    this.controlled.set(ws, new Set());
     const doc = await this.ready().catch(() => null);
     if (!doc || ws.readyState !== ws.OPEN) return;
     this.send(ws, syncStep1Frame(Y.encodeStateVector(doc)));
     this.sendAwareness(ws);
   }
 
+  /**
+   * Removes the presence the socket owned, and nothing else. A client id someone else
+   * claimed meanwhile (the same client, reconnected) passes to them instead (#98).
+   */
   leave(ws: WebSocket): void {
     this.sockets.delete(ws);
-    const clients = [...(this.controlled.get(ws) ?? [])];
-    if (clients.length > 0) removeAwarenessStates(this.awareness, clients, DISCONNECT);
-    for (const id of clients) if (this.owners.get(id) === ws) this.owners.delete(id);
-    this.controlled.delete(ws);
+    const gone = this.presence
+      .ownedBy(ws)
+      .filter((id) => !this.handOver(id, (this.awareness.meta.get(id)?.clock ?? 0) + 1));
+    if (gone.length > 0) removeAwarenessStates(this.awareness, gone, DISCONNECT);
   }
 
   receive(ws: WebSocket, data: Uint8Array): void {
@@ -227,8 +243,10 @@ export class Room {
     // Departures still waiting for their coalesced PUBLISH reach the other instances.
     this.presenceOut.flush();
     this.presenceOut.close();
+    this.replies.close();
     this.closed = true;
     this.peers.close();
+    this.presence.clear();
     clearTimeout(this.catchUpRetry);
     this.catchUpRetry = undefined;
     clearTimeout(this.recoverRetry);
@@ -269,8 +287,7 @@ export class Room {
   private onRestored(): void {
     if (this.closed) return;
     this.recoverBus();
-    const presence = this.localPresence();
-    if (presence) this.publishNow(awarenessFrame(presence));
+    this.publishLocalPresence();
   }
 
   /**
@@ -511,33 +528,62 @@ export class Room {
       return;
     }
     // Presence problems never cost a socket its doc sync: bad entries are dropped.
-    const accepted = entries.filter(({ clientId, json }) => {
-      const owner = this.owners.get(clientId);
-      if (owner !== undefined && owner !== ws) {
-        this.log({ event: 'awareness_rejected', reason: 'client-id-owned' });
-        return false;
-      }
-      if (parsePresenceState(json) === undefined) {
-        this.log({ event: 'awareness_rejected', reason: 'invalid-state' });
-        return false;
-      }
-      return true;
-    });
-    if (accepted.length === 0) return;
-    const relayed = accepted.length === entries.length ? update : encodeAwarenessEntries(accepted);
-    try {
-      applyAwarenessUpdate(this.awareness, relayed, ws);
-    } catch {
-      ws.close(SyncCloseCode.invalidMessage, 'invalid awareness');
-      return;
+    this.takeIn(ws, entries);
+  }
+
+  /**
+   * Applies presence from one of this instance's sockets or from another instance,
+   * keeping only what its source may announce (#98): valid states, for client ids
+   * nobody else owns. It goes to the local sockets, and if a socket here sent it, to
+   * the other instances. `floor` is a departure the new states must be newer than.
+   */
+  private takeIn(
+    source: PresenceSource<WebSocket>,
+    entries: readonly AwarenessEntry[],
+    floor?: number,
+  ): void {
+    const local = typeof source !== 'string';
+    const { accepted, rejected, handovers } = this.presence.admit(
+      source,
+      entries,
+      (id) => this.awareness.meta.get(id)?.clock,
+      floor,
+    );
+    for (const reason of rejected) {
+      this.log({ event: 'awareness_rejected', reason, ...(!local && { source: 'bus' }) });
     }
-    this.broadcast(awarenessFrame(relayed), ws);
-    this.presenceOut.add(accepted.map(({ clientId }) => clientId));
+    if (accepted.length > 0) {
+      const update = encodeAwarenessEntries(accepted);
+      applyAwarenessUpdate(this.awareness, update, source);
+      this.broadcast(awarenessFrame(update), local ? source : undefined);
+      if (local) this.presenceOut.add(accepted.map(({ clientId }) => clientId));
+    }
+    for (const { id, floor: departure } of handovers) this.handOver(id, departure);
+  }
+
+  /**
+   * `id`'s owner let go of it. If someone claimed it meanwhile, their state replaces
+   * the owner's with no departure in between, newer than `floor`; returns whether that
+   * happened. A local owner's departure still goes to the other instances when the
+   * claim came from one of them, so those holding the same claim hand over too.
+   */
+  private handOver(id: number, floor: number): boolean {
+    const fromLocal = this.presence.ownedLocally(id);
+    const claim = this.presence.release(id);
+    if (!claim) return false;
+    if (fromLocal && typeof claim.source === 'string') {
+      const departure = encodeAwarenessEntries([{ clientId: id, clock: floor, json: 'null' }]);
+      this.publish(awarenessFrame(departure));
+    }
+    this.takeIn(claim.source, [claim.entry], floor);
+    return true;
   }
 
   /** The coalesced presence PUBLISH: the current state of every client that changed. */
   private publishPresence(clients: number[]): void {
-    for (const update of encodeAwarenessChunks(this.awareness, clients)) {
+    // An id another instance took over since it changed here is theirs to publish.
+    const own = clients.filter((id) => !this.presence.ownedRemotely(id));
+    for (const update of encodeAwarenessChunks(this.awareness, own)) {
       this.publish(awarenessFrame(update));
     }
   }
@@ -549,23 +595,10 @@ export class Room {
     }
   }
 
-  private readonly onAwarenessUpdate = (
-    { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
-    origin: unknown,
-  ) => {
-    const owned = this.controlled.get(origin as WebSocket);
-    if (owned) {
-      for (const id of [...added, ...updated]) {
-        owned.add(id);
-        this.owners.set(id, origin as WebSocket);
-      }
-    }
-    for (const id of removed) {
-      const owner = this.owners.get(id);
-      // A removal relayed from another instance doesn't end a local socket's ownership.
-      if (!owner || (origin !== owner && origin !== DISCONNECT && origin !== 'timeout')) continue;
-      this.owners.delete(id);
-      this.controlled.get(owner)?.delete(id);
+  private readonly onAwarenessUpdate = ({ removed }: { removed: number[] }, origin: unknown) => {
+    // A state that timed out (30 s without a renewal) ends its owner's claim on the id.
+    if (origin === 'timeout') {
+      for (const id of removed) this.handOver(id, this.awareness.meta.get(id)?.clock ?? 0);
     }
     if (origin === DISCONNECT) {
       // Departed users vanish everywhere within one presence interval, not after the 30 s
@@ -575,27 +608,45 @@ export class Room {
     }
   };
 
-  private onBusMessage({ origin, data }: BusMessage): void {
-    if (origin === this.ctx.instanceId) return;
-    const control = decodeControlFrame(data);
-    if (control?.type === 'hello') return this.welcome(origin);
-    if (control?.type === 'reload') return this.onReload();
-    if (control?.type === 'welcome') return this.onWelcome(control.to, control.awareness);
-    const frame = decodeFrame(data);
-    /** What local sockets get; null when the frame holds nothing new for them. */
-    let relayed: Uint8Array | null = data;
+  private onBusMessage(message: BusMessage): void {
+    if (message.origin === this.ctx.instanceId) return;
     try {
-      if (frame?.type === 'doc-update') relayed = this.applyFromBus(frame.update, data);
-      else if (frame?.type === 'awareness') {
-        applyAwarenessUpdate(this.awareness, frame.update, FROM_BUS);
-      } else throw new Error('unknown frame');
+      this.fromBus(message);
     } catch (error) {
       // Anyone with Redis access can publish here; one bad frame must not crash the instance.
       this.log({ event: 'bus_frame_invalid', ...errorSummary(error) });
-      return;
     }
+  }
+
+  private fromBus({ origin, data }: BusMessage): void {
+    if (!instanceIdSchema.safeParse(origin).success) throw new Error('invalid bus origin');
+    const control = decodeControlFrame(data);
+    if (control?.type === 'hello') return this.welcome(origin);
+    if (control?.type === 'reload') return this.onReload();
+    if (control?.type === 'welcome') {
+      return this.onWelcome(origin, control.to, control.awareness, data.byteLength);
+    }
+    const frame = decodeFrame(data);
+    /** What local sockets get; null when the frame holds nothing new for them. */
+    let relayed: Uint8Array | null = null;
+    if (frame?.type === 'doc-update') relayed = this.applyFromBus(frame.update, data);
+    else if (frame?.type === 'awareness')
+      this.presenceFromBus(origin, frame.update, data.byteLength);
+    else throw new Error('unknown frame');
     this.peers.seen();
     if (relayed) this.broadcast(relayed);
+  }
+
+  /**
+   * Presence another instance published: checked like a socket's (#98), plus a size
+   * cap on the frame, since no instance sends one over what a client may.
+   */
+  private presenceFromBus(origin: string, update: Uint8Array | null, frameBytes: number): void {
+    if (frameBytes > MAX_MESSAGE_BYTES) throw new Error('presence frame too large');
+    if (!update) return;
+    const entries = decodeAwarenessUpdate(update);
+    if (!entries) throw new Error('malformed presence');
+    this.takeIn(origin, entries);
   }
 
   /**
@@ -604,13 +655,29 @@ export class Room {
    */
   private welcome(newcomer: string): void {
     this.peers.seen();
-    this.publishNow(welcomeFrame(newcomer, this.localPresence()));
+    this.replies.hello(newcomer);
   }
 
-  /** The presence states this instance's own sockets announced, or null if none. */
-  private localPresence(): Uint8Array | null {
-    const local = [...this.owners.keys()].filter((id) => this.awareness.getStates().has(id));
-    return local.length > 0 ? encodeAwarenessUpdate(this.awareness, local) : null;
+  /**
+   * The welcome itself carries the last chunk of local presence; any before it go out
+   * first as presence frames, so the newcomer has them all once the welcome counts.
+   */
+  private sendWelcome(to: string): void {
+    const chunks = this.localPresenceChunks();
+    const last = chunks.pop() ?? null;
+    for (const chunk of chunks) this.publishNow(awarenessFrame(chunk));
+    this.publishNow(welcomeFrame(to, last));
+  }
+
+  private publishLocalPresence(): void {
+    for (const chunk of this.localPresenceChunks()) this.publishNow(awarenessFrame(chunk));
+  }
+
+  /** The presence states this instance's own sockets own, in PUBLISH-sized chunks. */
+  private localPresenceChunks(): Uint8Array[] {
+    const states = this.awareness.getStates();
+    const local = this.presence.localIds().filter((id) => states.has(id));
+    return encodeAwarenessChunks(this.awareness, local, PRESENCE_CHUNK_BYTES);
   }
 
   /**
@@ -655,8 +722,7 @@ export class Room {
             this.catchUpPeers();
           });
         }
-        const presence = this.localPresence();
-        if (presence) this.publishNow(awarenessFrame(presence));
+        this.publishLocalPresence();
       })
       // Keep the queue alive for the updates behind it.
       .catch((error: unknown) => {
@@ -676,17 +742,15 @@ export class Room {
     this.recoverFromStore();
   }
 
-  private onWelcome(to: string, presence: Uint8Array | null): void {
+  private onWelcome(
+    from: string,
+    to: string,
+    presence: Uint8Array | null,
+    frameBytes: number,
+  ): void {
     if (to !== this.ctx.instanceId) return this.peers.seen();
-    this.peers.welcomed();
-    if (!presence) return;
-    try {
-      applyAwarenessUpdate(this.awareness, presence, FROM_BUS);
-    } catch (error) {
-      this.log({ event: 'bus_frame_invalid', ...errorSummary(error) });
-      return;
-    }
-    this.broadcast(awarenessFrame(presence));
+    this.peers.welcomed(from);
+    this.presenceFromBus(from, presence, frameBytes);
   }
 
   /**
