@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { attachBackGuard, attachBoardFocus } from './useBoardFocus';
+import { attachBackGuard, attachBoardFocus, focusBoardFromPointer } from './useBoardFocus';
 
-/** A stand-in board element: an event target with focus and attributes. */
-function fakeBoard(doc: { activeElement: unknown }) {
+/**
+ * A stand-in board element: an event target with focus and attributes. A `focusable`
+ * one becomes the active element when focused (an inert one doesn't).
+ */
+function fakeBoard(doc: { activeElement: Element | null }, focusable = true) {
   const attributes = new Set<string>();
   const board = Object.assign(new EventTarget(), {
+    ownerDocument: doc,
     focus: vi.fn(() => {
-      if (doc.activeElement === board) return;
-      doc.activeElement = board;
+      if (!focusable || doc.activeElement === (board as unknown)) return;
+      doc.activeElement = board as unknown as Element;
       board.dispatchEvent(new Event('focus'));
     }),
     setAttribute: (name: string) => void attributes.add(name),
@@ -87,13 +91,33 @@ describe('attachBoardFocus', () => {
     expect(onLink.defaultPrevented).toBe(false);
   });
 
-  it('moves focus from a field to the board on a press on a button', () => {
-    const { board, shell } = setUp(element('TEXTAREA', 'field'));
+  it('moves focus from a field to the board on a press on a button, marked as a pointer', () => {
+    const { board, shell, press, marked } = setUp(element('TEXTAREA', 'field'));
+    // The board sees the press first, while the field still has focus.
+    press(element('svg', 'button'));
+    expect(marked()).toBe(false);
     shell.dispatchEvent(event('mousedown', { target: element('svg', 'button') }));
     expect(board.focus).toHaveBeenCalledOnce();
+    expect(marked()).toBe(true);
     const idle = setUp();
     idle.shell.dispatchEvent(event('mousedown', { target: element('svg', 'button') }));
     expect(idle.board.focus).not.toHaveBeenCalled();
+    expect(idle.marked()).toBe(false);
+  });
+
+  it('marks the board on a press on a top-bar button while the board has focus', () => {
+    const { shell, tabToBoard, marked } = setUp();
+    tabToBoard();
+    expect(marked()).toBe(false);
+    shell.dispatchEvent(event('mousedown', { target: element('svg', 'button') }));
+    expect(marked()).toBe(true);
+  });
+
+  it('leaves keyboard focus on a control unmarked on a press on another button', () => {
+    const { board, shell, marked } = setUp(element('BUTTON', 'button'));
+    shell.dispatchEvent(event('mousedown', { target: element('svg', 'button') }));
+    expect(board.focus).not.toHaveBeenCalled();
+    expect(marked()).toBe(false);
   });
 
   it('marks focus from a canvas press, and not focus from a key after any presses', () => {
@@ -121,7 +145,7 @@ describe('attachBoardFocus', () => {
     expect(marked()).toBe(true);
     blur();
     win.dispatchEvent(event('keydown', { key: 'Escape', target: element('BUTTON') }));
-    expect(board.focus).toHaveBeenCalledTimes(2);
+    expect(board.focus).toHaveBeenLastCalledWith();
     expect(marked()).toBe(false);
   });
 
@@ -138,6 +162,28 @@ describe('attachBoardFocus', () => {
     expect(board.focus).not.toHaveBeenCalled();
     expect(board.attributes.has('data-pointer-focus')).toBe(false);
     expect(press.defaultPrevented).toBe(false);
+  });
+});
+
+describe('focusBoardFromPointer', () => {
+  it('focuses the board and marks the focus as from a pointer', () => {
+    const doc = { activeElement: null };
+    const board = fakeBoard(doc);
+    focusBoardFromPointer(board);
+    expect(board.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(doc.activeElement).toBe(board);
+    expect(board.attributes.has('data-pointer-focus')).toBe(true);
+  });
+
+  it('leaves no mark when the board could not take focus', () => {
+    const board = fakeBoard({ activeElement: null }, false);
+    focusBoardFromPointer(board);
+    expect(board.focus).toHaveBeenCalledOnce();
+    expect(board.attributes.has('data-pointer-focus')).toBe(false);
+  });
+
+  it('does nothing without a board', () => {
+    expect(() => focusBoardFromPointer(null)).not.toThrow();
   });
 });
 

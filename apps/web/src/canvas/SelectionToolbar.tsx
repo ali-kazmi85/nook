@@ -6,8 +6,16 @@ import {
   type NoteColor,
 } from '@nook/shared';
 import { Circle, Copy, MoveRight, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import type * as Y from 'yjs';
+import { focusBoardFromPointer } from '@/board/useBoardFocus';
 import { historyFor } from '@/history/undoHistory';
 import { commandKey } from '@/platform';
 import { rovingTarget } from '@/tools/rovingFocus';
@@ -107,7 +115,7 @@ interface Item {
   className: string | undefined;
   pressed?: ToggleState;
   expanded?: boolean;
-  onClick(): void;
+  onClick(event: MouseEvent<HTMLButtonElement>): void;
   content: ReactNode;
 }
 
@@ -218,9 +226,7 @@ export function SelectionToolbar({
     function onPointerDown(event: PointerEvent) {
       if (!element || element.contains(event.target as Node)) return;
       setSizesOpen(false);
-      if (element.contains(document.activeElement)) {
-        element.closest('main')?.focus({ preventScroll: true });
-      }
+      if (element.contains(document.activeElement)) focusBoardFromPointer(element.closest('main'));
     }
     window.addEventListener('keydown', onKeyDown);
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -357,11 +363,12 @@ export function SelectionToolbar({
       label: 'Delete',
       title: 'Delete (⌫)',
       className: styles.button,
-      onClick: () => {
+      onClick: (event) => {
         // The toolbar goes with the selection: hand the keyboard back to the board.
         const board = element?.contains(document.activeElement) ? element.closest('main') : null;
         run(() => select(runSelectionShortcut(doc, selected, ids, { kind: 'delete' })));
-        board?.focus({ preventScroll: true });
+        if (event.detail > 0) focusBoardFromPointer(board);
+        else board?.focus({ preventScroll: true });
       },
       content: <Trash2 {...ICON} />,
     },

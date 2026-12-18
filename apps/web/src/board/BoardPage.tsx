@@ -24,7 +24,7 @@ import { JoinCard } from './JoinCard';
 import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
 import { SYNC_ENABLED, useBoardSync } from './useBoardSync';
-import { useBackGuard, useBoardFocus } from './useBoardFocus';
+import { focusBoardFromPointer, useBackGuard, useBoardFocus } from './useBoardFocus';
 import styles from './BoardPage.module.css';
 
 /**
@@ -88,12 +88,16 @@ export function BoardPage({ slug }: { slug: string }) {
     if (reason === 'escape') canvas.current?.focus();
   }, []);
 
-  const focusBoard = useCallback(() => canvas.current?.focus({ preventScroll: true }), []);
+  // A press outside the open Export menu closes it and gives the keys to the board.
+  const focusBoard = useCallback(() => focusBoardFromPointer(canvas.current), []);
 
-  function join(name: string) {
+  function join(name: string, byPointer: boolean) {
     saveDisplayName(name);
     setDisplayName(name);
-    requestAnimationFrame(() => canvas.current?.focus());
+    // The ring shows after joining from the keyboard, not after a click.
+    requestAnimationFrame(() =>
+      byPointer ? focusBoardFromPointer(canvas.current) : canvas.current?.focus(),
+    );
   }
 
   return (

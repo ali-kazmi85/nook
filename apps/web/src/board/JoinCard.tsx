@@ -1,6 +1,6 @@
 import { validateDisplayName } from '@nook/shared';
 import { ArrowRight } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/Button';
 import { TextInput } from '@/components/TextInput';
 import { DISPLAY_NAME_MESSAGES } from '@/messages';
@@ -9,7 +9,8 @@ import styles from './JoinCard.module.css';
 
 export interface JoinCardProps {
   title: string;
-  onJoin: (displayName: string) => void;
+  /** `byPointer`: the button was clicked or tapped, not pressed from the keyboard. */
+  onJoin: (displayName: string, byPointer: boolean) => void;
 }
 
 /**
@@ -21,11 +22,14 @@ export function JoinCard({ title, onJoin }: JoinCardProps) {
   const [attempted, setAttempted] = useState(false);
   const validation = validateDisplayName(name);
   const error = attempted && !validation.ok ? DISPLAY_NAME_MESSAGES[validation.reason] : undefined;
+  // Whether the submit came from a click or tap: keyboard ones (Enter in the field,
+  // Enter or Space on the button) click the button with no click count.
+  const byPointer = useRef(false);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setAttempted(true);
-    if (validation.ok) onJoin(validation.name);
+    if (validation.ok) onJoin(validation.name, byPointer.current);
   }
 
   return (
@@ -62,6 +66,9 @@ export function JoinCard({ title, onJoin }: JoinCardProps) {
           type="submit"
           className={styles.submit}
           trailingIcon={<ArrowRight size={18} strokeWidth={1.75} />}
+          onClick={(event) => {
+            byPointer.current = event.detail > 0;
+          }}
         >
           Enter the nook
         </Button>
