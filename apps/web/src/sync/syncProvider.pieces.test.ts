@@ -17,7 +17,7 @@ import { SyncProvider } from './syncProvider';
 
 /**
  * Changes too large for one frame go out in pieces, in order and paced (ADR-011,
- * #147): an offline backlog of any size reaches the gateway.
+ * issue 147): an offline backlog of any size reaches the gateway.
  */
 
 /** The doc frames a socket sent (sync step 2s and updates): their kind and size. */
