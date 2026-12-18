@@ -63,8 +63,9 @@ export interface ApplyValidatedUpdateOptions {
  * size, root types, the shape of every object the update touches, object count and
  * board size. It also refuses, as `invalid-object`, any change to the points or
  * pressure of a stroke that was in `doc` before the update (ADR-002), however the
- * update makes it: a set of the prop, or the stroke's map replaced under its id. The gateway calls this on its cached live doc per board, so it never
- * rebuilds the board for each message.
+ * update makes it: a set of the prop, or the stroke's map replaced under its id.
+ * The gateway calls this on its cached live doc per board, so it never rebuilds the
+ * board for each message.
  *
  * **If the result is not ok, `doc` may already contain the rejected update and must
  * be discarded.** An update that depends on state `doc` doesn't have is rejected as

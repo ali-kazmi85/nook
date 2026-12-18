@@ -1,12 +1,23 @@
 import { generateNKeysBetween } from 'fractional-indexing';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { MAX_OBJECTS, MAX_STROKE_POINTS } from './limits';
 import { createObject, deleteObjects, updateObject } from './objects';
 import { getObjectsMap, getObjectText, LOCAL_ORIGIN, type ObjectMap } from './read';
 import type { NewBoardObject } from './schema';
+import { hasSameInk, strokeInkBefore } from './strokeInk';
 import { exchange, newObjects } from './testFixtures';
 import { applyValidatedUpdate, validateDocUpdate } from './validateUpdate';
+
+// Call-through spies, so the cost tests can count stroke reads and comparisons.
+vi.mock('./strokeInk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./strokeInk')>();
+  return {
+    ...actual,
+    strokeInkBefore: vi.fn(actual.strokeInkBefore),
+    hasSameInk: vi.fn(actual.hasSameInk),
+  };
+});
 
 /**
  * Stroke points and pressure are immutable once the stroke is in the doc (ADR-002,
@@ -313,42 +324,63 @@ describe('cost on a board of thousands of strokes (#39)', () => {
   );
   const note = createObject(live, newObjects.sticky);
 
-  afterEach(() => vi.restoreAllMocks());
-
-  /** Applies `change` from another client, returning the result, prop reads and time. */
+  /**
+   * Applies `change` from another client. Returns the result, the time, `Y.Map#get`
+   * calls, how many strokes had their before-values rebuilt, and how many were compared.
+   */
   function measure(change: (doc: Y.Doc) => void) {
     const update = updateFrom(live, change);
     const doc = new Y.Doc();
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(live));
+    const before = vi.mocked(strokeInkBefore);
+    const compare = vi.mocked(hasSameInk);
+    before.mockClear();
+    compare.mockClear();
     const get = vi.spyOn(Y.Map.prototype, 'get');
-    const start = performance.now();
-    const result = applyValidatedUpdate(doc, update, { stateBytes: 0 });
-    const ms = performance.now() - start;
-    const reads = get.mock.calls.length;
-    get.mockRestore();
-    return { result, reads, ms };
+    try {
+      const start = performance.now();
+      const result = applyValidatedUpdate(doc, update, { stateBytes: 0 });
+      const ms = performance.now() - start;
+      const rebuilt = before.mock.results.filter((r) => r.value !== null).length;
+      return {
+        result,
+        ms,
+        reads: get.mock.calls.length,
+        rebuilt,
+        compared: compare.mock.calls.length,
+      };
+    } finally {
+      get.mockRestore();
+    }
   }
 
-  it('0 touched strokes: reads no stroke', () => {
-    const { result, reads, ms } = measure((d) => updateObject(d, note, { x: 1 }));
+  it('0 touched strokes: rebuilds and compares no stroke', () => {
+    const { result, reads, rebuilt, compared, ms } = measure((d) =>
+      updateObject(d, note, { x: 1 }),
+    );
     expect(result).toEqual(accepted);
+    expect({ rebuilt, compared }).toEqual({ rebuilt: 0, compared: 0 });
     expect(reads).toBeLessThan(20);
     expect(ms).toBeLessThan(1_000);
   });
 
-  it('1 touched stroke: reads that one only', () => {
-    const { result, reads, ms } = measure((d) => updateObject(d, ids[7] ?? '', { x: 1 }));
+  it('1 touched stroke: rebuilds and compares that one only', () => {
+    const { result, reads, rebuilt, compared, ms } = measure((d) =>
+      updateObject(d, ids[7] ?? '', { x: 1 }),
+    );
     expect(result).toEqual(accepted);
+    expect({ rebuilt, compared }).toEqual({ rebuilt: 1, compared: 1 });
     expect(reads).toBeLessThan(20);
     expect(ms).toBeLessThan(1_000);
   });
 
-  it('many touched strokes: reads grow with the update, not the board', () => {
+  it('many touched strokes: work grows with the update, not the board', () => {
     const moved = ids.slice(0, 500);
-    const { result, reads, ms } = measure((d) =>
+    const { result, reads, rebuilt, compared, ms } = measure((d) =>
       d.transact(() => moved.forEach((id) => strokeMap(d, id).set('x', 2))),
     );
     expect(result).toEqual(accepted);
+    expect({ rebuilt, compared }).toEqual({ rebuilt: moved.length, compared: moved.length });
     expect(reads).toBeLessThan(moved.length * 8);
     expect(ms).toBeLessThan(1_000);
   });
