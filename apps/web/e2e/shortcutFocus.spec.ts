@@ -2,8 +2,12 @@ import { expect, test, type Page } from '@playwright/test';
 import { board, click, objectById, onBoard, selection } from './selectionBoard';
 import {
   expectCanvasTakesKeysBack,
+  expectEscapeClosesPopupsFirst,
+  expectEscapeReturnsToBoard,
   expectKeysLeaveSelection,
   expectRailKeepsItsKeys,
+  expectRingOnKeyboardFocusOnly,
+  expectTabReachesBoard,
   SELECTION_KEYS,
   twoNotesFirstSelected,
 } from './shortcutFocusBoard';
@@ -71,4 +75,24 @@ test('typing in a note still edits the text, then Escape hands keys back to the 
   await click(page, 200, 200);
   await page.keyboard.press('ArrowRight');
   expect(await objectById(page, a ?? '')).toMatchObject({ x: 101, y: 100 });
+});
+
+test('Tab and Shift+Tab reach the board from the top bar, the rail and the zoom controls', async ({
+  page,
+}) => {
+  await expectTabReachesBoard(page);
+});
+
+test('Escape on a rail, zoom, top-bar or toolbar control hands focus to the board', async ({
+  page,
+}) => {
+  await expectEscapeReturnsToBoard(page);
+});
+
+test('Escape in an open menu or the sizes popover only closes it', async ({ page }) => {
+  await expectEscapeClosesPopupsFirst(page);
+});
+
+test('the board shows the focus ring on keyboard focus, not after a click', async ({ page }) => {
+  await expectRingOnKeyboardFocusOnly(page);
 });

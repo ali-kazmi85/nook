@@ -3,6 +3,7 @@ import { screenToWorld, type Camera } from './camera';
 import {
   applyPinch,
   applyWheel,
+  escapesToBoard,
   isBoardKeyTarget,
   isTypingTarget,
   startsPan,
@@ -165,5 +166,36 @@ describe('isBoardKeyTarget', () => {
     expect(isBoardKeyTarget(element('textarea'))).toBe(false);
     expect(isBoardKeyTarget(element('div', ['contenteditable']))).toBe(false);
     expect(isBoardKeyTarget(element('div', ['role']))).toBe(false);
+  });
+});
+
+describe('escapesToBoard', () => {
+  /** A stand-in element: `tag` for `matches`, and whether it sits in a field for `closest`. */
+  const element = (tag: string, field = false) =>
+    ({
+      isContentEditable: false,
+      matches: (selectors: string) => selectors.split(', ').includes(tag),
+      closest: () => (field ? {} : null),
+    }) as unknown as EventTarget;
+  const escape = (target: EventTarget | null, defaultPrevented = false) => ({
+    key: 'Escape',
+    defaultPrevented,
+    target,
+  });
+
+  it('is true for Escape on a control', () => {
+    expect(escapesToBoard(escape(element('button')))).toBe(true);
+  });
+
+  it('is false when the control already used Escape, or for other keys', () => {
+    expect(escapesToBoard(escape(element('button'), true))).toBe(false);
+    expect(escapesToBoard({ ...escape(element('button')), key: 'Enter' })).toBe(false);
+  });
+
+  it('is false on the board, the body and in fields', () => {
+    expect(escapesToBoard(escape(element('[data-board-surface]')))).toBe(false);
+    expect(escapesToBoard(escape(element('body')))).toBe(false);
+    expect(escapesToBoard(escape(null))).toBe(false);
+    expect(escapesToBoard(escape(element('textarea', true)))).toBe(false);
   });
 });

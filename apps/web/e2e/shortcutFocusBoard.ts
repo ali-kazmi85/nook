@@ -91,3 +91,113 @@ export async function expectCanvasTakesKeysBack(page: Page) {
   await page.keyboard.press('Backspace');
   expect(await objects(page)).toEqual([]);
 }
+
+const zoomGroup = (page: Page) => page.getByRole('group', { name: 'Zoom' });
+const selectionToolbar = (page: Page) => page.getByRole('toolbar', { name: 'Selection' });
+const topBar = (page: Page) => page.getByRole('banner');
+
+/** ⌘A, the arrows and Delete act on the selection: the keys are the board's again. */
+async function expectBoardTakesKeys(page: Page, ids: readonly (string | undefined)[]) {
+  await page.keyboard.press('ControlOrMeta+a');
+  expect(await selection(page)).toEqual(ids);
+  const before = await objects(page);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  expect((await objects(page)).map(({ x, y }) => ({ x, y }))).toEqual(
+    before.map(({ x, y }) => ({ x: x + 1, y: y + 1 })),
+  );
+  await page.keyboard.press('Delete');
+  expect(await objects(page)).toEqual([]);
+}
+
+/** Presses Shift+Tab (or Tab) until the board has focus, at most `limit` times. */
+async function tabToBoard(page: Page, key: 'Tab' | 'Shift+Tab', limit = 12) {
+  for (let presses = 0; presses < limit; presses++) {
+    await page.keyboard.press(key);
+    if (await board(page).evaluate((element) => element === document.activeElement)) return;
+  }
+  throw new Error(`${key} never reached the board`);
+}
+
+/**
+ * The board is a tab stop: Tab from the top bar's last control lands on it, and
+ * Shift+Tab from the rail and the zoom controls gets back to it.
+ */
+export async function expectTabReachesBoard(page: Page) {
+  const ids = await twoNotesFirstSelected(page);
+  await topBar(page).getByRole('button', { name: 'Export' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(board(page)).toBeFocused();
+
+  await railButton(page, 'Select').focus();
+  await tabToBoard(page, 'Shift+Tab');
+  await zoomGroup(page).getByRole('button', { name: 'Zoom in' }).focus();
+  await tabToBoard(page, 'Shift+Tab');
+  await expectBoardTakesKeys(page, ids);
+}
+
+/** Escape on any board control hands focus back to the board. */
+export async function expectEscapeReturnsToBoard(page: Page) {
+  const ids = await twoNotesFirstSelected(page);
+  const controls = [
+    railButton(page, 'Hand'),
+    zoomGroup(page).getByRole('button', { name: 'Zoom out' }),
+    topBar(page).getByRole('button', { name: 'Copy link' }),
+    selectionToolbar(page).getByRole('button', { name: 'Duplicate' }),
+  ];
+  for (const control of controls) {
+    await control.focus();
+    await page.keyboard.press('Escape');
+    await expect(board(page)).toBeFocused();
+  }
+  // Nothing changed on the way: the selection is still there for the keys.
+  expect(await selection(page)).toEqual([ids[0]]);
+  await expectBoardTakesKeys(page, ids);
+}
+
+/** Escape in an open menu or popover only closes it; the next Escape goes to the board. */
+export async function expectEscapeClosesPopupsFirst(page: Page) {
+  await twoNotesFirstSelected(page);
+  const exportButton = topBar(page).getByRole('button', { name: 'Export' });
+  await exportButton.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(exportButton).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(board(page)).toBeFocused();
+
+  const aa = selectionToolbar(page).getByRole('button', { name: 'Font size' });
+  await aa.focus();
+  await page.keyboard.press('Enter');
+  await expect(aa).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Escape');
+  await expect(aa).toHaveAttribute('aria-expanded', 'false');
+  await expect(aa).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(board(page)).toBeFocused();
+}
+
+/** The focus ring drawn over the board (its `::after`), as "style color", or none. */
+export const boardRing = (page: Page) =>
+  board(page).evaluate((element) => {
+    const ring = getComputedStyle(element, '::after');
+    return ring.content === 'none' ? 'none' : `${ring.outlineStyle} ${ring.outlineColor}`;
+  });
+
+/** Keyboard focus rings the board in clay; a click focuses it with no ring. */
+export async function expectRingOnKeyboardFocusOnly(page: Page) {
+  await twoNotesFirstSelected(page);
+  await expect(board(page)).toBeFocused();
+  expect(await boardRing(page)).toBe('none');
+
+  await railButton(page, 'Select').focus();
+  await page.keyboard.press('Escape');
+  await expect(board(page)).toBeFocused();
+  expect(await boardRing(page)).toBe('solid rgb(176, 80, 44)');
+
+  await click(page, 600, 500);
+  await expect(board(page)).toBeFocused();
+  expect(await boardRing(page)).toBe('none');
+}

@@ -24,6 +24,7 @@ import { JoinCard } from './JoinCard';
 import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
 import { SYNC_ENABLED, useBoardSync } from './useBoardSync';
+import { useBoardFocus } from './useBoardFocus';
 import styles from './BoardPage.module.css';
 
 /**
@@ -77,6 +78,7 @@ export function BoardPage({ slug }: { slug: string }) {
   const participants = usePresence(awareness, self, loaded);
   useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
   const history = useUndo(doc, interactive);
+  useBoardFocus(canvas, joined);
 
   const stopEditing = useCallback((reason: StopEditingReason) => {
     setEditingId(null);
@@ -104,7 +106,7 @@ export function BoardPage({ slug }: { slug: string }) {
         <main
           ref={canvas}
           className={styles.canvas}
-          tabIndex={-1}
+          tabIndex={0}
           data-board-surface
           aria-label="Board"
           aria-busy={state.status === 'loading'}

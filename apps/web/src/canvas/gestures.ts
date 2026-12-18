@@ -86,6 +86,23 @@ export function isBoardKeyTarget(target: EventTarget | null): boolean {
   return element.matches('body, [data-board-surface]');
 }
 
+/**
+ * Whether Escape hands focus back to the board (#78): pressed on a control (not the
+ * board, not a field) and not already used there, e.g. to close a menu or popover.
+ */
+export function escapesToBoard(event: {
+  key: string;
+  defaultPrevented: boolean;
+  target: EventTarget | null;
+}): boolean {
+  return (
+    event.key === 'Escape' &&
+    !event.defaultPrevented &&
+    !isBoardKeyTarget(event.target) &&
+    !isTypingTarget(event.target)
+  );
+}
+
 export interface KeyInput {
   key: string;
   code: string;
