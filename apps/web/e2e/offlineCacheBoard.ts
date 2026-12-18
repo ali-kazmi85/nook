@@ -11,7 +11,14 @@ import { boardCacheName } from '../src/board/cacheName';
  */
 
 type Failure =
-  'quota' | 'closed' | 'deleted' | 'upgraded' | 'transaction-throws' | 'open-fails' | 'load-fails';
+  | 'quota'
+  | 'closed'
+  | 'deleted'
+  | 'upgraded'
+  | 'transaction-throws'
+  | 'getter-throws'
+  | 'open-fails'
+  | 'load-fails';
 
 /** Failures that happen while Alice is already editing; the others hit the cache at load. */
 const MID_SESSION: readonly Failure[] = [
@@ -28,6 +35,7 @@ const FAILURES: Record<Failure, string> = {
   deleted: 'another tab deletes the database',
   upgraded: 'another tab upgrades the database',
   'transaction-throws': 'starting a write throws while typing',
+  'getter-throws': 'reading indexedDB throws (an opaque origin)',
   'open-fails': 'the database fails to open',
   'load-fails': 'loading from the cache fails',
 };
@@ -51,7 +59,8 @@ const texts = async (page: Page) =>
 /**
  * Opens the board in a new context. The page records every uncaught error and
  * unhandled rejection, keeps the board cache's connections, and fails the cache as
- * `__failCache` says: from the start for `open-fails` and `load-fails`, otherwise once
+ * `__failCache` says: from the start for `getter-throws`, `open-fails` and `load-fails`,
+ * otherwise once
  * a test sets it.
  */
 async function join(browser: Browser, slug: string, failAtLoad?: Failure) {
@@ -68,6 +77,16 @@ async function join(browser: Browser, slug: string, failAtLoad?: Failure) {
       probe.__errors.push(`unhandled rejection: ${String(event.reason)}`),
     );
     const isBoard = (name: string) => name.startsWith('nook:board:');
+
+    if (failure === 'getter-throws') {
+      // What Chrome does in an opaque origin (a sandboxed iframe, a data: URL).
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        get() {
+          throw new DOMException('The operation is insecure.', 'SecurityError');
+        },
+      });
+    }
 
     const realOpen = IDBFactory.prototype.open;
     IDBFactory.prototype.open = function open(this: IDBFactory, name: string, version?: number) {

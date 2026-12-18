@@ -9,27 +9,29 @@ const TRIM_DELAY_MS = 1000;
 
 /**
  * Caches `doc` in the database `name`, or resolves to null (the board stays in memory)
- * when it can't: no IndexedDB, storage disabled (private modes) or an open error
- * (quota, corruption, version). `onUnavailable` hears about that, or about the cache
- * detaching later; not about the board closing first. An open queued behind another
- * tab's delete or upgrade (blocked) just waits, and the board doesn't wait for it: if
- * the board has closed by the time it opens, the connection is closed again.
+ * when it can't: no IndexedDB, storage disabled (private modes, or an `indexedDB`
+ * getter that throws in an opaque origin), an open error (quota, corruption, version),
+ * or anything else that throws before the cache is attached. `onUnavailable` hears
+ * about that exactly once, or about the cache detaching later; not about the board
+ * closing first. It never rejects. An open queued behind another tab's delete or
+ * upgrade (blocked) just waits, and the board doesn't wait for it: if the board has
+ * closed by the time it opens, the connection is closed again.
  */
 export async function attachBoardCache(
   name: string,
   doc: Y.Doc,
   onUnavailable: () => void,
 ): Promise<BoardCache | null> {
-  const db = typeof indexedDB === 'undefined' ? null : await openCacheDatabase(name);
-  if (doc.isDestroyed) {
-    db?.close();
-    return null;
+  let db: IDBDatabase | null = null;
+  try {
+    db = typeof indexedDB === 'undefined' ? null : await openCacheDatabase(name);
+    if (db && !doc.isDestroyed) return new BoardCache(db, doc, onUnavailable);
+  } catch (error) {
+    console.warn('The offline copy of this board is unavailable:', error);
   }
-  if (!db) {
-    onUnavailable();
-    return null;
-  }
-  return new BoardCache(db, doc, onUnavailable);
+  db?.close();
+  if (!doc.isDestroyed) onUnavailable();
+  return null;
 }
 
 /**

@@ -471,6 +471,37 @@ describe('attachBoardCache', () => {
     expect(onUnavailable).toHaveBeenCalledOnce();
   });
 
+  it('stays in memory, and says so, when reading indexedDB throws (an opaque origin)', async () => {
+    const real = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+    if (!real) throw new Error('fake-indexeddb is not installed');
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      get() {
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+    try {
+      const onUnavailable = vi.fn();
+      expect(await attachBoardCache(freshName(), new Y.Doc(), onUnavailable)).toBeNull();
+      expect(onUnavailable).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(globalThis, 'indexedDB', real);
+    }
+  });
+
+  it('stays in memory, says so once, and closes the database when attaching throws after the open', async () => {
+    const name = freshName();
+    const doc = new Y.Doc();
+    vi.spyOn(doc, 'on').mockImplementationOnce(() => {
+      throw new Error('unexpected');
+    });
+    const onUnavailable = vi.fn();
+    expect(await attachBoardCache(name, doc, onUnavailable)).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledOnce();
+    expect(await deletesUnblocked(name)).toBe(true);
+    expect(() => type(doc, 'still editing')).not.toThrow();
+  });
+
   it('stays in memory, and says so, when storage is disabled (open throws)', async () => {
     vi.spyOn(indexedDB, 'open').mockImplementationOnce(() => {
       throw new DOMException('Storage is disabled', 'SecurityError');
