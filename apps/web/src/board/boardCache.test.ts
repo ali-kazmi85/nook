@@ -3,7 +3,7 @@ import { forceCloseDatabase } from 'fake-indexeddb';
 import { IndexeddbPersistence, PREFERRED_TRIM_SIZE } from 'y-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
-import { BoardCache, openCacheDatabase } from './boardCache';
+import { attachBoardCache, type BoardCache } from './boardCache';
 
 /**
  * The board's IndexedDB cache against fake-indexeddb, with failures injected: a cache
@@ -24,13 +24,13 @@ afterEach(async () => {
   await tick();
   await tick();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function openCache(name: string, doc = new Y.Doc()) {
-  const db = await openCacheDatabase(name);
-  if (!db) throw new Error('could not open');
   const onUnavailable = vi.fn();
-  const cache = new BoardCache(db, doc, onUnavailable);
+  const cache = await attachBoardCache(name, doc, onUnavailable);
+  if (!cache) throw new Error('could not open');
   await cache.loaded;
   return { cache, doc, onUnavailable };
 }
@@ -45,10 +45,29 @@ async function reopened(name: string): Promise<string> {
   return doc.getText('note').toString();
 }
 
+/** Opens the database as another tab would. */
+function openRaw(name: string, version?: number): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, version);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('open failed'));
+  });
+}
+
+/** The number of updates stored. */
+async function storedCount(name: string): Promise<number> {
+  const db = await openRaw(name);
+  const count = await new Promise<number>((resolve) => {
+    const request = db.transaction('updates').objectStore('updates').count();
+    request.onsuccess = () => resolve(request.result);
+  });
+  db.close();
+  return count;
+}
+
 /** Resolves once every write queued on the store so far has completed. */
 async function settled(name: string): Promise<void> {
-  const db = await openCacheDatabase(name);
-  if (!db) throw new Error('could not open');
+  const db = await openRaw(name);
   await new Promise<void>((resolve) => {
     const transaction = db.transaction('updates', 'readwrite');
     transaction.oncomplete = () => resolve();
@@ -138,7 +157,11 @@ describe('BoardCache', () => {
     await settled(name);
     const theirs = new Y.Doc();
     const persistence = new IndexeddbPersistence(name, theirs);
-    await persistence.whenSynced;
+    const loaded = await Promise.race([
+      persistence.whenSynced.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 1000)),
+    ]);
+    expect(loaded).toBe(true);
     expect(theirs.getText('note').toString()).toBe('written here');
     type(theirs, 'and there, ');
     await persistence.destroy();
@@ -229,16 +252,31 @@ describe('BoardCache', () => {
     await expectDetachedAndEditing(name, cache, doc, onUnavailable);
   });
 
+  it('detaches when the initial load’s transaction aborts after its reads (quota at commit)', async () => {
+    const name = freshName();
+    const realCount = IDBObjectStore.prototype.count;
+    vi.spyOn(IDBObjectStore.prototype, 'count').mockImplementationOnce(function (
+      this: IDBObjectStore,
+      ...args
+    ) {
+      const request = realCount.apply(this, args);
+      const transaction = this.transaction;
+      request.addEventListener('success', () => transaction.abort());
+      return request;
+    });
+    const { cache, doc, onUnavailable } = await openCache(name);
+    await expectDetachedAndEditing(name, cache, doc, onUnavailable);
+  });
+
   it('applies nothing once closed, even a load in flight', async () => {
     const name = freshName();
     const first = await openCache(name);
     type(first.doc, 'cached');
     first.cache.destroy();
-    const db = await openCacheDatabase(name);
-    if (!db) throw new Error('could not open');
     const doc = new Y.Doc();
     const onUnavailable = vi.fn();
-    const cache = new BoardCache(db, doc, onUnavailable);
+    const cache = await attachBoardCache(name, doc, onUnavailable);
+    if (!cache) throw new Error('could not open');
     cache.destroy();
     await cache.loaded;
     await settled(name);
@@ -254,6 +292,8 @@ describe('BoardCache', () => {
     type(doc, ' after close');
     expect(transactions).not.toHaveBeenCalled();
     expect(onUnavailable).not.toHaveBeenCalled();
+    expect(cache.db.onclose).toBeNull();
+    expect(cache.db.onversionchange).toBeNull();
     expect(await reopened(name)).toBe('last keystrokes');
   });
 
@@ -288,6 +328,21 @@ describe('BoardCache', () => {
       await expectDetachedAndEditing(name, cache, doc, onUnavailable);
     });
 
+    it('writes nothing from a merge still loading when it closes', async () => {
+      const name = freshName();
+      const { cache, doc } = await openCache(name);
+      fill(doc);
+      await settled(name);
+      const before = await storedCount(name);
+      const transactions = countTransactions();
+      await vi.advanceTimersByTimeAsync(1000);
+      // The merge has started loading: close before that completes.
+      expect(transactions).toHaveBeenCalledOnce();
+      cache.destroy();
+      await settled(name);
+      expect(await storedCount(name)).toBe(before);
+    });
+
     it('drops a pending merge when it closes', async () => {
       const name = freshName();
       const { cache, doc } = await openCache(name);
@@ -301,15 +356,24 @@ describe('BoardCache', () => {
   });
 });
 
-describe('openCacheDatabase', () => {
-  it('resolves to null when storage is disabled', async () => {
+describe('attachBoardCache', () => {
+  it('stays in memory, and says so, without IndexedDB', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    const onUnavailable = vi.fn();
+    expect(await attachBoardCache(freshName(), new Y.Doc(), onUnavailable)).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
+  it('stays in memory, and says so, when storage is disabled (open throws)', async () => {
     vi.spyOn(indexedDB, 'open').mockImplementationOnce(() => {
       throw new DOMException('Storage is disabled', 'SecurityError');
     });
-    expect(await openCacheDatabase(freshName())).toBeNull();
+    const onUnavailable = vi.fn();
+    expect(await attachBoardCache(freshName(), new Y.Doc(), onUnavailable)).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledOnce();
   });
 
-  it('resolves to null, handled, when the open request errors', async () => {
+  it('stays in memory, and says so, when the open request errors (handled)', async () => {
     const event = new Event('error', { cancelable: true });
     const request = { error: new DOMException('Quota exceeded', 'QuotaExceededError') } as {
       onerror?: (event: Event) => void;
@@ -318,7 +382,27 @@ describe('openCacheDatabase', () => {
       setTimeout(() => request.onerror?.(event));
       return request as unknown as IDBOpenDBRequest;
     });
-    expect(await openCacheDatabase(freshName())).toBeNull();
+    const onUnavailable = vi.fn();
+    expect(await attachBoardCache(freshName(), new Y.Doc(), onUnavailable)).toBeNull();
     expect(event.defaultPrevented).toBe(true);
+    expect(onUnavailable).toHaveBeenCalledOnce();
+  });
+
+  it('closes a connection that opens after the board closed (a blocked open)', async () => {
+    const name = freshName();
+    // Another tab holds the database and ignores a third tab's delete, which waits.
+    const blocker = await openRaw(name);
+    const deleting = indexedDB.deleteDatabase(name);
+    await new Promise((resolve) => (deleting.onblocked = resolve));
+    const doc = new Y.Doc();
+    const onUnavailable = vi.fn();
+    const attached = attachBoardCache(name, doc, onUnavailable);
+    type(doc, 'editing meanwhile');
+    doc.destroy();
+    blocker.close();
+    await new Promise((resolve) => (deleting.onsuccess = resolve));
+    expect(await attached).toBeNull();
+    expect(onUnavailable).not.toHaveBeenCalled();
+    expect(await deletesUnblocked(name)).toBe(true);
   });
 });

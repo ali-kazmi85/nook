@@ -43,6 +43,12 @@ const toolButton = (page: Page, name: string) =>
   rail(page).getByRole('button', { name, exact: true });
 const board = (page: Page) => page.getByRole('main', { name: 'Board' });
 const editor = (page: Page) => page.getByRole('textbox', { name: 'Note text' });
+/** The one-time notice that the offline cache is unavailable (#68). */
+const cacheNotice = (page: Page) =>
+  page
+    .getByRole('region', { name: 'Notifications' })
+    .getByRole('status')
+    .filter({ hasText: /^Offline copy unavailable\. Your changes still sync/ });
 
 const objects = (page: Page) =>
   page.evaluate(() => (window as unknown as HookedWindow).__nookTest.objects());
@@ -318,26 +324,34 @@ const IDB_FAILURES = {
   'board-only': "can't open the board's own database",
 } as const;
 
-for (const [failure, label] of Object.entries(IDB_FAILURES)) {
-  test(`the board still works in memory when IndexedDB ${label}`, async ({ page }) => {
+/** Makes IndexedDB fail to open, as `IDB_FAILURES` describes. Call before the board opens. */
+function failIndexedDbOpen(page: Page, failure: keyof typeof IDB_FAILURES) {
+  return page.addInitScript((mode) => {
+    const realOpen = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function open(this: IDBFactory, name: string, version?: number) {
+      if (mode === 'board-only' && !name.startsWith('nook:board:')) {
+        return realOpen.call(this, name, version);
+      }
+      if (mode === 'throws') throw new DOMException('Storage is disabled', 'SecurityError');
+      const request = { error: new DOMException('Quota exceeded', 'QuotaExceededError') } as {
+        error: DOMException;
+        onerror?: (event: Event) => void;
+      };
+      setTimeout(() => request.onerror?.(new Event('error', { cancelable: true })));
+      return request as unknown as IDBOpenDBRequest;
+    };
+  }, failure);
+}
+
+for (const failure of Object.keys(IDB_FAILURES) as (keyof typeof IDB_FAILURES)[]) {
+  test(`the board still works in memory when IndexedDB ${IDB_FAILURES[failure]}`, async ({
+    page,
+  }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.addInitScript((mode) => {
-      const realOpen = IDBFactory.prototype.open;
-      IDBFactory.prototype.open = function open(this: IDBFactory, name: string, version?: number) {
-        if (mode === 'board-only' && !name.startsWith('nook:board:')) {
-          return realOpen.call(this, name, version);
-        }
-        if (mode === 'throws') throw new DOMException('Storage is disabled', 'SecurityError');
-        const request = { error: new DOMException('Quota exceeded', 'QuotaExceededError') } as {
-          error: DOMException;
-          onerror?: (event: Event) => void;
-        };
-        setTimeout(() => request.onerror?.(new Event('error', { cancelable: true })));
-        return request as unknown as IDBOpenDBRequest;
-      };
-    }, failure);
+    await failIndexedDbOpen(page, failure);
     await openBoard(page);
+    await expect(cacheNotice(page)).toBeVisible();
 
     await toolButton(page, 'Sticky note').click();
     // Above the empty board's buttons (#18), which keep their clicks.
@@ -350,6 +364,25 @@ for (const [failure, label] of Object.entries(IDB_FAILURES)) {
     expect(errors).toEqual([]);
   });
 }
+
+test('the offline-cache notice waits until the participant has joined the board (#68)', async ({
+  page,
+}) => {
+  await failIndexedDbOpen(page, 'throws');
+  await stubGateway(page);
+  await page.route('**/api/boards/*', (route) =>
+    route.fulfill({ json: { slug: 'notes-join', displayName: 'Notes' } }),
+  );
+  await page.goto('/b/notes-join');
+  const yourName = page.getByRole('textbox', { name: 'Your name' });
+  await expect(yourName).toBeVisible();
+  // The cache gave up long ago; the join card is all there is to see.
+  await page.waitForTimeout(500);
+  await expect(cacheNotice(page)).toHaveCount(0);
+  await yourName.fill('Ali');
+  await page.getByRole('button', { name: 'Enter the nook' }).click();
+  await expect(cacheNotice(page)).toBeVisible();
+});
 
 test('the board with a note open for editing has no axe violations', async ({ page }) => {
   await openBoard(page);

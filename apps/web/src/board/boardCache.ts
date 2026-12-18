@@ -8,13 +8,36 @@ const CUSTOM = 'custom';
 const TRIM_DELAY_MS = 1000;
 
 /**
- * Opens (creating if needed) a board's cache database, or resolves to null when it
- * can't: storage disabled (private modes) or an open error (quota, corruption,
- * version). An open queued behind another tab's delete or upgrade just waits; the
- * board doesn't wait for it. A new database gets y-indexeddb's stores, so caches
- * written by y-indexeddb itself (before #68) load, and the other way round.
+ * Caches `doc` in the database `name`, or resolves to null (the board stays in memory)
+ * when it can't: no IndexedDB, storage disabled (private modes) or an open error
+ * (quota, corruption, version). `onUnavailable` hears about that, or about the cache
+ * detaching later; not about the board closing first. An open queued behind another
+ * tab's delete or upgrade (blocked) just waits, and the board doesn't wait for it: if
+ * the board has closed by the time it opens, the connection is closed again.
  */
-export function openCacheDatabase(name: string): Promise<IDBDatabase | null> {
+export async function attachBoardCache(
+  name: string,
+  doc: Y.Doc,
+  onUnavailable: () => void,
+): Promise<BoardCache | null> {
+  const db = typeof indexedDB === 'undefined' ? null : await openCacheDatabase(name);
+  if (doc.isDestroyed) {
+    db?.close();
+    return null;
+  }
+  if (!db) {
+    onUnavailable();
+    return null;
+  }
+  return new BoardCache(db, doc, onUnavailable);
+}
+
+/**
+ * Opens (creating if needed) a cache database, or resolves to null. A new database
+ * gets y-indexeddb's stores, so caches written by y-indexeddb itself (before #68)
+ * load, and the other way round.
+ */
+function openCacheDatabase(name: string): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     let request: IDBOpenDBRequest;
     try {
@@ -101,7 +124,7 @@ export class BoardCache implements FetchTarget {
   }
 
   private readonly store = (update: Uint8Array, origin: unknown): void => {
-    if (this._destroyed || origin === this) return;
+    if (origin === this) return;
     try {
       const transaction = this.db.transaction(UPDATES, 'readwrite');
       this.watch(transaction);

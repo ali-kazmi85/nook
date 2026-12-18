@@ -1,31 +1,18 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type * as Y from 'yjs';
 import { exposeBoardForTests, exposeCacheForTests } from '@/canvas/testHooks';
-import { BoardCache, openCacheDatabase } from './boardCache';
+import { attachBoardCache } from './boardCache';
 import { BoardDocSession, type BoardDoc, type DocAttachment } from './boardDocSession';
 import { boardCacheName } from './cacheName';
 
-/**
- * Caches the doc in IndexedDB, or resolves to null (in memory only) when it can't.
- * `onUnavailable` hears when it can't, or when the cache detaches later.
- */
+/** Caches the doc in IndexedDB, or resolves to null (in memory only) when it can't. */
 async function attachCache(
   slug: string,
   doc: Y.Doc,
   onUnavailable: () => void,
 ): Promise<DocAttachment | null> {
-  const db =
-    typeof indexedDB === 'undefined' ? null : await openCacheDatabase(boardCacheName(slug));
-  if (doc.isDestroyed) {
-    db?.close();
-    return null;
-  }
-  if (!db) {
-    onUnavailable();
-    return null;
-  }
-  const cache = new BoardCache(db, doc, onUnavailable);
-  exposeCacheForTests(cache);
+  const cache = await attachBoardCache(boardCacheName(slug), doc, onUnavailable);
+  if (cache) exposeCacheForTests(cache);
   return cache;
 }
 
