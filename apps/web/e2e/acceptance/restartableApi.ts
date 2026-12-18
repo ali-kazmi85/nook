@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type { BrowserContext } from '@playwright/test';
+import { stopChild } from '../../../../scripts/stop-child.mjs';
 import { localUrl } from '../localUrl';
 
 /**
@@ -10,11 +11,13 @@ import { localUrl } from '../localUrl';
  * board sockets go to it instead of the suite's own API. It runs like the suite's
  * (`playwright.config.ts`): the server directly, never `pnpm start`, with only a local
  * database and Redis. Stopped with SIGTERM, as a host restarts an instance, so it
- * closes its sockets and gives back its socket slots.
+ * closes its sockets and gives back its socket slots; SIGKILL if it hasn't exited after
+ * `STOP_MS`, and also if the test worker exits while it still runs.
  */
 
 const apiDir = fileURLToPath(new URL('../../../api', import.meta.url));
 const STARTUP_MS = 30_000;
+const STOP_MS = 10_000;
 
 /** A port nothing listens on right now. */
 async function freePort(): Promise<number> {
@@ -59,9 +62,12 @@ export class RestartableApi {
     const record = (chunk: Buffer) => (this.output += chunk.toString());
     child.stdout.on('data', record);
     child.stderr.on('data', record);
+    const killOnExit = () => child.kill('SIGKILL');
+    process.once('exit', killOnExit);
     let exited = false;
     child.once('exit', () => {
       exited = true;
+      process.off('exit', killOnExit);
       if (this.process === child) this.process = undefined;
     });
     this.process = child;
@@ -79,13 +85,9 @@ export class RestartableApi {
     throw new Error(`the API did not start:\n${this.output}`);
   }
 
-  /** Stops the server with SIGTERM and waits until it has exited. */
+  /** Stops the server (SIGTERM, then SIGKILL after `STOP_MS`) and waits until it has exited. */
   async stop(): Promise<void> {
-    const child = this.process;
-    if (!child) return;
-    const exited = once(child, 'exit');
-    child.kill('SIGTERM');
-    await exited;
+    if (this.process) await stopChild(this.process, { timeoutMs: STOP_MS });
   }
 
   /**

@@ -105,7 +105,7 @@ const remoteProjects: PlaywrightTestConfig['projects'] = [
 
 /**
  * The production smoke (`pnpm smoke:prod`, `NOOK_SMOKE`): four acceptance specs, one
- * test at a time, each on its fixed board. A retry tells a blip from a broken deploy.
+ * test at a time, each on its own board. A retry tells a blip from a broken deploy.
  */
 const smokeProjects: PlaywrightTestConfig['projects'] = [
   {
@@ -124,7 +124,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: isCI,
   retries: isCI ? 1 : 0,
-  reporter: isCI ? [['github'], ['html', { open: 'never' }]] : 'list',
+  // The smoke's reports and traces hold its secret board names, so it only reports to
+  // the job log, where GitHub masks the secret.
+  reporter: isCI ? [['github'], smokeBaseUrl ? ['list'] : ['html', { open: 'never' }]] : 'list',
   // A deployment is farther away than localhost: allow for the round trips.
   ...(deployedBaseUrl ? { expect: { timeout: 15_000 } } : {}),
   use: {

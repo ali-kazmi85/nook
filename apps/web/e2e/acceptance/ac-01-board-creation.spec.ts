@@ -9,8 +9,8 @@ import { nextBoardsAnswer, smokeSlug } from './acceptanceBoard';
  * AC-01: Board Creation (PRD 9). A user enters a previously unused board name; Nook
  * creates the board; the user is redirected to the workspace.
  *
- * The production smoke types the fixed name `smoke-ac01`, so only its first run finds
- * it unused. Later runs go through the same form, request and redirect, and Nook
+ * The production smoke types its own name, `smoke-ac01-<secret suffix>`, so only its
+ * first run finds it unused, and only that run can have set its title. Later runs go through the same form, request and redirect, and Nook
  * answers with the board the first run created (`created: false`).
  */
 

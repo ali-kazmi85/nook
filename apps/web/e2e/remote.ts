@@ -2,6 +2,7 @@ import {
   browserBypassHeaders,
   e2eTarget,
   requestBypassHeaders,
+  smokeBoardSuffix,
   smokeTarget,
 } from '../../../scripts/e2e-target.mjs';
 
@@ -25,11 +26,14 @@ export const remoteBaseUrl = process.env.E2E_BASE_URL
 /**
  * The production smoke (#26): `pnpm smoke:prod` sets `NOOK_SMOKE` and runs AC-01, AC-02,
  * AC-04 and AC-05 against production, or against `SMOKE_BASE_URL` (a local stack, to
- * try it). It never creates a fresh board: each spec uses its fixed `smoke-ac0N` board
- * (`acceptance/acceptanceBoard.ts`).
+ * try it). It never creates a fresh board: each spec uses its own
+ * `smoke-ac0N-<SMOKE_BOARD_SUFFIX>` board (`acceptance/acceptanceBoard.ts`).
  */
-export const smokeBaseUrl = process.env.NOOK_SMOKE
-  ? smokeTarget(process.env.SMOKE_BASE_URL).origin
+const smokeTargetUrl = process.env.NOOK_SMOKE ? smokeTarget(process.env.SMOKE_BASE_URL) : undefined;
+export const smokeBaseUrl = smokeTargetUrl?.origin;
+/** The unguessable part of the smoke's board names (`scripts/e2e-target.mjs`). */
+export const smokeSuffix = smokeTargetUrl
+  ? smokeBoardSuffix(smokeTargetUrl, process.env.SMOKE_BOARD_SUFFIX)
   : undefined;
 
 if (remoteBaseUrl && smokeBaseUrl) {

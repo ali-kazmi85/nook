@@ -43,8 +43,8 @@ export const PRODUCTION_URL = `https://${PRODUCTION_HOSTS[0]}`;
 /**
  * Where the production smoke (`pnpm smoke:prod`, #26) runs: `SMOKE_BASE_URL`, or
  * production when that is unset. Unlike `e2eTarget`, production is allowed: the smoke
- * specs only ever use their own fixed `smoke-*` boards. Plain http only for this
- * machine, to try the smoke on a local stack.
+ * specs only ever use their own `smoke-*` boards. Plain http only for this machine, to
+ * try the smoke on a local stack.
  * @param {string | undefined} url
  * @returns {URL}
  */
@@ -52,6 +52,75 @@ export function smokeTarget(url) {
   const target = new URL(url || PRODUCTION_URL);
   if (target.protocol === 'https:' || LOCAL_HOSTS.includes(target.hostname)) return target;
   throw new Error(`SMOKE_BASE_URL must be https or localhost, not ${url}`);
+}
+
+const SMOKE_SUFFIX = /^[a-z0-9]{16,64}$/;
+
+/**
+ * The suffix of the smoke's board names (`smoke-ac02-<suffix>`), so nobody can guess
+ * them: `SMOKE_BOARD_SUFFIX` (16–64 lowercase letters or digits, a repository secret
+ * for the workflow). Required for any target but this machine, which falls back to
+ * `local`. Errors never repeat the value.
+ * @param {URL} target from `smokeTarget`
+ * @param {string | undefined} suffix `SMOKE_BOARD_SUFFIX`
+ * @returns {string}
+ */
+export function smokeBoardSuffix(target, suffix) {
+  if (suffix) {
+    if (SMOKE_SUFFIX.test(suffix)) return suffix;
+    throw new Error('SMOKE_BOARD_SUFFIX must be 16–64 lowercase letters or digits');
+  }
+  if (LOCAL_HOSTS.includes(target.hostname)) return 'local';
+  throw new Error(
+    `SMOKE_BOARD_SUFFIX is required to smoke ${target.origin}: its smoke boards must not be guessable`,
+  );
+}
+
+/**
+ * Polls a deployment's `/api/health` until it answers OK and, if `expected` is given,
+ * reports that version (the short commit sha, `appVersion`). Failed responses and
+ * network errors are retried like a wrong version, until `timeoutMs` has passed; then
+ * the error names the last thing seen.
+ * @param {{
+ *   fetchHealth: () => Promise<Response>,
+ *   expected?: string | undefined,
+ *   timeoutMs: number,
+ *   pollMs: number,
+ *   now?: () => number,
+ *   sleep?: (ms: number) => Promise<void>,
+ * }} options
+ * @returns {Promise<string>} the version reported
+ */
+export async function waitForVersion({
+  fetchHealth,
+  expected,
+  timeoutMs,
+  pollMs,
+  now = Date.now,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    let seen;
+    try {
+      const response = await fetchHealth();
+      if (response.ok) {
+        const { version } = /** @type {{ version?: unknown }} */ (await response.json());
+        if (typeof version !== 'string') seen = 'a health response without a version';
+        else if (!expected || version === expected) return version;
+        else seen = `version ${version}`;
+      } else {
+        seen = `HTTP ${response.status}`;
+      }
+    } catch (error) {
+      seen = `a network error (${error instanceof Error ? error.message : String(error)})`;
+    }
+    if (now() >= deadline) {
+      const wanted = expected ? `version ${expected}` : 'a healthy /api/health';
+      throw new Error(`gave up waiting for ${wanted}; last saw ${seen}`);
+    }
+    await sleep(pollMs);
+  }
 }
 
 /**

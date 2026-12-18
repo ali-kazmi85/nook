@@ -1,8 +1,8 @@
-import { healthResponseSchema } from '@nook/shared';
+import { waitForVersion } from '../../../../scripts/e2e-target.mjs';
 import { requestHeaders, smokeBaseUrl } from '../remote';
 
-/** How long the smoke waits for production to serve the deploy under test. */
-const VERSION_WAIT_MS = 180_000;
+/** How long the smoke waits for the target to be healthy and serve the deploy under test. */
+const WAIT_MS = 180_000;
 const POLL_MS = 10_000;
 
 /**
@@ -14,23 +14,11 @@ const POLL_MS = 10_000;
  */
 export default async function checkSmokeTarget(): Promise<void> {
   if (!smokeBaseUrl) return;
-  const expected = process.env.SMOKE_EXPECT_VERSION?.slice(0, 7);
-  const deadline = Date.now() + VERSION_WAIT_MS;
-  for (;;) {
-    const version = await reportedVersion(smokeBaseUrl);
-    if (!expected || version === expected) return;
-    if (Date.now() > deadline) {
-      throw new Error(`${smokeBaseUrl} still serves ${version}, not ${expected}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  }
-}
-
-async function reportedVersion(baseUrl: string): Promise<string> {
-  const response = await fetch(new URL('/api/health', baseUrl), {
-    headers: requestHeaders,
-    redirect: 'manual',
+  const health = new URL('/api/health', smokeBaseUrl);
+  await waitForVersion({
+    fetchHealth: () => fetch(health, { headers: requestHeaders, redirect: 'manual' }),
+    expected: process.env.SMOKE_EXPECT_VERSION?.slice(0, 7),
+    timeoutMs: WAIT_MS,
+    pollMs: POLL_MS,
   });
-  if (!response.ok) throw new Error(`${baseUrl}: /api/health answered HTTP ${response.status}`);
-  return healthResponseSchema.parse(await response.json()).version;
 }

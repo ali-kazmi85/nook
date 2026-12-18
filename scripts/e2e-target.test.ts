@@ -5,7 +5,9 @@ import {
   e2eTarget,
   PRODUCTION_URL,
   requestBypassHeaders,
+  smokeBoardSuffix,
   smokeTarget,
+  waitForVersion,
 } from './e2e-target.mjs';
 
 describe('realtime e2e target (E2E_BASE_URL)', () => {
@@ -94,5 +96,88 @@ describe('production smoke target (SMOKE_BASE_URL)', () => {
 
   it('refuses plain http anywhere else', () => {
     expect(() => smokeTarget('http://nook-dun-five.vercel.app')).toThrow(/https or localhost/);
+  });
+});
+
+describe('smoke board suffix (SMOKE_BOARD_SUFFIX)', () => {
+  const production = new URL('https://nook-dun-five.vercel.app');
+  const local = new URL('http://localhost:4174');
+  const secret = 'k3j9x2m8q7w4z1p6';
+
+  it('uses the secret for any target', () => {
+    expect(smokeBoardSuffix(production, secret)).toBe(secret);
+    expect(smokeBoardSuffix(local, secret)).toBe(secret);
+  });
+
+  it('falls back to a fixed suffix only on this machine', () => {
+    expect(smokeBoardSuffix(local, undefined)).toBe('local');
+    expect(smokeBoardSuffix(new URL('http://127.0.0.1:4173'), '')).toBe('local');
+    expect(() => smokeBoardSuffix(production, undefined)).toThrow(/SMOKE_BOARD_SUFFIX is required/);
+    expect(() => smokeBoardSuffix(production, '')).toThrow(/SMOKE_BOARD_SUFFIX is required/);
+  });
+
+  it.each(['short', 'UPPERCASE0123456789', 'has-a-dash-0123456', 'x'.repeat(65)])(
+    'refuses a suffix that is guessable or not slug-safe, without repeating it: %s',
+    (suffix) => {
+      let message = '';
+      try {
+        smokeBoardSuffix(production, suffix);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(/16–64 lowercase letters or digits/);
+      expect(message).not.toContain(suffix);
+    },
+  );
+});
+
+describe('waiting for the deploy under test (/api/health)', () => {
+  const healthy = (version: string) => Response.json({ ok: true, version, environment: 'x' });
+  /** A fake clock: `sleep` moves it on, so no test waits for real. */
+  function clock() {
+    let t = 0;
+    return { now: () => t, sleep: async (ms: number) => void (t += ms) };
+  }
+  const options = { timeoutMs: 30_000, pollMs: 10_000 };
+
+  it('retries a 503 until the target answers with the version', async () => {
+    const answers = [new Response('', { status: 503 }), healthy('abc1234')];
+    const fetchHealth = async () => answers.shift() ?? healthy('abc1234');
+    await expect(
+      waitForVersion({ ...options, ...clock(), fetchHealth, expected: 'abc1234' }),
+    ).resolves.toBe('abc1234');
+    expect(answers).toEqual([]);
+  });
+
+  it('retries a network error, also with no version expected', async () => {
+    let calls = 0;
+    const fetchHealth = async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('fetch failed');
+      return healthy('dev');
+    };
+    await expect(waitForVersion({ ...options, ...clock(), fetchHealth })).resolves.toBe('dev');
+    expect(calls).toBe(2);
+  });
+
+  it('waits out an older version, then gives up naming what it last saw', async () => {
+    let calls = 0;
+    const fetchHealth = async () => {
+      calls += 1;
+      return calls < 3 ? healthy('old0000') : new Response('', { status: 502 });
+    };
+    await expect(
+      waitForVersion({ ...options, ...clock(), fetchHealth, expected: 'new1111' }),
+    ).rejects.toThrow('gave up waiting for version new1111; last saw HTTP 502');
+    expect(calls).toBe(4);
+  });
+
+  it('gives up on a target that never answers, naming the error', async () => {
+    const fetchHealth = async () => {
+      throw new TypeError('fetch failed');
+    };
+    await expect(waitForVersion({ ...options, ...clock(), fetchHealth })).rejects.toThrow(
+      'gave up waiting for a healthy /api/health; last saw a network error (fetch failed)',
+    );
   });
 });
