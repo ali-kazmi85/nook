@@ -5,12 +5,12 @@ include "pick";
 
 # Two issues overlap, so they never run at once, when:
 #  - either has no area:* label, or has area:factory (it edits the files the lanes run
-#    on): such an issue runs alone;
+#    on) or area:infra (CI, package.json, the e2e harness): such an issue runs alone;
 #  - they share an area:* label;
 #  - their numbers are equal mod 1200, so they would share an e2e port block (#80).
 # $a and $b are {number, labels}.
 def areas: map(select(startswith("area:")));
-def alone: (areas | length == 0) or (index("area:factory") != null);
+def alone: (areas | length == 0) or any(.[]; . == "area:factory" or . == "area:infra");
 def overlaps($a; $b):
   ($a.number % 1200 == $b.number % 1200)
   or ($a.labels | alone) or ($b.labels | alone)

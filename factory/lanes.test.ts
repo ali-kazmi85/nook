@@ -95,7 +95,8 @@ const ip = 'factory:in-progress';
 
 // The overlap rule, as an oracle for the generated cases.
 const areas = (labels: string[]) => labels.filter((l) => l.startsWith('area:'));
-const alone = (labels: string[]) => areas(labels).length === 0 || labels.includes('area:factory');
+const alone = (labels: string[]) =>
+  areas(labels).length === 0 || labels.includes('area:factory') || labels.includes('area:infra');
 const overlaps = (a: Issue, b: Issue) =>
   a.number % 1200 === b.number % 1200 ||
   alone(a.labels) ||
@@ -215,6 +216,100 @@ describe.concurrent('next.sh --lanes: which issues run together', { timeout: 60_
       [5],
     ],
     [
+      'area:infra runs alone',
+      2,
+      [
+        { number: 3, labels: ['area:infra'] },
+        { number: 5, labels: ['area:api'] },
+      ],
+      ['3'],
+      [5],
+    ],
+    [
+      'area:infra lower down waits',
+      3,
+      [
+        { number: 3, labels: ['area:web'] },
+        { number: 5, labels: ['area:infra'] },
+        { number: 7, labels: ['area:api'] },
+      ],
+      ['3', '7'],
+      [5],
+    ],
+    [
+      'area:infra with another area still runs alone',
+      2,
+      [
+        { number: 3, labels: ['area:api'] },
+        { number: 5, labels: ['area:infra', 'area:web'] },
+      ],
+      ['3'],
+      [5],
+    ],
+    [
+      'area:infra with another area, picked first, still runs alone',
+      3,
+      [
+        { number: 3, labels: ['area:web', 'area:infra'] },
+        { number: 5, labels: ['area:api'] },
+        { number: 7, labels: ['area:qa'] },
+      ],
+      ['3'],
+      [5, 7],
+    ],
+    [
+      'a higher-priority area:infra issue goes first and alone',
+      2,
+      [
+        { number: 3, labels: ['area:web'] },
+        { number: 9, labels: ['area:infra', 'factory:p1'] },
+      ],
+      ['9'],
+      [3],
+    ],
+    [
+      'two area:infra issues never run together',
+      2,
+      [
+        { number: 3, labels: ['area:infra'] },
+        { number: 5, labels: ['area:infra'] },
+      ],
+      ['3'],
+      [5],
+    ],
+    [
+      'an area:infra issue that is the only ready one runs',
+      2,
+      [
+        { number: 3, labels: ['area:infra'] },
+        { number: 5, labels: ['area:api', 'factory:blocked'] },
+      ],
+      ['3'],
+      [],
+    ],
+    [
+      'look-alikes of area:infra are ordinary areas',
+      4,
+      [
+        { number: 3, labels: ['area:infra-x'] },
+        { number: 5, labels: ['area:INFRA'] },
+        { number: 7, labels: ['area:infrastructure'] },
+        { number: 9, labels: ['area:api'] },
+      ],
+      ['3', '5', '7', '9'],
+      [],
+    ],
+    [
+      'infra outside an area label is not area:infra',
+      2,
+      [
+        { number: 3, labels: ['infra', 'area:web'] },
+        { number: 5, labels: ['area:api', 'factory:infra'] },
+      ],
+      ['3', '5'],
+      [],
+    ],
+    [
       'a shared area overlaps',
       3,
       [
@@ -264,6 +359,27 @@ describe.concurrent('next.sh --lanes: which issues run together', { timeout: 60_
         { number: 5, labels: ['area:api'] },
       ],
       ['resume:3'],
+      [5],
+    ],
+    [
+      'an area:infra in-progress issue runs alone',
+      2,
+      [
+        { number: 3, labels: ['area:infra', ip] },
+        { number: 5, labels: ['area:api'] },
+      ],
+      ['resume:3'],
+      [5],
+    ],
+    [
+      'an area:infra issue waits while another is in progress',
+      2,
+      [
+        { number: 3, labels: ['area:api', ip] },
+        { number: 5, labels: ['area:infra', 'factory:p1'] },
+        { number: 7, labels: ['area:web'] },
+      ],
+      ['resume:3', '7'],
       [5],
     ],
     [
@@ -398,7 +514,7 @@ describe.concurrent('next.sh --lanes: which issues run together', { timeout: 60_
         { number: 7, labels: ['area:qa', 'factory:p3'] },
         { number: 8, labels: ['area:perf', 'factory:p3'] },
         { number: 2, labels: ['area:shared'] },
-        { number: 6, labels: ['area:infra'] },
+        { number: 6, labels: ['area:realtime'] },
       ],
       events: {
         3: at('factory:p1', '2026-12-17T12:00:00Z'),
@@ -584,6 +700,22 @@ describe.concurrent('next.sh --lanes: claims', { timeout: 60_000 }, () => {
     expect(releasesOn(s, 5)).toEqual([]);
   });
 
+  it('gives up every pick when an area:infra issue was claimed meanwhile', async () => {
+    const dir = repo({
+      issues: [...two(), { number: 8, labels: ['area:infra'], body: '**Depends on:** #3' }],
+      // While we claim #3, another picker claims #8, which overlaps everything.
+      alsoLabel: { 3: [8] },
+    });
+    const run = await pick(dir, ['--lanes', '2']);
+    const got: Lanes = JSON.parse(run.stdout);
+    expect(numbers(got)).toEqual([]);
+    expect(got.lost).toEqual([3, 5]);
+    const s = readState(dir);
+    expect(labelsOf(s, 3)).not.toContain(ip);
+    expect(labelsOf(s, 5)).not.toContain(ip);
+    expect(labelsOf(s, 8)).toContain(ip);
+  });
+
   it('a claim the first read missed (a lagging replica) loses on the second read', async () => {
     const dir = repo({
       issues: two(),
@@ -664,7 +796,15 @@ function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const AREAS = ['area:web', 'area:api', 'area:realtime', 'area:factory', 'area:infra'];
+const AREAS = [
+  'area:web',
+  'area:api',
+  'area:realtime',
+  'area:factory',
+  'area:infra',
+  'area:infra-x',
+  'area:INFRA',
+];
 
 function backlog(seed: number, { wip = true } = {}): Repo {
   const r = rng(seed);
@@ -986,6 +1126,8 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
   it.each([
     ['area:factory', ['area:factory', ip]],
     ['area:factory with another area', ['area:factory', 'area:web', ip]],
+    ['area:infra', ['area:infra', ip]],
+    ['area:infra with another area', ['area:infra', 'area:web', ip]],
     ['no area', [ip]],
   ])('a held issue that runs alone (%s) leaves the free lane empty', async (_name, labels) => {
     const dir = repo({
@@ -1132,7 +1274,9 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     const issues: Issue[] = picked.map((number) => {
       const labels = chance(0.1)
         ? []
-        : areas.filter((a) => (a === 'area:factory' ? chance(0.05) : chance(0.15)));
+        : areas.filter((a) =>
+            a === 'area:factory' || a === 'area:infra' ? chance(0.05) : chance(0.15),
+          );
       if (labels.length === 0 && chance(0.8))
         labels.push(only(areas[Math.floor(r() * areas.length)], 'area'));
       const prio = ['', 'factory:p1', 'factory:p3'][Math.floor(r() * 3)];
