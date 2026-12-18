@@ -493,8 +493,10 @@ describe('presence across gateway instances (#98)', () => {
     await settle(150);
     for (const w of watchers) expect(w.awareness.getStates().get(id)?.cursor).toBeUndefined();
 
-    // A last change still waiting for the first instance's coalesced PUBLISH, then gone.
+    // Two last changes, the second still waiting for the first instance's coalesced
+    // PUBLISH when the old socket goes.
     old.ws.send(presence(entry(id, 6, { name: 'Ada', cursor: { x: 1, y: 1 } })));
+    old.ws.send(presence(entry(id, 7, { name: 'Ada', cursor: { x: 2, y: 2 } })));
     await settle(10);
     const sent = firstFrames.length;
     old.ws.close();
