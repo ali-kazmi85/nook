@@ -53,6 +53,17 @@ describe('sync gateway: changes sent in pieces', () => {
     return created;
   }
 
+  /** How many objects the stored rows hold, read again only when rows were added. */
+  const counted = new Map<string, { rows: number; objects: number }>();
+  function storedCount(store: MemoryStore, boardId: string): number {
+    const rows = store.updates.get(boardId)?.length ?? 0;
+    const last = counted.get(boardId);
+    if (last?.rows === rows) return last.objects;
+    const objects = getObjectsMap(store.docOf(boardId)).size;
+    counted.set(boardId, { rows, objects });
+    return objects;
+  }
+
   /** A 2,000-point pen stroke, as the pen tool commits one. */
   const stroke = (seed: number): NewBoardObject => ({
     ...newObjects.stroke,
@@ -91,7 +102,7 @@ describe('sync gateway: changes sent in pieces', () => {
 
     await alice.connect(url);
 
-    await bob.until(() => getObjectsMap(bob.doc).size === 40);
+    await expect.poll(() => getObjectsMap(bob.doc).size, { timeout: 5_000 }).toBe(40);
     expect(getObjectsSorted(bob.doc)).toEqual(getObjectsSorted(alice.doc));
     expect(getObjectsSorted(store.docOf(board.id))).toEqual(getObjectsSorted(alice.doc));
     expect(expectStoredOnceInOrder(store, board.id, alice.doc)).toBeGreaterThanOrEqual(2);
@@ -99,7 +110,7 @@ describe('sync gateway: changes sent in pieces', () => {
       expect(update.byteLength).toBeLessThan(MAX_MESSAGE_BYTES);
     }
     expect(alice.closes).toEqual([]);
-  });
+  }, 15_000);
 
   it('stores and relays one live change over 1 MB in pieces', async () => {
     const store = new MemoryStore();
@@ -111,11 +122,11 @@ describe('sync gateway: changes sent in pieces', () => {
 
     addNotes(alice.doc, new Array<number>(110).fill(MAX_TEXT_LENGTH));
 
-    await bob.until(() => getObjectsMap(bob.doc).size === 110);
+    await expect.poll(() => getObjectsMap(bob.doc).size, { timeout: 5_000 }).toBe(110);
     expect(getObjectsSorted(bob.doc)).toEqual(getObjectsSorted(alice.doc));
     expect(expectStoredOnceInOrder(store, board.id, alice.doc)).toBeGreaterThanOrEqual(3);
     expect(alice.closes).toEqual([]);
-  });
+  }, 15_000);
 
   it('paces a backlog past the 8 MB burst within the default budget: never closed, all stored', async () => {
     expect(DEFAULT_MESSAGE_BUDGET.bytes).toBe(MESSAGE_BYTE_BUDGET.burst);
@@ -130,8 +141,13 @@ describe('sync gateway: changes sent in pieces', () => {
 
     await alice.connect(url);
 
-    await alice.until(() => getObjectsMap(store.docOf(board.id)).size === 850, 30_000);
+    // Ends early, at the first close, if the gateway refuses the pace.
+    await alice.until(
+      () => alice.closes.length > 0 || storedCount(store, board.id) === 850,
+      30_000,
+    );
     expect(alice.closes).toEqual([]);
+    expect(storedCount(store, board.id)).toBe(850);
     expectStoredOnceInOrder(store, board.id, alice.doc);
   }, 60_000);
 
@@ -155,7 +171,12 @@ describe('sync gateway: changes sent in pieces', () => {
     const second = await serve(store);
     await alice.connect(second.url);
 
-    await alice.until(() => getObjectsMap(store.docOf(board.id)).size === 600, 30_000);
+    await alice.until(
+      () => alice.closes.length > 1 || storedCount(store, board.id) === 600,
+      30_000,
+    );
+    expect(alice.closes).toHaveLength(1);
+    expect(storedCount(store, board.id)).toBe(600);
     expectStoredOnceInOrder(store, board.id, alice.doc);
     expect(getObjectsSorted(store.docOf(board.id))).toEqual(getObjectsSorted(alice.doc));
     // The second connection sent only what the first didn't get stored.

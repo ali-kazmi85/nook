@@ -63,7 +63,7 @@ export class YClient {
     });
   }
 
-  /** Connects and resolves once the server has answered our sync step 1. */
+  /** Connects and resolves once the server has answered our sync step 1, or closed first. */
   async connect(url: string): Promise<void> {
     const ws = new WebSocket(url);
     ws.binaryType = 'nodebuffer';
@@ -86,6 +86,9 @@ export class YClient {
     ws.on('close', (code, reason) => {
       uploads?.clear();
       this.closes.push({ code, reason: reason.toString() });
+      // A socket refused before it synced: `closes` says why.
+      this.syncedResolve?.();
+      this.syncedResolve = null;
       if (this.ws === ws) this.ws = null;
       this.wake();
     });
