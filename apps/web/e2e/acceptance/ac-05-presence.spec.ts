@@ -65,9 +65,11 @@ test('AC-05: participants see each other’s names, colors and moving cursors; o
     await expect(cursorOf(page, name)).toHaveCount(0);
   }
 
+  // Carol leaves. The gateway drops a closed socket's presence for everyone at once;
+  // awareness's own 30 s timeout is only the fallback for a socket that never closes.
   await carol.context().close();
   for (const page of [alice, bob]) {
-    await expect(stack(page)).toHaveAccessibleName(/^2 here: /, { timeout: 35_000 });
+    await expect(stack(page)).toHaveAccessibleName(/^2 here: /, { timeout: 10_000 });
     expect(Object.keys(await avatarColors(page)).sort()).toEqual(['Alice', 'Bob']);
   }
   await Promise.all([alice.context().close(), bob.context().close()]);
