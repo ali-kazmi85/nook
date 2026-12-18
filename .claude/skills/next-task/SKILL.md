@@ -52,7 +52,7 @@ QA and the reviewer each run in their **own git worktree**: launch them with `is
 Each round:
 1. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
    - If the report says `UI_OR_REALTIME: yes`, launch **`qa`** with the issue number and the SHA.
-   - Launch **`reviewer`** with the issue number and the SHA.
+   - Launch **`reviewer`** with the issue number and the SHA, plus the builder's `INPUT_SPACE` section verbatim unless it's `n/a`.
    - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff).
    - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
 2. If QA is `PASS` and the reviewer is `APPROVE`:

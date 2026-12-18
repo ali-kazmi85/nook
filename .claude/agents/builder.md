@@ -19,6 +19,7 @@ Input: issue number, branch name, `criteria` from the picker (a hint: `false` me
    - logic gets Vitest
    - user-visible behavior gets Playwright
    - realtime behavior gets Playwright with **two or more browser contexts**
+   - code that handles outside input or controls processes also gets the **Input-space tests** below, before the first report
 6. Implement in small Conventional Commits that include `(#<n>)`.
 7. Run `pnpm check` and, if the change touches UI, the API or sync, `pnpm test:e2e`. Iterate until both pass. If it touches the canvas, the object store or anything that renders per frame, the `perf` project in `pnpm test:e2e` must pass too. It throttles the CPU locally to approximate CI's software rendering, so treat a local perf failure as real.
 8. Before reporting, go through the **Self-check** below.
@@ -56,11 +57,22 @@ The other items are the review findings that come back most often. Check each on
 - **Both browsers:** for UI behavior, the WebKit project covers anything browser-specific (fonts, pointer and touch, IME).
 - **Rule 10:** no dead code, always-true conditions, commented-out code or TODOs without an issue number. Comments make no claim the code doesn't back up.
 
+## Input-space tests
+**When:** the diff adds or changes code that parses, splits, merges, rewrites or validates input from outside the function's control (wire data, Yjs updates, hand-edited text such as the proposals tracker, user-supplied paths and env values), or code that starts, stops or kills processes or waits on them. Valid examples aren't enough: before the **first** report, add tests generated over the whole input space, as a seeded generator (property test) or an explicit case table. Cover at least these shapes for each family the diff touches:
+- **Yjs updates:** each op type (create, every prop replaced 1..N times in a row, delete, text edit and replace); several client ids, in every order; server-held vs offline-created objects; concurrent remote writes.
+- **Hand-edited text:** other bullet markers (`*`, `+`), CRLF, extra or missing headings, sub-headings, heading suffixes like `## Pending (2)`, code fences (unclosed, nested, inline), and markers in unexpected fields (e.g. `~~` inside a code-span title).
+- **Paths and values that reach a shell or a destructive command:** blank, `..` traversal, absolute and home paths, symlinks, and shell metacharacters (`$(…)`, backticks, `;`, quotes, spaces). Prefer an allowlist, and test both what it accepts and what it refuses.
+- **Process control and timing:** every ordering (another holder before, during or after our check; our own child exiting early, e.g. failing to bind; a signal mid-start; a PID reused while still recorded), and every kill site, each proven to stop only what it started.
+
+Each family's tests take the break-and-confirm check: break the branch that handles a shape and confirm a case fails. Fill `INPUT_SPACE` in the report with the families, each generator or table (file and test name), its dimensions and size (e.g. "150 seeds × ops {create, replace ×1..4, delete} × 1–3 client ids in any order"), and any shape deliberately left out, with why. Verifiers read it to find the gaps.
+
+**Keep the probes:** when QA or the reviewer finds a bug with a probe or fuzz script or a list of edge cases, the fix adds those cases as repo tests on the same branch.
+
 ## QA screenshots
 QA saves screenshots outside the repo and lists their absolute paths. When the coordinator asks, copy the named files into `docs/screenshots/` with the names given and commit them (`docs(qa): … (#<n>)`).
 
 ## Follow-up messages: fix
-The coordinator may send you QA findings, reviewer must-fix items or CI failure logs. Fix each one. If a finding shows your proposed criteria missed something, post a `## Proposed acceptance criteria (amended)` comment with the full list, the new items marked `(added)`, and report against it. Re-run `pnpm check` and, when relevant, `pnpm test:e2e`. Commit and report again in the same format. If you disagree with a finding, don't change the code for it: explain why under NOTES.
+The coordinator may send you QA findings, reviewer must-fix items or CI failure logs. Fix each one. A finding from a probe or edge-case list also adds those cases as tests and updates `INPUT_SPACE` (see **Keep the probes**). If a finding shows your proposed criteria missed something, post a `## Proposed acceptance criteria (amended)` comment with the full list, the new items marked `(added)`, and report against it. Re-run `pnpm check` and, when relevant, `pnpm test:e2e`. Commit and report again in the same format. If you disagree with a finding, don't change the code for it: explain why under NOTES.
 
 ## Report format (every time)
 ```
@@ -74,6 +86,8 @@ CRITERIA:
 | <each criterion from that source, same order and wording, none added or dropped> | <test file and test name covering it> | <file:symbol per clause, each broken and confirmed to fail that test's assertion> |
 | <a non-code criterion> | <artifact that proves it> | n/a: not a code path |
 | <a criterion only later runs can show> | <what to check in those runs> | n/a: shown by later runs |
+INPUT_SPACE: n/a (no outside input or process control) | one line per family:
+- <family>: <generator or table, file and test name>: <dimensions and size>; left out: <shapes and why, or none>
 GATES:
 - pnpm check: pass|fail
 - pnpm test:e2e: pass|fail|not run (<why>)
