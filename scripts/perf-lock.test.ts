@@ -31,7 +31,21 @@ const holder = (pid: number, started = `start-${pid}`): Holder => ({
 const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 /** Only the lock file is left in its folder: no temp or aside files. */
 const tidy = (path: string) => expect(readdirSync(join(path, '..'))).toEqual(['perf.lock']);
-const fast = { pollMs: 1, sleep: () => Promise.resolve() };
+/**
+ * Options that never really wait: each poll moves a fake clock on 1 ms, so a lock that is
+ * never freed times out after 50 polls instead of hanging the test.
+ */
+function fast() {
+  let clock = 0;
+  return {
+    pollMs: 1,
+    timeoutMs: 50,
+    now: () => clock,
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+  };
+}
 
 describe('perf lock: holders', () => {
   it('names this process by PID and start time, and knows it is alive', () => {
@@ -66,7 +80,7 @@ describe('perf lock: holders', () => {
 describe('perf lock: taking and giving back', () => {
   it('takes a free lock at once, and only its holder gives it back', async () => {
     const path = lockPath();
-    await acquire(path, holder(10), { ...fast, isAlive: () => true });
+    await acquire(path, holder(10), { ...fast(), isAlive: () => true });
     expect(read(path)).toEqual(holder(10));
     tidy(path);
     expect(release(path, holder(11))).toBe(false);
@@ -79,14 +93,16 @@ describe('perf lock: taking and giving back', () => {
 
   it('waits while a live holder has it, saying who once, and takes it once released', async () => {
     const path = lockPath();
-    await acquire(path, holder(10), fast);
+    await acquire(path, holder(10), fast());
     const waits: Holder[] = [];
     let polls = 0;
+    const options = fast();
     await acquire(path, holder(20), {
+      ...options,
       isAlive: () => true,
       onWait: (h) => waits.push(h),
-      pollMs: 1,
-      sleep: async () => {
+      sleep: async (ms) => {
+        await options.sleep(ms);
         if (++polls === 3) release(path, holder(10));
       },
     });
@@ -98,7 +114,7 @@ describe('perf lock: taking and giving back', () => {
 
   it('gives up after the timeout, naming the holder, and leaves its lock alone', async () => {
     const path = lockPath();
-    await acquire(path, holder(10), fast);
+    await acquire(path, holder(10), fast());
     let clock = 0;
     const waiting = acquire(path, holder(20), {
       isAlive: () => true,
@@ -107,6 +123,7 @@ describe('perf lock: taking and giving back', () => {
       now: () => clock,
       sleep: async (ms) => {
         clock += ms;
+        if (clock > 60_000) throw new Error('still waiting a minute past the timeout');
       },
     });
     await expect(waiting).rejects.toThrow(
@@ -127,7 +144,7 @@ describe('perf lock: taking and giving back', () => {
   ])('takes over a lock left by %s', async (_name, content) => {
     const path = lockPath();
     writeFileSync(path, content);
-    await acquire(path, holder(20), { ...fast, isAlive: (h) => h.pid === 20 });
+    await acquire(path, holder(20), { ...fast(), isAlive: (h) => h.pid === 20 });
     expect(read(path)).toEqual(holder(20));
     tidy(path);
   });
@@ -135,7 +152,7 @@ describe('perf lock: taking and giving back', () => {
   it('takes over a lock whose PID was reused by a live process with another start time', async () => {
     const path = lockPath();
     writeFileSync(path, JSON.stringify({ ...holderFor(process.pid), started: 'long ago' }));
-    await acquire(path, holder(20), fast);
+    await acquire(path, holder(20), fast());
     expect(read(path)).toEqual(holder(20));
   });
 
@@ -144,7 +161,7 @@ describe('perf lock: taking and giving back', () => {
     writeFileSync(path, JSON.stringify(holder(10)));
     let swapped = false;
     const waiting = acquire(path, holder(30), {
-      ...fast,
+      ...fast(),
       isAlive: (h) => {
         // While we judge #10 gone, run 20 takes the lock over first.
         if (h.pid === 10 && !swapped) {
@@ -166,7 +183,7 @@ describe('perf lock: taking and giving back', () => {
     const target = join(path, '..', 'precious');
     writeFileSync(target, 'keep me');
     symlinkSync(target, path);
-    await acquire(path, holder(20), fast);
+    await acquire(path, holder(20), fast());
     expect(readFileSync(target, 'utf8')).toBe('keep me');
     expect(read(path)).toEqual(holder(20));
   });
