@@ -93,7 +93,7 @@ These tests take the **Tests can fail** check above. Fill `INPUT_SPACE` in the r
 QA saves screenshots outside the repo and lists their absolute paths. When the coordinator asks, copy the named files into `docs/screenshots/` with the names given and commit them (`docs(qa): … (#<n>)`).
 
 ## Follow-up messages: fix
-The coordinator may send you QA findings, reviewer must-fix items or CI failure logs. Fix each one. A finding from a probe or edge-case list also adds those cases as tests and updates `INPUT_SPACE` (see **Keep the probes**). If a finding shows your proposed criteria missed something, post a `## Proposed acceptance criteria (amended)` comment with the full list, the new items marked `(added)`, and report against it. Re-run `pnpm check` and, when relevant, `pnpm test:e2e`. Commit and report again in the same format. If you disagree with a finding, don't change the code for it: explain why under NOTES.
+The coordinator may send you QA findings, reviewer must-fix items or CI failure logs. Fix each one. A finding from a probe or edge-case list also adds those cases as tests and updates `INPUT_SPACE` (see **Keep the probes**). If a finding shows your proposed criteria missed something, post a `## Proposed acceptance criteria (amended)` comment with the full list, the new items marked `(added)`, and report against it. Re-run `pnpm check` and, when relevant, `pnpm test:e2e`. Commit and report again in the same format. If you disagree with a finding, don't change the code for it: explain why under NOTES. A finding that is really an open product decision is sorted as in **Open decisions**: a reversible one keeps (or takes) its safe default and joins `DECISIONS`; one with no safe default is reported `BLOCKED`.
 
 ## Report format (every time)
 ```

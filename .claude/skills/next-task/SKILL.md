@@ -35,7 +35,7 @@ Run `./factory/next.sh` and act on `status`. If it exits non-zero (it couldn't r
 Launch the `builder` subagent (a **new** instance every task) with: the issue number, the branch name, `criteria` from the picker, and any progress notes from a resumed run. If `criteria` is `false`, tell it to post proposed acceptance criteria on the issue before writing any code, unless the issue already has its own section or a `## Proposed acceptance criteria` comment. Instruct it to implement the issue and report in its format. **Keep its agent id/name.** Follow-up fixes go back to this same builder, so it keeps its context.
 
 Act on its report:
-- `STATUS: BLOCKED` on an open product decision whose `BLOCKED_REASON` names a reversible option with a safe default (see **Open decisions** below) → send it back once: "ship with that default and report it under `DECISIONS`". If it still reports `BLOCKED`, or the reason is anything else → go to **Blocked** with its `BLOCKED_REASON`.
+- `STATUS: BLOCKED` on an open product decision whose `BLOCKED_REASON` names a reversible option with a safe default (see **Open decisions** below), and every decision it lists is reversible → send it back once: "ship with that default and report it under `DECISIONS`". If it still reports `BLOCKED`, or the reason is anything else → go to **Blocked** with its `BLOCKED_REASON`.
 - `STATUS: DONE` but a gate isn't `pass` (or e2e is `not run` without a good reason) → send it back once: "gates must pass". Still failing → **Blocked**.
 - `STATUS: DONE` but the criteria weren't written down first → send it back once: "report against the written criteria". Still not → **Blocked**. Check:
   - `CRITERIA_SOURCE` is `issue` only if the issue body really has an acceptance-criteria section. Otherwise it's the URL of a `## Proposed acceptance criteria` comment.
@@ -43,11 +43,11 @@ Act on its report:
   - For a comment, the first (not `(amended)`) proposed-criteria comment was created before the branch's first commit. Compare its `created_at` (`gh api repos/{owner}/{repo}/issues/<n>/comments --jq '.[] | select(.body | startswith("## Proposed acceptance criteria")) | .created_at'`, first line) with `git log --reverse --format=%cI main..HEAD | head -1`.
 - `STATUS: DONE` but a `CRITERIA` row has no test, or its Code path cell is neither a `file:symbol` (one per clause) nor `n/a: not a code path` / `n/a: shown by later runs` → send it back once: "every criterion needs a test and a code path confirmed to fail it". Still not → **Blocked**.
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
-- File every `DECISIONS` item: `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. The body gives the options, the trade-off, the default this issue ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR (step 4) and the report (step 5). An entry that, by the rule below, has no safe default or can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`, then go to **Blocked**.
+- Check every `DECISIONS` item against **Open decisions** below. One that has no safe default or can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`. If it still ships it, go to **Blocked**. Don't file `DECISIONS` here: step 4 files them once, from the builder's final report.
 
 ### Open decisions
 **Never ask the owner mid-run**, whether the builder, QA, the reviewer or you meet the decision. Under `/loop` nobody is watching, and a question stalls the run. Sort each open product decision (the PRD, the ADRs and the issue don't settle it) as builder.md's **Open decisions** does:
-- **Reversible, with a safe default** (a config value, or a default from an accepted ADR or the current code; changing it later is a small PR with no data migration and no broken links): ship with the default, record it in the PR, and file a "Decision:" triage issue as above. Examples: #53's per-IP socket cap; #184, whether app shortcuts fire while a toolbar control has focus; #130, measure Upstash usage before paying or throttling.
+- **Reversible, with a safe default** (a config value, or a default from an accepted ADR or the current code; changing it later is a small PR with no data migration and no broken links): ship with the default, record it in the PR, and file a "Decision:" triage issue (step 4). A decision QA or the reviewer raises goes to the builder with the findings, and the builder adds it to its `DECISIONS`. Examples: #53's per-IP socket cap; #184, whether app shortcuts fire while a toolbar control has focus; #130, measure Upstash usage before paying or throttling.
 - **No safe default, or irreversible** (the data model or stored data, public URLs such as the `/b/<slug>` scheme, the wire protocol, deleting data, anything against an accepted ADR, money or account actions): **Blocked**, with the options.
 
 When in doubt, it's the second kind. CLAUDE.md's *When stuck* line ("Don't guess on product decisions the PRD leaves open") is about that second kind: a reversible default taken from the code or an ADR, filed as a decision for the owner, isn't a guess.
@@ -61,7 +61,8 @@ QA and the reviewer each run in their **own git worktree**: launch them with `is
 Each round:
 1. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
    - If the report says `UI_OR_REALTIME: yes`, launch **`qa`** with the issue number and the SHA.
-   - Launch **`reviewer`** with the issue number and the SHA, plus the builder's `INPUT_SPACE` section verbatim unless it's `n/a`.
+   - Launch **`reviewer`** with the issue number and the SHA, plus the builder's `INPUT_SPACE` section verbatim unless it's `n/a`, and its `DECISIONS` verbatim unless `none`, with: "These are reversible defaults the run files as Decision: issues for the owner (see **Open decisions** in the next-task skill). Flag one only if it has no safe default or can't be undone."
+
    - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff).
    - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
 2. If QA is `PASS` and the reviewer is `APPROVE`:
@@ -81,6 +82,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 ## 4. Ship
 - If QA listed screenshots, have the builder copy the ones worth keeping into `docs/screenshots/` and commit them (`docs(qa): … (#<n>)`). Give it the source path and target name for each.
 - `git push -u origin HEAD`.
+- **File the decisions** once, from the builder's final report: for each `DECISIONS` item, `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. Skip a title that already has an open issue (`gh issue list --label factory:triage --state open --search "<title> in:title"`). The body gives the options, the trade-off, the default #<n> ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR and the report (step 5).
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
   - a summary
@@ -148,7 +150,7 @@ Then stop. Under `/loop`, the next iteration picks up the next task with a fresh
 
 ## Blocked
 1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
-2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far.
+2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far. If the builder's last report had `DECISIONS`, list them in this comment instead of filing them: nothing shipped with those defaults.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
 4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.
 

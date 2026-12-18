@@ -39,7 +39,7 @@ Watch progress on the GitHub issues and PRs. Each issue gets the `factory:in-pro
 - `factory`: part of the backlog.
 - `factory:in-progress`: claimed by a run. If a run dies, the next run resumes it. A lanes run's picker also posts a claim comment when it adds the label (see [Lanes](#lanes)).
 - `factory:blocked`: needs a human. The issue comment says what's needed. Fix it, then remove the label.
-- `factory:triage`: an out-of-scope finding a run filed. Review it, then either remove `factory:triage` (optionally adding a priority) to queue it, or close it. Each run's report includes a triage digest once 5 or more are waiting.
+- `factory:triage`: an out-of-scope finding a run filed, or a `Decision:` issue for a default a run shipped. Review it, then either remove `factory:triage` (optionally adding a priority) to queue it, or close it. Each run's report includes a triage digest once 5 or more are waiting.
 - `factory:needs-human-merge`: the PR changes the factory itself. CI and review have passed; a human reviews and merges it. The picker skips the issue until the merge closes it.
 - `factory:proposals`: only the pinned proposals tracker. It isn't a task.
 - `area:factory`: the task changes the factory itself (filed from a `process` proposal).
