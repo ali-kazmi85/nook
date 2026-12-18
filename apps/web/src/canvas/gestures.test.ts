@@ -4,6 +4,7 @@ import {
   applyPinch,
   applyWheel,
   escapesToBoard,
+  isBackNavigation,
   isBoardKeyTarget,
   isTypingTarget,
   startsPan,
@@ -197,5 +198,26 @@ describe('escapesToBoard', () => {
     expect(escapesToBoard(escape(element('body')))).toBe(false);
     expect(escapesToBoard(escape(null))).toBe(false);
     expect(escapesToBoard(escape(element('textarea', true)))).toBe(false);
+  });
+});
+
+describe('isBackNavigation', () => {
+  const target = (field: boolean) =>
+    ({ isContentEditable: false, closest: () => (field ? {} : null) }) as unknown as EventTarget;
+  const backspace = (field: boolean, defaultPrevented = false) => ({
+    key: 'Backspace',
+    defaultPrevented,
+    target: target(field),
+  });
+
+  it('is true for Backspace outside a field', () => {
+    expect(isBackNavigation(backspace(false))).toBe(true);
+    expect(isBackNavigation({ ...backspace(false), target: null })).toBe(true);
+  });
+
+  it('is false in a field, once handled, and for other keys', () => {
+    expect(isBackNavigation(backspace(true))).toBe(false);
+    expect(isBackNavigation(backspace(false, true))).toBe(false);
+    expect(isBackNavigation({ ...backspace(false), key: 'Delete' })).toBe(false);
   });
 });

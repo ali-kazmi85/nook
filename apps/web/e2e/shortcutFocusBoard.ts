@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { board, click, note, objects, openBoard, seed, selection } from './selectionBoard';
+import { board, click, note, objects, onBoard, openBoard, seed, selection } from './selectionBoard';
 
 /**
  * Selection shortcuts only act while focus is on the board, not on a control (#78).
@@ -44,12 +44,15 @@ export async function expectKeysLeaveSelection(page: Page, keys: readonly string
  * A focused rail button keeps every selection shortcut off the selection, while its own
  * arrows move the roving focus and Enter and Space pick the focused tool.
  */
-export async function expectRailKeepsItsKeys(page: Page, keys: readonly string[] = SELECTION_KEYS) {
+export async function expectRailKeepsItsKeys(page: Page) {
   await twoNotesFirstSelected(page);
   const select = railButton(page, 'Select');
   await select.focus();
-  await expectKeysLeaveSelection(page, keys);
+  const url = page.url();
+  await expectKeysLeaveSelection(page, SELECTION_KEYS);
   await expect(select).toBeFocused();
+  // Backspace on a control never goes back a page.
+  expect(page.url()).toBe(url);
 
   await page.keyboard.press('ArrowDown');
   await expect(railButton(page, 'Hand')).toBeFocused();
@@ -200,4 +203,127 @@ export async function expectRingOnKeyboardFocusOnly(page: Page) {
   await click(page, 600, 500);
   await expect(board(page)).toBeFocused();
   expect(await boardRing(page)).toBe('none');
+}
+
+/** Drags with the given mouse button from one board point to another. */
+async function dragWith(page: Page, button: 'left' | 'middle', from: number[], to: number[]) {
+  const start = await onBoard(page, from[0] ?? 0, from[1] ?? 0);
+  const end = await onBoard(page, to[0] ?? 0, to[1] ?? 0);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down({ button });
+  await page.mouse.move(end.x, end.y, { steps: 6 });
+  await page.mouse.up({ button });
+}
+
+/** ⌘A, the arrows, ⌘D and Delete all act on the board: focus is on it. */
+async function expectAllKeysAct(page: Page) {
+  await expect(board(page)).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+a');
+  const before = await objects(page);
+  expect(await selection(page)).toEqual(before.map((object) => object.id));
+  await page.keyboard.press('ArrowRight');
+  expect((await objects(page)).map(({ x }) => x)).toEqual(before.map(({ x }) => x + 1));
+  await page.keyboard.press('ControlOrMeta+d');
+  expect(await objects(page)).toHaveLength(before.length * 2);
+  await page.keyboard.press('Delete');
+  expect(await objects(page)).toHaveLength(before.length);
+}
+
+/**
+ * Pans with the Hand tool, the middle button and Space each start with focus off the
+ * board (a rail button, or nothing) and end with it on the board.
+ */
+export async function expectPansFocusBoard(page: Page) {
+  await twoNotesFirstSelected(page);
+  const hand = railButton(page, 'Hand');
+  await hand.focus();
+  await page.keyboard.press('Enter');
+  await expect(hand).toHaveAttribute('aria-pressed', 'true');
+  await dragWith(page, 'left', [700, 500], [650, 450]);
+  await expect(board(page)).toBeFocused();
+  await page.keyboard.press('v');
+  await expect(railButton(page, 'Select')).toHaveAttribute('aria-pressed', 'true');
+  await expectAllKeysAct(page);
+
+  await railButton(page, 'Select').focus();
+  await dragWith(page, 'middle', [700, 500], [650, 450]);
+  await expectAllKeysAct(page);
+
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.down('Space');
+  await dragWith(page, 'left', [700, 500], [650, 450]);
+  await page.keyboard.up('Space');
+  await expectAllKeysAct(page);
+}
+
+/**
+ * Clicks on the selection toolbar, the rail and the zoom controls act without taking
+ * focus, so the keys still act on the board afterwards.
+ */
+export async function expectClicksKeepFocusOnBoard(page: Page) {
+  await twoNotesFirstSelected(page);
+  const bar = selectionToolbar(page);
+  const clicks = [
+    bar.getByRole('button', { name: 'Peach' }),
+    bar.getByRole('button', { name: 'Duplicate' }),
+    railButton(page, 'Undo'),
+    railButton(page, 'Redo'),
+    zoomGroup(page).getByRole('button', { name: 'Zoom out' }),
+    zoomGroup(page).getByRole('button', { name: 'Zoom in' }),
+    railButton(page, 'Select'),
+  ];
+  for (const control of clicks) {
+    await control.click();
+    await expect(board(page)).toBeFocused();
+  }
+  expect(await objects(page)).toHaveLength(3);
+  await expectAllKeysAct(page);
+}
+
+/**
+ * The export menu and the Aa sizes, opened with a click, close with Escape or a click
+ * outside and leave focus on the board, where it was before.
+ */
+export async function expectClickedPopupsReturnFocus(page: Page) {
+  await twoNotesFirstSelected(page);
+  const exportButton = topBar(page).getByRole('button', { name: 'Export' });
+  const menu = page.getByRole('menu');
+  await exportButton.click();
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(board(page)).toBeFocused();
+
+  await exportButton.click();
+  await expect(menu).toBeVisible();
+  await click(page, 700, 500);
+  await expect(menu).toHaveCount(0);
+  await expect(board(page)).toBeFocused();
+  await click(page, 200, 200);
+
+  await exportButton.click();
+  await exportButton.click();
+  await expect(menu).toHaveCount(0);
+  await expect(board(page)).toBeFocused();
+
+  // A click outside on a button that doesn't take focus: back to the board, too.
+  await exportButton.click();
+  await expect(menu).toBeVisible();
+  await zoomGroup(page).getByRole('button', { name: 'Zoom in' }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(board(page)).toBeFocused();
+
+  const aa = selectionToolbar(page).getByRole('button', { name: 'Font size' });
+  await aa.click();
+  await expect(aa).toHaveAttribute('aria-expanded', 'true');
+  await expect(board(page)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(aa).toHaveAttribute('aria-expanded', 'false');
+  await expect(board(page)).toBeFocused();
+
+  await aa.click();
+  await selectionToolbar(page).getByRole('button', { name: 'Large' }).click();
+  await expect(aa).toHaveAttribute('aria-expanded', 'false');
+  await expect(board(page)).toBeFocused();
+  await expectAllKeysAct(page);
 }

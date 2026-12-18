@@ -36,7 +36,9 @@ export function useSelection({ doc, objects, shortcuts, onError }: SelectionOpti
   useEffect(() => {
     if (!shortcuts) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || !isBoardKeyTarget(event.target)) return;
+      // Not `defaultPrevented`: keys a control handles never reach the board, and the
+      // board's Backspace guard (useBoardFocus) stops only the browser's default.
+      if (!isBoardKeyTarget(event.target)) return;
       const shortcut = selectionShortcut(event);
       if (!shortcut) return;
       const current = latest.current;

@@ -12,6 +12,7 @@ import { historyFor } from '@/history/undoHistory';
 import { commandKey } from '@/platform';
 import { rovingTarget } from '@/tools/rovingFocus';
 import { cachedObjectBounds } from './bounds';
+import { isBoardKeyTarget } from './gestures';
 import { INK_CSS } from './inkCss';
 import { worldToScreen, type Bounds, type Camera, type Size } from './camera';
 import { runSelectionShortcut } from './selectionShortcuts';
@@ -203,6 +204,19 @@ export function SelectionToolbar({
     setSizesOpen(false);
   }
 
+  // Sizes opened with a click leave focus on the board: Escape there closes them too.
+  useEffect(() => {
+    if (!sizesOpen) return;
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!isBoardKeyTarget(event.target)) return;
+      event.preventDefault();
+      setSizesOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sizesOpen]);
+
   /** Each toolbar change is its own undo step. */
   function run(change: () => void) {
     try {
@@ -282,7 +296,8 @@ export function SelectionToolbar({
         onClick: () => {
           run(() => setFontSize(doc, ids, option));
           setSizesOpen(false);
-          sizeButton.current?.focus();
+          // From the keyboard, focus goes back to Aa; a click leaves it where it was.
+          if (element?.contains(document.activeElement)) sizeButton.current?.focus();
         },
         content: option.toUpperCase(),
       }))

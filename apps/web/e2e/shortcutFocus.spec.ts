@@ -2,6 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { board, click, objectById, onBoard, selection } from './selectionBoard';
 import {
   expectCanvasTakesKeysBack,
+  expectClickedPopupsReturnFocus,
+  expectClicksKeepFocusOnBoard,
+  expectPansFocusBoard,
   expectEscapeClosesPopupsFirst,
   expectEscapeReturnsToBoard,
   expectKeysLeaveSelection,
@@ -95,4 +98,20 @@ test('Escape in an open menu or the sizes popover only closes it', async ({ page
 
 test('the board shows the focus ring on keyboard focus, not after a click', async ({ page }) => {
   await expectRingOnKeyboardFocusOnly(page);
+});
+
+test('pans with the Hand tool, the middle button and Space leave the keys on the board', async ({
+  page,
+}) => {
+  await expectPansFocusBoard(page);
+});
+
+test('clicks on toolbar, rail and zoom buttons leave the keys on the board', async ({ page }) => {
+  await expectClicksKeepFocusOnBoard(page);
+});
+
+test('the export menu and the sizes, opened by click, hand focus back to the board', async ({
+  page,
+}) => {
+  await expectClickedPopupsReturnFocus(page);
 });

@@ -44,6 +44,7 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<Element | null>(null);
   const menuId = useId();
   const noteId = useId();
   const unavailable = empty || busy;
@@ -57,15 +58,25 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
     items()[0]?.focus();
     // A press anywhere outside closes the menu.
     const onPointerDown = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+      if (!root.current?.contains(event.target as Node)) close(true);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
   }, [open]);
 
+  /** Opens the menu, noting where focus was: the trigger from the keyboard, the board after a click. */
+  function openMenu() {
+    returnFocus.current = document.activeElement;
+    setOpen(true);
+  }
+
+  /** Closes the menu, handing focus back to where it was before it opened when `refocus`. */
   function close(refocus: boolean) {
     setOpen(false);
-    if (refocus) trigger.current?.focus();
+    if (!refocus) return;
+    const before = returnFocus.current;
+    if (before instanceof HTMLElement && before.isConnected) before.focus();
+    else trigger.current?.focus();
   }
 
   function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -89,7 +100,7 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.key !== 'ArrowDown' || disabled || busy) return;
     event.preventDefault();
-    setOpen(true);
+    openMenu();
   }
 
   async function choose(format: ExportFormat) {
@@ -129,7 +140,9 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
         aria-busy={busy || undefined}
         aria-disabled={busy || undefined}
         onClick={() => {
-          if (!busy) setOpen((was) => !was);
+          if (busy) return;
+          if (open) close(true);
+          else openMenu();
         }}
         onKeyDown={onTriggerKeyDown}
       >

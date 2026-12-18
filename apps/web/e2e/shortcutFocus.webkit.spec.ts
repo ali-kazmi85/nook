@@ -1,25 +1,23 @@
 import { test } from '@playwright/test';
 import {
   expectCanvasTakesKeysBack,
+  expectClickedPopupsReturnFocus,
+  expectClicksKeepFocusOnBoard,
+  expectPansFocusBoard,
   expectEscapeClosesPopupsFirst,
   expectEscapeReturnsToBoard,
   expectRailKeepsItsKeys,
   expectRingOnKeyboardFocusOnly,
   expectTabReachesBoard,
-  SELECTION_KEYS,
 } from './shortcutFocusBoard';
 
-/** Selection shortcuts and rail focus (#78) in WebKit, which doesn't focus clicked buttons. */
+/** Selection shortcuts and board focus (#78) in WebKit, which doesn't focus clicked buttons. */
 
 test('a focused rail button keeps the selection shortcuts off the selection (WebKit)', async ({
   page,
 }) => {
-  // Playwright's WebKit goes back a page on Backspace outside a field, so Chromium
-  // covers Backspace on the rail.
-  await expectRailKeepsItsKeys(
-    page,
-    SELECTION_KEYS.filter((key) => key !== 'Backspace'),
-  );
+  // Playwright's WebKit goes back a page on Backspace outside a field unless the board stops it.
+  await expectRailKeepsItsKeys(page);
 });
 
 test('clicking the canvas after a rail button gives the shortcuts back (WebKit)', async ({
@@ -48,4 +46,22 @@ test('the board shows the focus ring on keyboard focus, not after a click (WebKi
   page,
 }) => {
   await expectRingOnKeyboardFocusOnly(page);
+});
+
+test('pans with the Hand tool, the middle button and Space leave the keys on the board (WebKit)', async ({
+  page,
+}) => {
+  await expectPansFocusBoard(page);
+});
+
+test('clicks on toolbar, rail and zoom buttons leave the keys on the board (WebKit)', async ({
+  page,
+}) => {
+  await expectClicksKeepFocusOnBoard(page);
+});
+
+test('the export menu and the sizes, opened by click, hand focus back to the board (WebKit)', async ({
+  page,
+}) => {
+  await expectClickedPopupsReturnFocus(page);
 });

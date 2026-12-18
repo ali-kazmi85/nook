@@ -84,9 +84,12 @@ test('the Export menu offers the whole board as PNG or SVG, by pointer and keybo
   await expect(exportMenu(page)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(exportMenu(page)).toHaveCount(0);
-  await expect(exportButton(page)).toBeFocused();
+  // Opened with a click, the menu hands focus back to where it was, here the page (#78).
+  await expect(exportButton(page)).not.toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
 
   await seed(page, [rect(100, 100, 200, 100)]);
+  await exportButton(page).focus();
   await page.keyboard.press('ArrowDown');
   await expect(exportItem(page, 'PNG')).toBeFocused();
   await expect(exportItem(page, 'PNG')).not.toHaveAttribute('aria-disabled');

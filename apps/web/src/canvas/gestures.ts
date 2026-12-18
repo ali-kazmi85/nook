@@ -103,6 +103,18 @@ export function escapesToBoard(event: {
   );
 }
 
+/**
+ * Whether Backspace's default must be stopped (#78): outside a field it would go back a
+ * page in some browsers, leaving the board. Fields keep their Backspace.
+ */
+export function isBackNavigation(event: {
+  key: string;
+  defaultPrevented: boolean;
+  target: EventTarget | null;
+}): boolean {
+  return event.key === 'Backspace' && !event.defaultPrevented && !isTypingTarget(event.target);
+}
+
 export interface KeyInput {
   key: string;
   code: string;

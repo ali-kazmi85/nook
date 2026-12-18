@@ -149,7 +149,8 @@ test('the zoom buttons step the zoom and the label resets it to 100%', async ({ 
 
   await percent(page).click();
   await expect(percent(page)).toHaveText('100%');
-  await expect(percent(page)).toBeFocused();
+  // A click acts without taking focus from the board's keys (#78).
+  await expect(percent(page)).not.toBeFocused();
 });
 
 test('the zoom controls work from the keyboard', async ({ page }) => {
