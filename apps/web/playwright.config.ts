@@ -96,12 +96,21 @@ const localProjects: PlaywrightTestConfig['projects'] = [
     dependencies: ['gateway'],
     workers: 1,
   },
-  // Frame-rate tests run alone, after everything else, so other tests can't steal CPU.
+  // Frame-rate tests run alone, after everything else, so other tests can't steal CPU;
+  // and only one run's perf project at a time on this machine, under a lock that
+  // `perf-lock` takes (waiting for another run's) and its teardown gives back (#163).
+  {
+    name: 'perf-lock',
+    testMatch: /perfLock\.setup\.ts$/,
+    dependencies: ['chromium', 'webkit', 'acceptance', 'gateway', 'gateway-webkit'],
+    teardown: 'perf-unlock',
+  },
+  { name: 'perf-unlock', testMatch: /perfLock\.teardown\.ts$/ },
   {
     name: 'perf',
     use: { ...devices['Desktop Chrome'] },
     testMatch: /\.perf\.spec\.ts$/,
-    dependencies: ['chromium', 'webkit', 'acceptance', 'gateway', 'gateway-webkit'],
+    dependencies: ['perf-lock'],
     workers: 1,
   },
 ];
