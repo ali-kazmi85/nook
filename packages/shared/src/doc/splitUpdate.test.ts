@@ -274,7 +274,7 @@ describe('splitDocUpdate', () => {
 
   it('splits only the transaction’s own change, deletions included', () => {
     const server = new Y.Doc();
-    const ids = addNotes(server, [10, 10, 10]);
+    const ids = addNotes(server, [10, 10, 10, MAX_TEXT_LENGTH]);
     const client = copyOf(server);
     const updates: Uint8Array[] = [];
     client.on('update', (u: Uint8Array) => updates.push(u));
@@ -289,6 +289,9 @@ describe('splitDocUpdate', () => {
     const pieces = splitDocUpdate(client, update, { pieceBytes: 1 });
 
     expect(pieces.length).toBeGreaterThan(5);
+    // Not the rest of the doc: the full note the gateway has stays out.
+    const total = pieces.reduce((sum, piece) => sum + piece.byteLength, 0);
+    expect(total).toBeLessThan(update.byteLength + MAX_TEXT_LENGTH / 2);
     applyAll(server, pieces);
     expectSame(server, client);
   });
