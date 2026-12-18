@@ -186,12 +186,14 @@ interface ErrorCase {
   matches: (line: Record<string, unknown>) => boolean;
 }
 
-const served =
-  (onSocket: (socket: net.Socket) => void, auth = '') =>
-  async () => {
-    const server = await fakeRedis(onSocket);
-    return { url: `redis://${auth}127.0.0.1:${server.port}`, close: server.close };
-  };
+/** Credentials in every case's URL, which no logged line may carry. */
+const SECRET = 'nope-s3cret';
+const AUTH = `default:${SECRET}@`;
+
+const served = (onSocket: (socket: net.Socket) => void) => async () => {
+  const server = await fakeRedis(onSocket);
+  return { url: `redis://${AUTH}127.0.0.1:${server.port}`, close: server.close };
+};
 
 const CASES: ErrorCase[] = [
   {
@@ -200,7 +202,7 @@ const CASES: ErrorCase[] = [
       // A port that was just free: nothing listens on it.
       const server = await fakeRedis(() => undefined);
       await server.close();
-      return { url: `redis://127.0.0.1:${server.port}`, close: async () => undefined };
+      return { url: `redis://${AUTH}127.0.0.1:${server.port}`, close: async () => undefined };
     },
     matches: (line) => line.error_code === 'ECONNREFUSED',
   },
@@ -211,7 +213,7 @@ const CASES: ErrorCase[] = [
   },
   {
     kind: 'WRONGPASS',
-    start: served(replying('-WRONGPASS invalid username-password pair\r\n'), 'default:nope@'),
+    start: served(replying('-WRONGPASS invalid username-password pair\r\n')),
     matches: (line) => String(line.error).includes('WRONGPASS'),
   },
   {
@@ -265,6 +267,10 @@ describe('bus connections that hit Redis errors (#116)', () => {
 
       expect(stderr).not.toHaveBeenCalled();
       expect(logged('publisher') && logged('subscriber')).toBe(true);
+      const logs = JSON.stringify(lines);
+      expect(logs).not.toContain(SECRET);
+      expect(logs).not.toContain(server.url);
+      expect(logs).not.toContain('redis://');
     },
   );
 

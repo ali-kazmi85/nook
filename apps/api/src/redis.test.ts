@@ -20,7 +20,6 @@ describe('Redis connection timeouts (#128)', () => {
       createCommandRedis('redis://127.0.0.1:1'),
       createBusRedis('redis://127.0.0.1:1', () => undefined),
     ]) {
-      redis.on('error', () => undefined);
       expect(redis.options).toMatchObject(REDIS_TIMEOUTS);
       redis.disconnect();
     }
