@@ -111,10 +111,15 @@ export class PresenceOwners<S extends object> {
       // A removal of an id nobody owns has no state to remove: it is relayed as sent.
       const fresh = state === null ? 0 : newShift(clockOf(id), floor, entry.clock);
       const shift = owner?.shift ?? fresh;
-      const clock = entry.clock + shift;
-      // Whatever a socket's entry becomes here goes out on the bus, and so does the
-      // departure one clock above it: both must pass the other instances' cap.
-      if (local && clock + 1 > MAX_BUS_PRESENCE_CLOCK) {
+      let clock = entry.clock + shift;
+      // What a socket's entry becomes here goes out on the bus, so it must pass the
+      // other instances' cap. An owner can always remove its state: a removal past the
+      // cap goes out just above the state it removes, which is below the cap (#98).
+      if (local && state === null && clock > MAX_BUS_PRESENCE_CLOCK) {
+        clock = (clockOf(id) ?? 0) + 1;
+      }
+      // A state must also leave room for its departure, one clock above it.
+      if (local && state !== null && clock + 1 > MAX_BUS_PRESENCE_CLOCK) {
         admission.rejected.push('invalid-state');
         continue;
       }

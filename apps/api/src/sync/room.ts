@@ -540,7 +540,7 @@ export class Room {
     source: PresenceSource<WebSocket>,
     entries: readonly AwarenessEntry[],
     floor?: number,
-  ): void {
+  ): boolean {
     const local = typeof source !== 'string';
     const { accepted, rejected, handovers } = this.presence.admit(
       source,
@@ -551,19 +551,31 @@ export class Room {
     for (const reason of rejected) {
       this.log({ event: 'awareness_rejected', reason, ...(!local && { source: 'bus' }) });
     }
-    if (accepted.length > 0) {
-      const update = encodeAwarenessEntries(accepted);
-      applyAwarenessUpdate(this.awareness, update, source);
-      this.broadcast(awarenessFrame(update), local ? source : undefined);
-      if (local) this.presenceOut.add(accepted.map(({ clientId }) => clientId));
+    this.relayPresence(source, accepted);
+    for (const { id, floor: departure } of handovers) {
+      // A claim refused at the clock cap doesn't take over: the owner's removal stands.
+      if (!this.handOver(id, departure)) {
+        this.relayPresence(source, [{ clientId: id, clock: departure, json: 'null' }]);
+      }
     }
-    for (const { id, floor: departure } of handovers) this.handOver(id, departure);
+    return accepted.length > 0;
+  }
+
+  /** Applies admitted entries, relays them to the local sockets, and PUBLISHes a socket's. */
+  private relayPresence(source: PresenceSource<WebSocket>, entries: AwarenessEntry[]): void {
+    if (entries.length === 0) return;
+    const local = typeof source !== 'string';
+    const update = encodeAwarenessEntries(entries);
+    applyAwarenessUpdate(this.awareness, update, source);
+    this.broadcast(awarenessFrame(update), local ? source : undefined);
+    if (local) this.presenceOut.add(entries.map(({ clientId }) => clientId));
   }
 
   /**
    * `id`'s owner let go of it. If someone claimed it meanwhile, their state replaces
    * the owner's with no departure in between, newer than `floor`; returns whether that
-   * happened. A local owner's departure still goes to the other instances when the
+   * happened. It doesn't when there is no claim, or the claim is refused (its clock
+   * would pass the cap), and then the caller applies the departure. A local owner's departure still goes to the other instances when the
    * claim came from one of them, so those holding the same claim hand over too.
    */
   private handOver(id: number, floor: number): boolean {
@@ -574,8 +586,7 @@ export class Room {
       const departure = encodeAwarenessEntries([{ clientId: id, clock: floor, json: 'null' }]);
       this.publish(awarenessFrame(departure));
     }
-    this.takeIn(claim.source, [claim.entry], floor);
-    return true;
+    return this.takeIn(claim.source, [claim.entry], floor);
   }
 
   /** The coalesced presence PUBLISH: the current state of every client that changed. */

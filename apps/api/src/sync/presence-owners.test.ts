@@ -43,7 +43,10 @@ class Harness {
     );
     this.rejected.push(...rejected);
     for (const e of accepted) this.apply(source, e);
-    for (const { id, floor: departure } of handovers) this.handOver(id, departure);
+    for (const { id, floor: departure } of handovers) {
+      // As the room does: a refused claim leaves the owner's removal to be applied.
+      if (!this.handOver(id, departure)) this.apply(source, entry(id, departure, 'null'));
+    }
     return accepted;
   }
 
@@ -65,10 +68,11 @@ class Harness {
     const claim = this.owners.release(id);
     if (!claim) return false;
     this.handingOver = true;
-    this.admit(claim.source, [claim.entry], floor);
+    const taken = this.admit(claim.source, [claim.entry], floor).length > 0;
     this.handingOver = false;
-    if (!this.meta.get(id)?.present) this.violations.push(`handover of ${id} left no state`);
-    return true;
+    if (taken && !this.meta.get(id)?.present)
+      this.violations.push(`handover of ${id} left no state`);
+    return taken;
   }
 
   private remove(id: number): void {
@@ -318,6 +322,53 @@ describe('PresenceOwners (#98)', () => {
       const [next] = fits.admit(a, [entry(1, 1, state('Next'))]);
       expect(next?.clock).toBe(MAX_BUS_PRESENCE_CLOCK - 1);
     });
+
+    it('lets an owner at the last state below the bus cap remove it at the cap, but not renew it', () => {
+      const h = new Harness();
+      h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 3, state('Old'))]);
+      h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 2, 'null')]);
+      expect(h.admit(a, [entry(1, 1, state('A1'))])).toEqual([
+        entry(1, MAX_BUS_PRESENCE_CLOCK - 1, state('A1')),
+      ]);
+
+      expect(h.admit(a, [entry(1, 2, state('A2'))])).toEqual([]);
+      expect(h.rejected).toEqual(['invalid-state']);
+      expect(h.admit(a, [entry(1, 2, 'null')])).toEqual([entry(1, MAX_BUS_PRESENCE_CLOCK, 'null')]);
+      expect(h.meta.get(1)).toMatchObject({ present: false, clock: MAX_BUS_PRESENCE_CLOCK });
+    });
+
+    it("sends an owner's removal past the bus cap just above the state it removes", () => {
+      const h = new Harness();
+      h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 4, state('Old'))]);
+      h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 3, 'null')]);
+      h.admit(a, [entry(1, 1, state('A1'))]);
+
+      expect(h.admit(a, [entry(1, 99, 'null')])).toEqual([
+        entry(1, MAX_BUS_PRESENCE_CLOCK - 1, 'null'),
+      ]);
+      expect(h.meta.get(1)).toMatchObject({ present: false });
+    });
+
+    for (const [label, release] of [
+      ['leaves', (h: Harness) => h.leave(a)],
+      ['removes its state', (h: Harness) => void h.admit(a, [entry(1, 2, 'null')])],
+    ] as const) {
+      it(`applies the departure when the owner ${label} and the held claim would pass the cap`, () => {
+        const h = new Harness();
+        h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 4, state('Old'))]);
+        h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 3, 'null')]);
+        h.admit(a, [entry(1, 1, state('Owner'))]);
+        h.admit(b, [entry(1, 1, state('Claim'))]);
+
+        release(h);
+
+        expect(h.meta.get(1)).toMatchObject({ present: false, clock: MAX_BUS_PRESENCE_CLOCK - 1 });
+        expect(h.owners.ownedLocally(1)).toBe(false);
+        h.leave(b);
+        expect(h.meta.get(1)).toMatchObject({ present: false });
+        expect(h.violations).toEqual([]);
+      });
+    }
 
     it('still shows the next owner of an id whose last owner left at the clock cap', () => {
       const h = new Harness();
