@@ -1,0 +1,51 @@
+name: Production smoke
+
+# After each successful production deploy (Vercel reports it as a deployment status),
+# runs the acceptance specs AC-01, AC-02, AC-04 and AC-05 against production (#26):
+# `pnpm smoke:prod`. Previews and failed or pending deploys are skipped.
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+# One smoke at a time: the specs reuse the same fixed boards on production.
+concurrency:
+  group: smoke-prod
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: >-
+      github.event.deployment_status.state == 'success' &&
+      github.event.deployment.environment == 'Production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Production's own domain (the default target, `scripts/e2e-target.mjs`) once it
+      # serves this deploy's commit, which the smoke's setup waits for.
+      SMOKE_EXPECT_VERSION: ${{ github.event.deployment.sha }}
+      # Only needed if production is ever put behind Vercel Deployment Protection.
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.deployment.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        run: pnpm --filter @nook/web exec playwright install --with-deps chromium
+      - run: pnpm smoke:prod
+      - name: Upload Playwright report and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-prod-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 14
