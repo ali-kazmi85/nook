@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Picks the next factory task deterministically.
 # Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"...","criteria":true|false}
+# or {"status":"preflight","rows":["R<id>",…]}.
+#   preflight - a row under "## Pending" in the open factory:proposals tracker is ticked (approved)
+#             or struck through (rejected); see the row forms below. The coordinator must run the
+#             skill's step 0 (which files or rejects them) and then run next.sh again. This comes before
+#             resume: filing is quick and happens on main, so a resumed task starts clean and an
+#             approval is always filed by the very next run.
 #   criteria (resume/ready only) - a hint: the body has a line starting with "Acceptance criteria"
 #             (optionally as a #-heading or in bold) directly followed by a list item. The builder
 #             makes the final call, since a section in an unusual format can read as false.
@@ -18,6 +24,52 @@
 #   blocked - open issues remain, but every one is blocked, awaiting triage (factory:triage)
 #             or waiting on dependencies
 set -euo pipefail
+
+# Preflight: never pick a task while the proposals tracker has rows awaiting filing (#173).
+# No open tracker issue means nothing to file, so picking carries on. A tracker that can't be
+# read stops the picker: skipping the check would silently leave approvals unfiled.
+fail_tracker() {
+  echo "next.sh: couldn't read the factory:proposals tracker ($1); not picking a task without the preflight check" >&2
+  exit 1
+}
+tracker=$(gh issue list --label factory:proposals --state open --limit 10 --json number,body) || fail_tracker "gh failed"
+jq -e 'type == "array"' <<<"$tracker" >/dev/null 2>&1 || fail_tracker "not a JSON list of issues"
+# Rows needing action, exactly as step 0 of the /next-task skill defines them: top-level `-`, `*`
+# or `+` items under the "## Pending" heading (up to the next #/## heading; code fences skipped)
+# that are ticked ("[x] **R<id>**", "[X]" too), or unticked with the whole row struck
+# ("[ ] ~~**R<id>** …") or the title struck ("… · ~~title~~", optionally then "→ p<n>"). A row
+# both ticked and struck is ticked: step 0 files it.
+# The header's "~~title~~" instruction, ~~ inside a title or another field, and sub-bullets
+# don't count. An open tracker without a Pending heading, or with a code fence left open (which
+# would hide every later row), has drifted from that format: fail.
+scan=$(jq -c '
+  def row: "^[-*+] \\[(?:[xX]\\] (?:~~)?| \\] ~~| \\] (?=\\*\\*R[0-9]+\\*\\*.*~~[^~]+~~(?:[ \t]*→[ \t]*p[1-3])?[ \t]*$))\\*\\*R[0-9]+\\*\\*";
+  # A fence opens on a run of 3+ backticks or tildes (a backtick run followed by another
+  # backtick on the same line is inline code) and closes only on a line holding just a run of
+  # the same character at least as long.
+  def fence_run: capture("^[ \t]*(?<run>`{3,}|~{3,})(?<rest>.*)$");
+  map(. as $issue | (.body // "") | gsub("\r"; "") | split("\n")
+      | reduce .[] as $l ({in: false, fence: null, seen: false, rows: []};
+          ([$l | fence_run] | first) as $f
+          | if .fence then
+              (if $f and ($f.run[0:1] == .fence[0:1]) and ($f.run | length) >= (.fence | length)
+                  and ($f.rest | test("^[ \t]*$")) then .fence = null else . end)
+            elif $f and (($f.run[0:1] == "~") or ($f.rest | test("`") | not)) then .fence = $f.run
+            elif ($l | test("^#{1,2}[ \t]")) then .in = ($l | test("^##[ \t]+Pending\\b"; "i")) | .seen = (.seen or .in)
+            elif .in and ($l | test(row)) then .rows += [$l | capture("\\*\\*(?<id>R[0-9]+)\\*\\*").id]
+            else . end)
+      | . + {number: $issue.number})
+  | {rows: map(.rows[]),
+     problem: ((map(select(.fence) | "unclosed code fence in issue #\(.number)")
+              + map(select(.seen | not) | "no \"## Pending\" heading in issue #\(.number)")) | first)}
+' <<<"$tracker")
+problem=$(jq -r '.problem // empty' <<<"$scan")
+if [[ -n "$problem" ]]; then fail_tracker "$problem"; fi
+rows=$(jq -c '.rows' <<<"$scan")
+if [[ "$rows" != "[]" ]]; then
+  jq -cn --argjson rows "$rows" '{status: "preflight", rows: $rows}'
+  exit 0
+fi
 
 open_json=$(gh issue list --label factory --state open --limit 300 --json number,title,labels,body)
 closed=$(gh issue list --label factory --state closed --limit 300 --json number --jq '[.[].number]')
