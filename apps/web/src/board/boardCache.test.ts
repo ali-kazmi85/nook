@@ -350,6 +350,17 @@ describe('BoardCache', () => {
       await expectDetachedAndEditing(name, cache, doc, onUnavailable);
     });
 
+    it('detaches when starting a merge throws (the connection is closing)', async () => {
+      const name = freshName();
+      const { cache, doc, onUnavailable } = await openCache(name);
+      fill(doc);
+      vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementationOnce(() => {
+        throw new DOMException('The database connection is closing.', 'InvalidStateError');
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      await expectDetachedAndEditing(name, cache, doc, onUnavailable);
+    });
+
     it('writes nothing from a merge still loading when it closes', async () => {
       const name = freshName();
       const { cache, doc } = await openCache(name);
