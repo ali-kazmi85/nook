@@ -1,5 +1,5 @@
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
-import { e2eLocalRun, webServerCommand } from '../../scripts/e2e-local.mjs';
+import { e2eLocalRun, localServer, webServerCommand } from '../../scripts/e2e-local.mjs';
 import { localUrl } from './e2e/localUrl';
 import { browserHeaders, deployedBaseUrl, remoteBaseUrl, smokeBaseUrl } from './e2e/remote';
 
@@ -16,33 +16,46 @@ const smokeSpecs = /(^|\/)acceptance\/ac-0[1245]-[\w-]+\.spec\.ts$/;
 const local = e2eLocalRun(process.env);
 const { apiPort, webPort } = local;
 
-/** A local build: the API and the web preview, started here unless already running. */
+/**
+ * A local build: the API and the web preview. In CI, Playwright starts them; locally,
+ * `scripts/e2e-serve.mjs` does, and the run stops with an error if anything it didn't
+ * start already holds (or takes) one of its ports (#167). `E2E_REUSE=1` reuses a
+ * server already running there instead: a developer's own, never a factory run's.
+ */
 const localServers: PlaywrightTestConfig['webServer'] = [
-  {
-    // Runs the server directly, not `pnpm start`: that script loads apps/api/.env.local
-    // (hosted Neon and Upstash). Only the env below and the shell's own reach the API.
-    command: 'pnpm --filter @nook/api exec tsx src/server.ts',
-    url: `http://localhost:${apiPort}/api/health`,
-    // Only a local Redis or database given explicitly (CI's service containers). An
-    // empty REDIS_URL means the in-process pub/sub fallback.
-    env: {
-      API_PORT: String(apiPort),
-      REDIS_URL: localUrl(process.env.REDIS_URL),
-      DATABASE_URL: localUrl(process.env.DATABASE_URL),
+  localServer(
+    {
+      name: 'API',
+      port: apiPort,
+      // Runs the server directly, not `pnpm start`: that script loads apps/api/.env.local
+      // (hosted Neon and Upstash). Only the env below and the shell's own reach the API.
+      command: 'pnpm --filter @nook/api exec tsx src/server.ts',
+      url: `http://localhost:${apiPort}/api/health`,
+      // Only a local Redis or database given explicitly (CI's service containers). An
+      // empty REDIS_URL means the in-process pub/sub fallback.
+      env: {
+        API_PORT: String(apiPort),
+        REDIS_URL: localUrl(process.env.REDIS_URL),
+        DATABASE_URL: localUrl(process.env.DATABASE_URL),
+      },
     },
-    reuseExistingServer: !isCI,
-  },
-  {
-    command: webServerCommand(local),
-    url: `http://localhost:${webPort}`,
-    env: {
-      API_URL: `http://localhost:${apiPort}`,
-      VITE_STYLEGUIDE: 'true',
-      VITE_TEST_HOOKS: 'true',
+    { ci: isCI, env: process.env },
+  ),
+  localServer(
+    {
+      name: 'web',
+      port: webPort,
+      command: webServerCommand(local),
+      url: `http://localhost:${webPort}`,
+      env: {
+        API_URL: `http://localhost:${apiPort}`,
+        VITE_STYLEGUIDE: 'true',
+        VITE_TEST_HOOKS: 'true',
+      },
+      timeout: 120_000,
     },
-    reuseExistingServer: !isCI,
-    timeout: 120_000,
-  },
+    { ci: isCI, env: process.env },
+  ),
 ];
 
 /** The projects for a local build: everything, in Chromium, WebKit and the perf run. */
