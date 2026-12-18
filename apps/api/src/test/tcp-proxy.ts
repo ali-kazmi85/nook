@@ -5,8 +5,11 @@ export interface TcpProxy {
   readonly url: string;
   /** Drops every connection and refuses new ones, like the server going down. */
   stop(): Promise<void>;
-  /** Accepts connections again on the same port. */
-  start(): Promise<void>;
+  /**
+   * Accepts connections again on the same port. With `closeAtOnce`, it closes each one
+   * as soon as it is accepted, like a load balancer whose server is down (#137).
+   */
+  start(options?: { closeAtOnce?: boolean }): Promise<void>;
   /**
    * A silent partition (#128): every connection, and every one opened from now on,
    * stays open but carries no bytes either way. What is sent meanwhile waits, as TCP
@@ -50,8 +53,12 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
     b.on('close', () => a.destroy());
   }
 
-  async function start() {
+  async function start({ closeAtOnce = false }: { closeAtOnce?: boolean } = {}) {
     const s = net.createServer((client) => {
+      if (closeAtOnce) {
+        client.destroy();
+        return;
+      }
       const upstream = net.connect(Number(target.port || 6379), target.hostname);
       link(client, upstream);
       track(client);
