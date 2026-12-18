@@ -1,3 +1,4 @@
+import { rateLimitKey } from '../http/rate-limit-key';
 import { errorSummary } from '../log';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
@@ -149,7 +150,7 @@ function isSyncPath(url: string | undefined): boolean {
   return pathnameOf(url)?.startsWith('/api/sync/') ?? false;
 }
 
-/** The client address used for rate limiting. */
+/** The client address. Limits count it under `rateLimitKey` (an IPv6 /64, #56). */
 export function clientIp(req: IncomingMessage, trustProxy: boolean): string {
   if (trustProxy) {
     const header = req.headers['x-forwarded-for'];
@@ -309,7 +310,7 @@ export function createSyncGateway({
       rejectUpgrade(socket, 400, 'Bad Request');
       return null;
     }
-    const ip = clientIp(req, trustProxy);
+    const ip = rateLimitKey(clientIp(req, trustProxy));
     if (!claimLocalSlot(ip, socket)) return refuseConcurrent(socket, 'instance');
     let allowed: boolean;
     try {
