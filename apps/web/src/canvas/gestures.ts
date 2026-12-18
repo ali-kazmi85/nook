@@ -74,6 +74,18 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   return element.isContentEditable === true || element.closest('input, textarea, select') !== null;
 }
 
+/**
+ * Whether a key event is aimed at the board itself, so it may act on the selection:
+ * focus is on the board surface (`data-board-surface`) or on nothing (the page body).
+ * A focused control (a toolbar button, menu, input or dialog) keeps its own keys, as
+ * in the WAI-ARIA toolbar pattern (#78).
+ */
+export function isBoardKeyTarget(target: EventTarget | null): boolean {
+  const element = target as Partial<Element> | null;
+  if (typeof element?.matches !== 'function') return true;
+  return element.matches('body, [data-board-surface]');
+}
+
 export interface KeyInput {
   key: string;
   code: string;

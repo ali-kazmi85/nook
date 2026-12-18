@@ -105,6 +105,7 @@ export function BoardPage({ slug }: { slug: string }) {
           ref={canvas}
           className={styles.canvas}
           tabIndex={-1}
+          data-board-surface
           aria-label="Board"
           aria-busy={state.status === 'loading'}
         >

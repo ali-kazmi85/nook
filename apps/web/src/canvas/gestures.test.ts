@@ -3,6 +3,7 @@ import { screenToWorld, type Camera } from './camera';
 import {
   applyPinch,
   applyWheel,
+  isBoardKeyTarget,
   isTypingTarget,
   startsPan,
   zoomShortcut,
@@ -137,5 +138,32 @@ describe('isTypingTarget', () => {
   it('is false elsewhere', () => {
     expect(isTypingTarget(element(false))).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+describe('isBoardKeyTarget', () => {
+  /** A stand-in element answering `matches` for tag and attribute selectors. */
+  const element = (tag: string, attributes: string[] = []) =>
+    ({
+      matches: (selectors: string) =>
+        selectors
+          .split(',')
+          .map((selector) => selector.trim())
+          .some((selector) => selector === tag || attributes.some((a) => selector === `[${a}]`)),
+    }) as unknown as EventTarget;
+
+  it('is true on the board surface, the page body and with nothing focused', () => {
+    expect(isBoardKeyTarget(element('main', ['data-board-surface']))).toBe(true);
+    expect(isBoardKeyTarget(element('body'))).toBe(true);
+    expect(isBoardKeyTarget(null)).toBe(true);
+    expect(isBoardKeyTarget({} as EventTarget)).toBe(true);
+  });
+
+  it('is false on controls, fields and editable content', () => {
+    expect(isBoardKeyTarget(element('button'))).toBe(false);
+    expect(isBoardKeyTarget(element('input'))).toBe(false);
+    expect(isBoardKeyTarget(element('textarea'))).toBe(false);
+    expect(isBoardKeyTarget(element('div', ['contenteditable']))).toBe(false);
+    expect(isBoardKeyTarget(element('div', ['role']))).toBe(false);
   });
 });
