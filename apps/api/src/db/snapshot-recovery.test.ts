@@ -293,7 +293,7 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
 
       expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
       await b.note('more');
-      expect((await compact(handle.db, b.id)).corruptSnapshot).toBeNull();
+      await expect(compact(handle.db, b.id)).resolves.toMatchObject({ corruptSnapshot: null });
       expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
       // From here on the board has a usable previous generation again.
       const snapshot = await snapshotOf(b.id);
@@ -303,7 +303,7 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
     });
   }
 
-  it('AC7: a board with no snapshot row compacts and loads as before', async () => {
+  it('AC7: a board with no snapshot row loads as before', async () => {
     const b = await board();
     await b.notes('only', 2);
     expect((await loadBoardState(handle.db, b.id)).corruptSnapshot).toBeNull();
@@ -334,8 +334,8 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
       await other.query('DELETE FROM board_updates WHERE board_id = $1', [b.id]);
       await other.query('COMMIT');
 
+      await expect(loading).resolves.toMatchObject({ corruptSnapshot: b.snapshot?.uptoSeq });
       const state = await loading;
-      expect(state.corruptSnapshot).toBe(b.snapshot?.uptoSeq);
       const doc = new Y.Doc();
       Y.applyUpdate(doc, state.update);
       expect(noteTexts(doc)).toEqual(noteTexts(b.doc));
