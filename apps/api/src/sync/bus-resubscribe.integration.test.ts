@@ -28,14 +28,18 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBEs after a reconnect (#116)', () =
   let bus: Bus;
   /** Channel → how many SUBSCRIBEs for it reached Redis. */
   let subscribes: Map<string, number>;
+  /** ECHO markers MONITOR has shown. */
+  let seen: Set<string>;
   let stderr: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
     stderr = vi.spyOn(console, 'error');
     subscribes = new Map();
+    seen = new Set();
     proxy = await redisProxy(redisUrl ?? '');
     monitor = await new Redis(redisUrl ?? '').monitor();
     monitor.on('monitor', (_time: string, args: string[]) => {
+      if (args[0]?.toLowerCase() === 'echo') seen.add(args[1] ?? '');
       if (args[0]?.toLowerCase() !== 'subscribe') return;
       for (const channel of args.slice(1))
         subscribes.set(channel, (subscribes.get(channel) ?? 0) + 1);
@@ -67,8 +71,16 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBEs after a reconnect (#116)', () =
     }
   }
 
-  /** Lets any late SUBSCRIBE (such as ioredis's own resubscribe) reach MONITOR. */
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+  /**
+   * Lets any late SUBSCRIBE (such as ioredis's own resubscribe) reach Redis, then waits
+   * until MONITOR has shown everything Redis ran until now, however slow its stream is.
+   */
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const marker = randomUUID();
+    await direct.echo(marker);
+    await until(() => seen.has(marker));
+  }
 
   async function reconnect() {
     await proxy.stop();
