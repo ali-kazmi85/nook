@@ -166,13 +166,22 @@ describe('E2E_OUT_DIR: only a dedicated build folder, since the build empties it
 
     afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
 
-    it('refuses a folder whose full path has shell characters, though its name has none', () => {
+    it('refuses a folder whose checkout path has shell characters, naming them', () => {
       const odd = join(sandbox, 'we$(id)b');
       mkdirSync(odd);
       expect(() => e2eLocalRun({ E2E_OUT_DIR: 'dist-x' }, { ...where, webDir: odd })).toThrow(
-        /^E2E_OUT_DIR must be/,
+        `E2E_OUT_DIR resolves to "${join(odd, 'dist-x')}", whose checkout path has characters ` +
+          `the e2e command can't quote ("$()")`,
       );
       expect(e2eLocalRun({ E2E_OUT_DIR: 'dist-x' }, where).outDir).toBe(join(web, 'dist-x'));
+    });
+
+    it('names a space, ~ and + in the checkout path as the unsafe part', () => {
+      const spaced = join(sandbox, 'my web~1+2');
+      mkdirSync(spaced);
+      expect(() => e2eLocalRun({ E2E_OUT_DIR: 'dist' }, { ...where, webDir: spaced })).toThrow(
+        `whose checkout path has characters the e2e command can't quote (" ~+")`,
+      );
     });
 
     it('accepts a temp dir reached by its real path or its link', () => {

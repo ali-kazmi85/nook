@@ -65,9 +65,18 @@ function buildFolder(value, { webDir, tempDirs }) {
       `E2E_OUT_DIR must be apps/web/dist, apps/web/dist-<name> or a nook-e2e-<name> folder ` +
         `directly in /tmp (letters, digits, '.', '_' and '-'), not ${JSON.stringify(value)}`,
     );
+  // The folder goes into a shell command (`webServerCommand`): plain characters only,
+  // in the value and in the folder it resolves to (the checkout's own path included).
+  if (!SAFE_PATH.test(value)) throw refuse();
   const folder = resolve(webDir, value);
-  // The folder goes into a shell command (`webServerCommand`): plain characters only.
-  if (!SAFE_PATH.test(folder)) throw refuse();
+  if (!SAFE_PATH.test(folder)) {
+    const unsafe = [...new Set(folder.replace(/[A-Za-z0-9._/-]/g, ''))].join('');
+    throw new Error(
+      `E2E_OUT_DIR resolves to ${JSON.stringify(folder)}, whose checkout path has characters ` +
+        `the e2e command can't quote (${JSON.stringify(unsafe)}); move the checkout, or use a ` +
+        `/tmp/nook-e2e-<name> folder`,
+    );
+  }
   const name = basename(folder);
   const parent = realPath(dirname(folder));
   const inWeb = WEB_BUILD.test(name) && parent === realPath(webDir);
