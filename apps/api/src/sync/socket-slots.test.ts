@@ -4,7 +4,6 @@ import type { Redis } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCommandRedis, quitRedis } from '../rate-limit';
 import { localRedisUrl } from '../test/redis';
-import { settle } from '../test/ws';
 import {
   createRedisSocketSlots,
   createSocketSlotsOn,
@@ -173,16 +172,33 @@ describe('socket slots renewal and close', () => {
   });
 });
 
+/**
+ * The local-Redis tests run their slots on a clock they set (`t`) and fake the renew
+ * interval, so neither load nor timer drift decides when a slot expires (#119). Keys
+ * still expire in Redis's real time, so slot TTLs stay far longer than a test runs.
+ */
 describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
+  const TTL = 60_000;
+  const RENEW_WITHIN = 10_000;
+  /** The renew interval: `createRedisSocketSlots` ticks twice per renew window. */
+  const TICK = RENEW_WITHIN / 2;
+  const ip = '203.0.113.7';
   let open: SocketSlots[] = [];
   let connections: Redis[] = [];
-  const ip = '203.0.113.7';
+  /** Errors from every instance: one means a claim fell back instead of reaching Redis. */
+  let errors: unknown[] = [];
+  let t = 0;
 
   afterEach(async () => {
+    const fallbacks = [...errors];
     await Promise.allSettled(open.map((s) => s.close()));
     await Promise.allSettled(connections.map(quitRedis));
+    vi.useRealTimers();
     open = [];
     connections = [];
+    errors = [];
+    t = 0;
+    expect(fallbacks).toEqual([]);
   });
 
   function connection() {
@@ -191,41 +207,76 @@ describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
     return redis;
   }
 
-  /** One gateway instance's slots, with its own Redis connection. */
-  function instance(prefix: string, options: Partial<RedisSocketSlotsOptions> = {}) {
+  /** One gateway instance's slots, with its own Redis connection, maybe still connecting. */
+  function connectingInstance(prefix: string, options: Partial<RedisSocketSlotsOptions> = {}) {
     const redis = connection();
-    const slots = createRedisSocketSlots(redis, { limit: 3, prefix, ...options });
+    const slots = createRedisSocketSlots(redis, {
+      limit: 3,
+      prefix,
+      now: () => t,
+      onError: (error) => errors.push(error),
+      ...options,
+    });
     open.push(slots);
     return { slots, redis };
   }
 
+  /**
+   * An instance whose connection is ready, so no claim waits out the ready timeout
+   * under load and falls back (#189).
+   */
+  async function instance(prefix: string, options: Partial<RedisSocketSlotsOptions> = {}) {
+    const made = connectingInstance(prefix, options);
+    if (made.redis.status !== 'ready') {
+      await new Promise((resolve) => made.redis.once('ready', resolve));
+    }
+    return made;
+  }
+
+  /**
+   * Moves the clock to `at` and runs one renew tick, then waits for a reply queued
+   * on the same connection behind any RENEW that tick sent.
+   */
+  async function renewAt(at: number, redis: Redis) {
+    t = at;
+    vi.advanceTimersByTime(TICK);
+    await redis.ping();
+  }
+
+  /** Fakes only the renew interval: ioredis's own timeouts stay real. */
+  function fakeRenewTicks() {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  }
+
   it('shares the limit across instances, and a release frees a slot', async () => {
     const prefix = `test-${randomUUID()}`;
-    const a = instance(prefix).slots;
-    const b = instance(prefix).slots;
+    const a = await instance(prefix);
+    const b = (await instance(prefix)).slots;
 
-    const [first] = await claims(a, ip, 2);
+    const [first] = await claims(a.slots, ip, 2);
     expect(await b.claim(ip)).not.toBeNull();
     expect(await b.claim(ip)).toBeNull();
-    expect(await a.claim('198.51.100.1')).not.toBeNull();
+    expect(await a.slots.claim('198.51.100.1')).not.toBeNull();
 
     first?.();
     first?.();
-    await settle(50);
+    await a.redis.ping();
     expect(await claims(b, ip, 2)).toEqual([expect.any(Function), null]);
   });
 
   it('frees the slots of an instance that died once they expire', async () => {
+    fakeRenewTicks();
     const prefix = `test-${randomUUID()}`;
-    const survivor = instance(prefix).slots;
-    const dying = instance(prefix, { ttlMs: 300, renewWithinMs: 100 });
+    const survivor = (await instance(prefix)).slots;
+    const dying = await instance(prefix, { ttlMs: TTL, renewWithinMs: RENEW_WITHIN });
 
     expect(await survivor.claim(ip)).not.toBeNull();
     await claims(dying.slots, ip, 2);
     dying.redis.disconnect();
+    t = TTL - 1;
     expect(await survivor.claim(ip)).toBeNull();
 
-    await settle(400);
+    t = TTL + 1;
     expect(await claims(survivor, ip, 3)).toEqual([
       expect.any(Function),
       expect.any(Function),
@@ -235,7 +286,7 @@ describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
 
   it('lets the whole key expire, so idle IPs leave nothing behind', async () => {
     const prefix = `test-${randomUUID()}`;
-    const { slots, redis } = instance(prefix, { ttlMs: 5_000 });
+    const { slots, redis } = await instance(prefix, { ttlMs: 5_000 });
 
     await slots.claim(ip);
     const left = await redis.pttl(`${prefix}:${ip}`);
@@ -244,42 +295,67 @@ describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
   });
 
   it('renews the slots it holds, so a long-lived socket keeps counting', async () => {
+    fakeRenewTicks();
     const prefix = `test-${randomUUID()}`;
-    const holder = instance(prefix, { ttlMs: 300, renewWithinMs: 100 }).slots;
-    const other = instance(prefix).slots;
+    const holder = await instance(prefix, { ttlMs: TTL, renewWithinMs: RENEW_WITHIN });
+    const other = (await instance(prefix)).slots;
 
-    await claims(holder, ip, 3);
-    await settle(700);
+    await claims(holder.slots, ip, 3);
+    for (let at = TICK; at <= 3 * TTL; at += TICK) await renewAt(at, holder.redis);
     expect(await other.claim(ip)).toBeNull();
   });
 
   it('renews only the slots still held', async () => {
+    fakeRenewTicks();
     const prefix = `test-${randomUUID()}`;
-    const holder = instance(prefix, { ttlMs: 300, renewWithinMs: 100 }).slots;
-    const other = instance(prefix).slots;
+    const key = `${prefix}:${ip}`;
+    const holder = await instance(prefix, { ttlMs: TTL, renewWithinMs: RENEW_WITHIN });
+    const other = await instance(prefix);
+    const evals = vi.spyOn(holder.redis, 'eval');
 
-    const [kept, released] = await claims(holder, ip, 2);
-    expect(kept).not.toBeNull();
+    const [kept, released, dropped] = await claims(holder.slots, ip, 3);
+    expect([kept, released, dropped]).toEqual([
+      expect.any(Function),
+      expect.any(Function),
+      expect.any(Function),
+    ]);
+    // CLAIM's member is its ARGV[4].
+    const [keptMember, releasedMember, droppedMember] = evals.mock.calls.map((call) => call[6]);
     released?.();
-    await settle(500);
-    expect(await claims(other, ip, 3)).toEqual([expect.any(Function), expect.any(Function), null]);
+    // Expired, or removed by another instance, while this one still holds it.
+    expect(await other.redis.zrem(key, String(droppedMember))).toBe(1);
+
+    await renewAt(TTL - TICK, holder.redis);
+    const renew = evals.mock.calls.at(-1) ?? [];
+    expect(renew[1]).toBe(2);
+    expect(renew.slice(-2)).toEqual([keptMember, droppedMember]);
+    expect(renew).not.toContain(releasedMember);
+    expect(await holder.redis.zrange(key, 0, -1, 'WITHSCORES')).toEqual([
+      keptMember,
+      String(2 * TTL - TICK),
+    ]);
+
+    t = TTL + 1;
+    expect(await claims(other.slots, ip, 3)).toEqual([
+      expect.any(Function),
+      expect.any(Function),
+      null,
+    ]);
   });
 
   it('waits for a connection that is still being set up instead of falling back', async () => {
     const prefix = `test-${randomUUID()}`;
-    const errors: unknown[] = [];
-    const { slots, redis } = instance(prefix, { onError: (e) => errors.push(e) });
+    const { slots, redis } = connectingInstance(prefix, { readyTimeoutMs: 10_000 });
     expect(redis.status).not.toBe('ready');
 
     expect(await slots.claim(ip)).not.toBeNull();
-    expect(errors).toEqual([]);
     expect(await redis.zcard(`${prefix}:${ip}`)).toBe(1);
   });
 
   it('never shortens the key expiry set by an instance with a longer TTL', async () => {
     const prefix = `test-${randomUUID()}`;
-    const long = instance(prefix, { ttlMs: 60_000 });
-    const short = instance(prefix, { ttlMs: 300 }).slots;
+    const long = await instance(prefix, { ttlMs: 60_000 });
+    const short = (await instance(prefix, { ttlMs: 300 })).slots;
 
     await long.slots.claim(ip);
     await short.claim(ip);
@@ -288,7 +364,7 @@ describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
 
   it('removes its held slots from Redis on close', async () => {
     const prefix = `test-${randomUUID()}`;
-    const { slots, redis } = instance(prefix);
+    const { slots, redis } = await instance(prefix);
     await claims(slots, ip, 2);
 
     await slots.close();
