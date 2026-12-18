@@ -121,10 +121,16 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBEs after a reconnect (#116)', () =
     const [old] = await channels(1);
     await proxy.stop();
     await until(() => subscriber.status === 'reconnecting');
-    await proxy.start();
-    await until(() => subscriber.status === 'connecting' || subscriber.status === 'connect', 2_000);
     const fresh = `board:${randomUUID()}`;
-    await bus.subscribe(fresh, () => undefined);
+    // 'connect' comes before the ready check's reply, so the SUBSCRIBE waits for 'ready'.
+    const subscribed = new Promise((resolve, reject) =>
+      subscriber.once('connect', () => {
+        expect(subscriber.status).toBe('connect');
+        bus.subscribe(fresh, () => undefined).then(resolve, reject);
+      }),
+    );
+    await proxy.start();
+    await subscribed;
 
     await until(() => old?.resubscribed === 1);
     await settle();
