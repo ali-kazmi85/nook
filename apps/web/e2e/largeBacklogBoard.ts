@@ -9,6 +9,7 @@ import * as Y from 'yjs';
 import { boardObjects, boardPersisted } from './boardState';
 import { createBoard, hasLocalDb, NO_DB_REASON, storedObjects } from './database';
 import { expectStatus, joinBoard, joinLive, statusesSinceLive } from './participants';
+import { click } from './selectionBoard';
 
 /**
  * An offline backlog over the gateway's 1 MB frame limit syncs (#147, ADR-011): the
@@ -53,6 +54,17 @@ async function drawStrokes(page: Page, strokes: NewBoardObject[]): Promise<void>
       (window as unknown as HookedWindow).__nookTest.createObjects([stroke]);
   }, strokes);
 }
+
+/** Selects the note at (300, 200) by clicking it, and clicks each color in turn. */
+async function recolor(page: Page, ...colors: string[]): Promise<void> {
+  await click(page, 400, 300);
+  const bar = page.getByRole('toolbar', { name: 'Selection' });
+  for (const color of colors) await bar.getByRole('button', { name: color, exact: true }).click();
+  await page.keyboard.press('Escape');
+}
+
+const noteColor = async (page: Page, id: string) =>
+  (await boardObjects(page)).find((object) => object.id === id)?.color;
 
 const strokeCount = async (page: Page) =>
   (await boardObjects(page)).filter((o) => o.type === 'stroke').length;
@@ -126,6 +138,65 @@ export function describeLargeBacklog(): void {
     await expect(alice.getByRole('alert')).toHaveCount(0);
     const carol = await joinBoard(browser, slug);
     await expect.poll(() => strokeCount(carol), { timeout: 20_000 }).toBe(STROKES);
+    await Promise.all([bob, alice, carol].map((page) => page.context().close()));
+  });
+
+  test('a note recolored twice offline, then strokes, then recolored again, syncs when the board opens again', async ({
+    browser,
+  }) => {
+    test.setTimeout(90_000);
+    const slug = await createBoard();
+    const bob = await joinLive(browser, slug, 'Bob');
+    const [id = ''] = await bob.evaluate(
+      (note) => (window as unknown as HookedWindow).__nookTest.createObjects([note]),
+      {
+        type: 'sticky',
+        x: 300,
+        y: 200,
+        w: 200,
+        h: 200,
+        rotation: 0,
+        text: 'N',
+        color: 'butter',
+        fontSize: 18,
+      } satisfies NewBoardObject,
+    );
+    const earlier = await joinLive(browser, slug, 'Alice');
+    await expect.poll(() => noteColor(earlier, id)).toBe('butter');
+    const context = earlier.context();
+
+    // QA round 2: the two recolors merge into one struct in the doc, and every piece
+    // was refused as invalid-object on each reconnect.
+    await context.setOffline(true);
+    await expectStatus(earlier, 'Offline', false);
+    await recolor(earlier, 'Peach', 'Sky');
+    await drawStrokes(
+      earlier,
+      penStrokes(STROKES).map((stroke) => ({ ...stroke, x: stroke.x + 2_000 })),
+    );
+    await recolor(earlier, 'Sage');
+    expect(await noteColor(earlier, id)).toBe('sage');
+    await boardPersisted(earlier);
+    await earlier.close();
+    await context.setOffline(false);
+
+    await context.addInitScript(() => sessionStorage.setItem('nook:display-name', 'Alice'));
+    const alice = await context.newPage();
+    await alice.goto(`/b/${slug}`);
+    await expectStatus(alice, 'Live', false);
+
+    await expect.poll(() => strokeCount(bob), { timeout: 20_000 }).toBe(STROKES);
+    await expect.poll(() => noteColor(bob, id)).toBe('sage');
+    await expect
+      .poll(async () => (await storedObjects(slug)).find((object) => object.id === id)?.color)
+      .toBe('sage');
+    expect((await storedObjects(slug)).length).toBe(STROKES + 1);
+    await alice.waitForTimeout(2_000);
+    await expect(alice.getByRole('alert')).toHaveCount(0);
+    await expectStatus(alice, 'Live', false);
+    const carol = await joinBoard(browser, slug);
+    await expect.poll(() => strokeCount(carol), { timeout: 20_000 }).toBe(STROKES);
+    expect(await boardObjects(carol)).toEqual(await boardObjects(bob));
     await Promise.all([bob, alice, carol].map((page) => page.context().close()));
   });
 }
