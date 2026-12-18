@@ -5,7 +5,13 @@ export default defineConfig({
     projects: [
       'apps/*',
       'packages/*',
-      { test: { name: 'scripts', include: ['scripts/**/*.test.ts'], environment: 'node' } },
+      {
+        test: {
+          name: 'scripts',
+          include: ['scripts/**/*.test.ts', 'factory/**/*.test.ts'],
+          environment: 'node',
+        },
+      },
     ],
   },
 });

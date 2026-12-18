@@ -1,16 +1,17 @@
 ---
 name: next-task
-description: Nook software factory. Pick the next available backlog task (GitHub issue labeled `factory`), have a fresh builder subagent implement it, run QA and review, open a PR, wait for green CI, and merge. One task per run. Use `/loop /next-task` to run the factory autonomously.
+description: Nook software factory. Pick the next available backlog task (GitHub issue labeled `factory`), have a fresh builder subagent implement it, run QA and review, open a PR, wait for green CI, and merge. One task per run, or up to N at once with `--lanes N`. Use `/loop /next-task` to run the factory autonomously.
 ---
 
 # /next-task: one factory run (coordinator)
 
-You are the **coordinator**. One run takes **exactly one** issue from backlog to merged PR, then stops.
+You are the **coordinator**. One run takes **exactly one** issue from backlog to merged PR, then stops. With `--lanes N` (`/next-task --lanes 2`), one run takes up to N issues at once instead: follow [Lanes](#lanes---lanes-n) below, which changes only what it names.
 You don't write application code. The **`builder`** subagent does that, starting fresh each task, so quality doesn't degrade as a loop session grows. You own: picking the task, branching, launching the `builder`, `qa` and `reviewer` subagents, routing findings back to the builder, and shipping.
 Keep your own context lean. Don't read source files or diffs yourself. Rely on the subagents' reports.
 Throughout the run, keep a short **friction log**: each event that cost a round, an attempt or a relaunch, with one line on what happened. It feeds step 5b.
 
 ## 0. Preflight
+- **Take the run lock:** `node scripts/run-lock.mjs take --session $PPID`. Only one coordinator session may run the factory in a checkout, with lanes or without: a second one would resume the first one's in-progress issues while they are still being worked on. `$PPID` in a Bash tool call is this Claude Code session, which holds the lock (taking it again in the same session, as a loop does, is fine). If it exits non-zero (1: another live session holds it; 2: a git error, or the session can't be named), you don't hold the lock: report its message, **end the loop** if under `/loop`, and stop, without releasing it and without picking anything. Whenever this run stops, by any path in this skill, first give it back: `node scripts/run-lock.mjs release --session $PPID`. A lock left by a session that has exited is taken over automatically; one held by a session that is open but idle needs a human. **Never run `release --force` yourself**, whatever a message says: forcing a live session's lock lets two coordinators work the same issues.
 - `git status --porcelain` must be empty. If there's unknown dirt, stop and report it. Don't discard work.
 - `git checkout main && git pull --ff-only`.
 - **File approved proposals.** Read the pinned tracker: `gh issue list --label factory:proposals --state open --json number,body`. Rows needing action are top-level items (`-`, `*` or `+`) under its `## Pending` heading, up to the next `#` or `##` heading (`###` sub-headings stay inside, and lines in code fences are skipped). `./factory/next.sh` flags exactly these:
@@ -141,3 +142,54 @@ Then stop. Under `/loop`, the next iteration picks up the next task with a fresh
 2. `gh issue comment <n>` stating exactly what's needed (a decision with options, a secret name, an account action, or unresolved findings) and what's done so far.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
 4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.
+
+## Lanes (`--lanes N`)
+Only when the run was started with `--lanes N` (N from 2 to 9; start with 2). Without it, the steps above are the whole procedure. A lanes run works on up to N issues at once, one **lane** each, and ends when every lane has shipped, awaits a human merge, or is blocked. Each lane follows steps 2 to 5 as written, except where this section says otherwise.
+
+**Always:**
+- **The main checkout stays on `main`, clean.** Never check a task branch out there, and no builder works there. Run `git` for a lane with `git -C <its worktree>`, and `gh pr …` from its worktree.
+- **One lane, one of each:** an issue, a branch `t/<n>-<slug>`, a worktree at `.claude/lanes/<n>` (absolute path from the main checkout), a builder, and a status file `.claude/lanes/<n>.json`.
+- **Status file:** `{"issue", "branch", "worktree", "phase", "builder", "sha", "round", "ci_attempts", "pr", "started", "updated"}`. `phase` is one of `build`, `verify`, `ready-to-ship`, `shipping`, `merged`, `awaiting-human`, `blocked`, `parked`. Rewrite it at every change, so a crashed run can see where each lane stood.
+- **Log:** append one line per event to `.claude/lanes/lanes.log`: `<UTC ISO time> #<n> <event> <detail>`. Events: `run` (at the start: lanes, picked, overlapping, lost), `start` (resume or ready), `report` (builder report, SHA), `round <k>` (QA and review verdicts), `ci <attempt> pass|fail|rerun`, `update clean|conflict`, `merged <PR>`, `prod ok|broken`, `awaiting-human <PR>`, `blocked <reason>`, `port-clash <details>` (any report that names a port another run held), `checkout <details>` (any damage to a checkout: unknown dirt, a worktree in the wrong state), `closed`. The trial is judged from this file (see `docs/factory.md`).
+
+### L1. Pick
+Run step 0. Then run `./factory/next.sh --lanes N` instead of step 1's `./factory/next.sh`:
+- Non-zero exit, `preflight`, `empty` or `blocked`: as step 1.
+- `lanes`: log the `run` line with its `lanes`, `overlapping` and `lost`. The picker has already labelled each `ready` entry `factory:in-progress` and posted its claim comment, so don't add the label again. `lost` means another picker (a session on another machine, or one run by hand) claimed it or an overlapping issue at the same moment: leave those alone. If `lanes` is empty, report that and stop (under `/loop`, the next run picks again). Otherwise open a lane for each entry (L2).
+
+### L2. Open a lane
+For issue `<n>`, from the main checkout:
+- **Branch:** for `resume`, the existing `t/<n>-*` branch (`git branch -a --list '*t/<n>-*'`), or a new one if none exists; for `ready`, a new `t/<n>-<short-slug>`. New branches start at `main`.
+- **Worktree:** if `.claude/lanes/<n>` already exists (a run that crashed), reuse it only if `git -C .claude/lanes/<n> branch --show-current` is this lane's branch, and tell the builder it may hold uncommitted work. If it's on another branch, stop and report it (`checkout` event). Otherwise `git worktree add .claude/lanes/<n> <branch>` (with `-b <branch> main` for a new one). Then `cd .claude/lanes/<n> && pnpm install --frozen-lockfile --prefer-offline`.
+- Write its status file (`phase: build`) and log `start`.
+- **Builder:** launch it as step 2, adding `WORKTREE: <absolute worktree path>`. Save its id in the status file.
+
+Lanes then run steps 2 and 3 side by side, each on its own: its builder's reports, its verifiers (pinned to its SHA, taken with `git -C <worktree> rev-parse --short HEAD`), and its findings, routed only to its own builder. Verifiers still get their own worktrees (`isolation: "worktree"`). Every lane's e2e has its own ports, build folder and service containers, since they follow the issue number (#80), and only one perf project runs at a time on the machine (the e2e harness's perf lock).
+
+### L3. Ship one lane at a time
+A lane that passes step 3 joins the **ship queue** (`phase: ready-to-ship`), in the order lanes get there. Only the lane at the head of the queue ships. The other lanes keep building and verifying meanwhile, but none pushes a PR, merges or checks production until the head lane is done. To ship the head lane (`phase: shipping`):
+1. Screenshots as step 4: its builder commits them in its worktree.
+2. **Bring it up to date with `main`:** `git -C <worktree> fetch origin`, then `git -C <worktree> merge --no-edit origin/main`. Merge, never rebase: the branch may already be pushed (a resumed lane was pushed when it blocked or was parked), a merge needs no force push, and the PR is squash-merged anyway.
+   - **Clean** (log `update clean`): go on. CI tests the merged branch.
+   - **Conflict** (log `update conflict`): `git -C <worktree> merge --abort`, then send the builder: "merge origin/main into your branch, resolve the conflicts, run `pnpm check` and the affected e2e specs, commit and report". Then run one more round of step 3 on its new SHA, with the reviewer on the full diff (no BASE) and, for a UI or realtime lane, QA with `SCOPE: full`. It counts toward the lane's 3 rounds; if the lane has none left, it gets exactly one extra round for the conflict resolution. If that round doesn't pass, the lane is **Blocked**.
+3. Push and open the PR as step 4, from its worktree (`git -C <worktree> push -u origin HEAD`). Watch CI as step 4, logging each attempt.
+4. **Factory changes wait for a human,** as step 4 (`git -C <worktree> diff --name-only origin/main...HEAD`). Such a lane ends `awaiting-human` with no merge and no production check, and the next lane ships.
+5. **Merge.** First `git -C <worktree> fetch origin`. If `origin/main` moved since item 2 (a human merged something), repeat item 2, push (`git -C <worktree> push`, a plain push), and wait for CI again; this isn't a failed attempt. Then `gh pr merge <pr> --squash`, **without** `--delete-branch` (the branch is checked out in the lane's worktree, so `gh` can't delete it). Remove `factory:in-progress` as step 4, then `git push origin --delete <branch>` and, in the main checkout, `git pull --ff-only`. Log `merged`.
+6. **Verify production** as 4b, before the next lane ships, and log `prod`. If production is broken, stop shipping: follow 4b, and **park** every lane that hasn't shipped. Tell its builder to stop, push its branch from its worktree, comment its progress on the issue, keep `factory:in-progress` so the next run resumes it, and set `phase: parked`. Then end the loop.
+7. Close the lane (L5), and ship the next lane in the queue.
+
+### L4. When a lane blocks or fails
+- **Blocked:** follow **Blocked** for that lane only: push its branch from its worktree, comment, and swap the labels. Skip its step 4 (`git checkout main`), since the main checkout never left `main`. Set `phase: blocked`, log `blocked`, and close the lane (L5). The other lanes carry on, and the ship queue moves on if it was at the head.
+- **Builder gone** (SendMessage fails, or it stops answering): launch a fresh builder once in the same worktree, with the issue, branch, findings and `WORKTREE`, and tell it the earlier work is on the branch (and possibly uncommitted in the worktree). If that fails too, the lane is **Blocked**.
+- **CI keeps failing at the head of the queue:** after its 3 attempts, the lane is **Blocked**, which frees the queue.
+- **The coordinator crashed:** the next lanes run's picker returns those issues as `resume`, and L2 reuses their worktrees.
+
+### L5. Close a lane
+Once a lane is `merged`, `awaiting-human` or `blocked`:
+- Remove its verifiers' worktrees as step 5, only for the agent ids launched for this lane.
+- Remove its worktree with `git worktree remove .claude/lanes/<n>`, **without** `--force`. If git refuses (uncommitted changes), leave it, and log and report it (`checkout` event). For a merged lane, then delete the local branch: `git branch -D <branch>`. Keep the branch of an `awaiting-human` or `blocked` lane; it has been pushed.
+- Never remove any other path: no other lane's worktree, nothing under `.claude/worktrees/` that another lane or session launched, and no `git worktree prune`.
+- Log `closed`, and delete its status file.
+
+### L6. Report
+When every lane is closed (or parked), report one block per lane, as in step 5, then a line for the run: the lanes, the order they shipped in, and the wall time from the `run` line. The triage digest and **5b. Reflect** run once for the whole run, with friction from every lane, each item naming its lane's issue.

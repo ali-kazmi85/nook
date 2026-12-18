@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /** The config's type, from Playwright as `apps/web` resolves it. */
@@ -202,5 +203,30 @@ describe("Playwright config: local servers are only ever this run's own (#167)",
   it('has no local servers for a deployed target', async () => {
     const config = await loadConfig({ E2E_BASE_URL: 'http://localhost:21679' });
     expect(config.webServer).toEqual([]);
+  });
+});
+
+describe('Playwright config: one perf spec at a time on this machine (#163)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('runs perf alone, after every other project', async () => {
+    for (const env of [{}, { CI: 'true' }]) {
+      const perf = (await loadConfig(env)).projects?.find((p) => p.name === 'perf');
+      expect(perf).toMatchObject({
+        dependencies: ['chromium', 'webkit', 'acceptance', 'gateway', 'gateway-webkit'],
+        workers: 1,
+      });
+    }
+  });
+
+  it('has every perf spec hold the perf lock, whatever projects a run selects', () => {
+    const e2e = new URL('../apps/web/e2e/', import.meta.url);
+    const specs = readdirSync(e2e).filter((f) => f.endsWith('.perf.spec.ts'));
+    expect(specs.length).toBeGreaterThan(0);
+    for (const spec of specs) {
+      expect(readFileSync(new URL(spec, e2e), 'utf8'), spec).toMatch(/^usePerfLock\(\);$/m);
+    }
   });
 });

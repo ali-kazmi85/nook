@@ -14,8 +14,9 @@ export default tseslint.config(
       '**/playwright-report/',
       '**/test-results/',
       '**/*-results/',
-      // Verifier agents' worktrees: their own checkouts, never this tree's code.
+      // Verifier agents' and lanes' worktrees: their own checkouts, never this tree's code.
       '.claude/worktrees/',
+      '.claude/lanes/',
     ],
   },
   js.configs.recommended,

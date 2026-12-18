@@ -97,6 +97,8 @@ const localProjects: PlaywrightTestConfig['projects'] = [
     workers: 1,
   },
   // Frame-rate tests run alone, after everything else, so other tests can't steal CPU.
+  // Each perf spec also holds a machine-wide lock (e2e/perfLock.ts), so only one run's
+  // perf tests measure at a time (#163).
   {
     name: 'perf',
     use: { ...devices['Desktop Chrome'] },

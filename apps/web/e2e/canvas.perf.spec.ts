@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { NewBoardObject } from '@nook/shared';
+import { usePerfLock } from './perfLock';
 import { stubGateway } from './syncStub';
 
 /**
@@ -126,6 +127,8 @@ function measurePan(page: Page): Promise<Sample> {
     };
   }, FRAMES);
 }
+
+usePerfLock();
 
 test('pans at 60 FPS with 1,000 objects', async ({ page }, testInfo) => {
   test.slow();
