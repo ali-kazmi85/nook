@@ -13,15 +13,18 @@ Throughout the run, keep a short **friction log**: each event that cost a round,
 ## 0. Preflight
 - `git status --porcelain` must be empty. If there's unknown dirt, stop and report it. Don't discard work.
 - `git checkout main && git pull --ff-only`.
-- **File approved proposals.** Read the pinned tracker: `gh issue list --label factory:proposals --state open --json number,body`. For each ticked row (`- [x] **R<id>** …`) under *Pending*:
-  - `gh issue create --label factory,factory:p<n>[,area:factory] --title "<title>" --body …`. Use the `→ p<n>` override if the line has one, otherwise the suggested priority. Add `area:factory` for `process` items. The body says `**Depends on:** none`, what to change, the evidence sub-bullets, and acceptance criteria that would show the friction is gone. End it with `From proposal R<id> in #<tracker>.`
-  - Remove the row from *Pending*.
-  - Move any row whose title is struck through (`~~…~~`) to *Rejected*, keeping just its id and title.
+- **File approved proposals.** Read the pinned tracker: `gh issue list --label factory:proposals --state open --json number,body`. Rows needing action are top-level items (`-`, `*` or `+`) under its `## Pending` heading, up to the next `#` or `##` heading (`###` sub-headings and code fences stay inside). `./factory/next.sh` flags exactly these:
+  - **approved:** ticked, `[x]` or `[X]`: `- [x] **R<id>** …`;
+  - **rejected:** unticked, with the whole row struck (`- [ ] ~~**R<id>** …~~`) or its title, the last field, struck (`… · ~~title~~`, optionally followed by `→ p<n>`). `~~` anywhere else in the row doesn't count.
+
+  Then:
+  - For each approved row, `gh issue create --label factory,factory:p<n>[,area:factory] --title "<title>" --body …`. Use the `→ p<n>` override if the line has one, otherwise the suggested priority. Add `area:factory` for `process` items. The body says `**Depends on:** none`, what to change, the evidence sub-bullets, and acceptance criteria that would show the friction is gone. End it with `From proposal R<id> in #<tracker>.` Then remove the row from *Pending*.
+  - Move each rejected row to *Rejected*, keeping just its id and title.
   - Write the body back once (`gh issue edit <tracker> --body-file …`), and list the filed issues in the run report.
 
 ## 1. Pick the task
-Run `./factory/next.sh` and act on `status`. If it exits non-zero (it couldn't read the proposals tracker), stop and report its message. For `resume` and `ready`, also note `criteria`: `false` means the picker found no acceptance-criteria section in the issue body. It's a hint for the builder, which makes the final call (step 2).
-- `preflight` → the tracker has ticked or struck-through `rows` awaiting step 0. Run step 0's **File approved proposals**, then run `./factory/next.sh` again. If it still returns `preflight` for the same rows, go to **Blocked** with the tracker issue.
+Run `./factory/next.sh` and act on `status`. If it exits non-zero (it couldn't read the proposals tracker, or the tracker has no `## Pending` heading), report its message, **end the loop** if under `/loop`, and stop. For `resume` and `ready`, also note `criteria`: `false` means the picker found no acceptance-criteria section in the issue body. It's a hint for the builder, which makes the final call (step 2).
+- `preflight` → the tracker has `rows` awaiting step 0. Run all of step 0, then `./factory/next.sh` again. If it still returns `preflight`, filing failed: comment once on the tracker naming the rows and why, report it, **end the loop** if under `/loop`, and stop.
 - `resume` → find the existing branch `t/<n>-*` (`git branch -a --list '*t/<n>-*'`) and check it out, or create one if none exists. Read the issue comments for progress notes to pass to the builder.
 - `ready` → `gh issue edit <n> --add-label factory:in-progress`, then `git checkout -b t/<n>-<short-slug>`.
 - `empty` → report "Backlog complete". If under `/loop`, **end the loop**. Stop.
