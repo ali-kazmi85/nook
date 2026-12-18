@@ -36,6 +36,7 @@ import {
   updateFrame,
 } from './protocol';
 import type { BoardState } from '../db/repository';
+import { SocketOutbox } from './outbox';
 import type { BoardRef, BoardStore } from './store';
 
 export type GatewayLog = (event: Record<string, unknown>) => void;
@@ -115,6 +116,7 @@ export class Room {
   /** Awareness client ids each socket has announced, removed when it leaves. */
   private readonly controlled = new Map<WebSocket, Set<number>>();
   private readonly resyncs = new WeakMap<WebSocket, number>();
+  private readonly outbox: SocketOutbox;
   private doc: Y.Doc | null = null;
   private loading: Promise<Y.Doc> | null = null;
   /** Bus updates that arrived while the doc was loading. */
@@ -132,6 +134,7 @@ export class Room {
 
   constructor(ctx: RoomContext) {
     this.ctx = ctx;
+    this.outbox = new SocketOutbox(ctx.maxBufferedBytes);
     this.channel = boardChannel(ctx.board.id);
     this.awareness.setLocalState(null);
     this.awareness.on('update', this.onAwarenessUpdate);
@@ -389,16 +392,28 @@ export class Room {
   }
 
   private async answerSyncStep1(ws: WebSocket, stateVector: Uint8Array): Promise<void> {
-    const doc = await this.ready().catch(() => null);
-    if (!doc) return;
-    let diff: Uint8Array;
-    try {
-      diff = Y.encodeStateAsUpdate(doc, stateVector);
-    } catch {
-      ws.close(SyncCloseCode.invalidMessage, 'invalid state vector');
+    // Each answer encodes and sends up to the whole board: one at a time per socket, and
+    // only a few a minute (#24).
+    if (!this.outbox.beginStep1(ws)) {
+      this.log({ event: 'ws_rate_limited', reason: 'sync_step1' });
+      ws.close(SyncCloseCode.rateLimited, 'rate limited');
       return;
     }
-    this.send(ws, syncStep2Frame(diff));
+    const doc = await this.ready().catch(() => null);
+    let diff: Uint8Array | null = null;
+    try {
+      if (doc) diff = Y.encodeStateAsUpdate(doc, stateVector);
+    } catch {
+      ws.close(SyncCloseCode.invalidMessage, 'invalid state vector');
+    }
+    if (!diff) {
+      this.outbox.abandonStep1(ws);
+      return;
+    }
+    const frame = syncStep2Frame(diff);
+    if (ws.readyState !== ws.OPEN) return this.outbox.abandonStep1(ws);
+    if (!this.outbox.sendStep2(ws, frame.byteLength)) return this.dropSlow(ws);
+    ws.send(frame, { binary: true });
   }
 
   private async handleUpdate(ws: WebSocket, update: Uint8Array, receivedAt: number) {
@@ -751,13 +766,15 @@ export class Room {
 
   private send(ws: WebSocket, frame: Uint8Array): void {
     if (ws.readyState !== ws.OPEN) return;
-    if (ws.bufferedAmount + frame.byteLength > this.ctx.maxBufferedBytes) {
-      // Don't let one slow receiver grow memory without bound; it re-syncs on reconnect.
-      this.log({ event: 'ws_slow_consumer', buffered: ws.bufferedAmount });
-      ws.close(SyncCloseCode.slowConsumer, 'slow consumer');
-      return;
-    }
+    // The cap leaves out a sync step 2 still in flight (`SocketOutbox`, #24).
+    if (!this.outbox.send(ws, frame.byteLength)) return this.dropSlow(ws);
     ws.send(frame, { binary: true });
+  }
+
+  /** Don't let one slow receiver grow memory without bound; it re-syncs on reconnect. */
+  private dropSlow(ws: WebSocket): void {
+    this.log({ event: 'ws_slow_consumer', buffered: ws.bufferedAmount });
+    ws.close(SyncCloseCode.slowConsumer, 'slow consumer');
   }
 
   /** Stored updates the store skipped because they don't parse (ADR-004). */

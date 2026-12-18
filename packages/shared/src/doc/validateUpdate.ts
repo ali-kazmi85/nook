@@ -1,5 +1,11 @@
 import * as Y from 'yjs';
-import { MAX_MESSAGE_BYTES, MAX_OBJECTS, MAX_SNAPSHOT_BYTES, MAX_TEXT_LENGTH } from './limits';
+import {
+  MAX_MESSAGE_BYTES,
+  MAX_OBJECTS,
+  MAX_SNAPSHOT_BYTES,
+  MAX_STROKE_POINTS,
+  MAX_TEXT_LENGTH,
+} from './limits';
 import { getObjectsMap, META_KEY, OBJECTS_KEY, parseObjectMap } from './read';
 
 export type DocUpdateError =
@@ -8,6 +14,8 @@ export type DocUpdateError =
   | 'missing-deps'
   | 'unknown-root'
   | 'invalid-object'
+  | 'text-too-long'
+  | 'too-many-points'
   | 'invalid-meta'
   | 'too-many-objects'
   | 'board-too-large';
@@ -20,6 +28,26 @@ function isMetaValue(value: unknown): boolean {
   if (typeof value === 'string') return value.length <= MAX_TEXT_LENGTH;
   if (typeof value === 'number') return Number.isFinite(value);
   return typeof value === 'boolean';
+}
+
+/**
+ * Why an object failed the schema, when the cause is one of the ADR-007 limits:
+ * more than 10,000 characters of text, or more than 2,000 points (or pressure
+ * values). Anything else is `invalid-object`.
+ */
+function objectError(map: unknown): DocUpdateError {
+  if (!(map instanceof Y.Map)) return 'invalid-object';
+  const text: unknown = map.get('text');
+  if (text instanceof Y.Text && text.length > MAX_TEXT_LENGTH) return 'text-too-long';
+  const points: unknown = map.get('points');
+  const pressure: unknown = map.get('pressure');
+  if (
+    (Array.isArray(points) && points.length > MAX_STROKE_POINTS * 2) ||
+    (Array.isArray(pressure) && pressure.length > MAX_STROKE_POINTS)
+  ) {
+    return 'too-many-points';
+  }
+  return 'invalid-object';
 }
 
 export interface ApplyValidatedUpdateOptions {
@@ -78,7 +106,7 @@ export function applyValidatedUpdate(
   for (const id of touched) {
     const map = objects.get(id);
     if (map !== undefined && !parseObjectMap(id, map)) {
-      return { ok: false, reason: 'invalid-object' };
+      return { ok: false, reason: objectError(map) };
     }
   }
   if (![...meta.values()].every(isMetaValue)) return { ok: false, reason: 'invalid-meta' };

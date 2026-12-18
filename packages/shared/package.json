@@ -3,9 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./src/jitless.ts"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./jitless": "./src/jitless.ts",
+    "./test-fixtures": "./src/doc/testFixtures.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."

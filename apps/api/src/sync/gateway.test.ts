@@ -25,7 +25,7 @@ import {
   parseSyncSlug,
   type GatewayOptions,
 } from './gateway';
-import { awarenessFrame, decodeFrame, updateFrame } from './protocol';
+import { awarenessFrame, decodeFrame, syncStep1Frame, updateFrame } from './protocol';
 import { MAX_RESYNCS } from './room';
 
 const quiet = () => undefined;
@@ -247,10 +247,14 @@ describe('sync gateway', () => {
       messageBudget: { ...DEFAULT_MESSAGE_BUDGET, messages: 5, messagesPerSecond: 1 },
     });
     const raw = await connect(`${(await server).url}/api/sync/room`);
+    let closed: { code: number; reason: string } | undefined;
+    void raw.closed.then((close) => (closed = close));
 
     for (let i = 0; i < 10; i++) raw.ws.send(HEARTBEAT_FRAME);
 
-    expect(await raw.closed).toEqual({ code: SyncCloseCode.rateLimited, reason: 'rate limited' });
+    await expect
+      .poll(() => closed, { timeout: 3_000 })
+      .toEqual({ code: SyncCloseCode.rateLimited, reason: 'rate limited' });
   });
 
   it('gives awareness its own, tighter budget than other frames', async () => {
@@ -467,6 +471,34 @@ describe('sync gateway', () => {
     expect((await slow.closed).code).toBe(SyncCloseCode.slowConsumer);
     expect(sender.ws?.readyState).toBe(WebSocket.OPEN);
     expect(fast.ws?.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('sends a joiner a board larger than the buffer cap, since nothing is queued yet (#24)', async () => {
+    const { store, board, server } = setup({ maxBufferedBytes: 64 * 1024 });
+    const seed = new Y.Doc();
+    for (let i = 0; i < 20; i++) addNote(seed, `${i}${'x'.repeat(9_000)}`);
+    await store.append(board.id, Y.encodeStateAsUpdate(seed), 'seed');
+
+    const late = client();
+    void late.connect(`${(await server).url}/api/sync/room`);
+
+    await expect.poll(() => noteTexts(late.doc).length, { timeout: 3_000 }).toBe(20);
+    expect(late.closes).toEqual([]);
+  });
+
+  it('closes with 4429 a socket asking for the board again while its answer is on the way (#24)', async () => {
+    const { server } = setup();
+    const raw = await connect(`${(await server).url}/api/sync/room`);
+    let closed: { code: number; reason: string } | undefined;
+    void raw.closed.then((close) => (closed = close));
+
+    const empty = syncStep1Frame(Y.encodeStateVector(new Y.Doc()));
+    raw.ws.send(empty);
+    raw.ws.send(empty);
+
+    await expect
+      .poll(() => closed, { timeout: 3_000 })
+      .toEqual({ code: SyncCloseCode.rateLimited, reason: 'rate limited' });
   });
 
   it('subscribes to board:<id> once and unsubscribes when the last socket leaves', async () => {

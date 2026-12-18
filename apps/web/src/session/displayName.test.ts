@@ -35,6 +35,16 @@ describe('display name storage', () => {
     expect(loadSessionDisplayName({ session: new BrokenStorage(), local: undefined })).toBe('');
   });
 
+  it('treats a stored session name that fails display-name validation as none (#24)', () => {
+    const stores = { session: new MemoryStorage(), local: new MemoryStorage() };
+    for (const bad of ['x'.repeat(33), ' Ali', 'A\u202Eli', 'Ali\u0007', '   ']) {
+      stores.session.setItem(DISPLAY_NAME_KEY, bad);
+      expect(loadSessionDisplayName(stores), JSON.stringify(bad)).toBe('');
+    }
+    stores.session.setItem(DISPLAY_NAME_KEY, '<b>Ali</b>');
+    expect(loadSessionDisplayName(stores)).toBe('<b>Ali</b>');
+  });
+
   it('returns an empty name when nothing is stored', () => {
     expect(loadDisplayName({ session: new MemoryStorage(), local: new MemoryStorage() })).toBe('');
   });

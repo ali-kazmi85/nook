@@ -84,6 +84,11 @@ export interface BoardCanvasProps {
   selfId?: string | null;
   /** Show the zoom controls and take zoom shortcuts (the board is open and joined). */
   interactive: boolean;
+  /**
+   * The board takes changes: tools, selection and the text editor. False while it is
+   * read-only (ADR-007), when only panning and zooming work.
+   */
+  editable?: boolean;
   /** The active tool: sets the canvas cursor and gets the canvas's pointer events. */
   tool?: ToolId;
   onToolChange?(tool: ToolId): void;
@@ -137,6 +142,7 @@ export function BoardCanvas({
   awareness,
   selfId = null,
   interactive,
+  editable = true,
   tool = DEFAULT_TOOL,
   onToolChange = ignore,
   editingId = null,
@@ -155,7 +161,8 @@ export function BoardCanvas({
     (error: BoardDocError) => toast.show(boardDocErrorMessage(error), { tone: 'error' }),
     [toast],
   );
-  const selecting = interactive && tool === 'select';
+  const canEdit = interactive && editable;
+  const selecting = canEdit && tool === 'select';
   const { selection, select } = useSelection({
     doc,
     objects,
@@ -191,7 +198,7 @@ export function BoardCanvas({
   useCursorPresence(interactive ? element : null, camera, awareness);
   useSelectionPresence(awareness, selection, editingId);
   const remoteSelections = useRemoteSelections(awareness, selfId);
-  useToolPointer(interactive ? element : null, {
+  useToolPointer(canEdit ? element : null, {
     camera,
     tool,
     spaceHeld,
@@ -326,7 +333,7 @@ export function BoardCanvas({
           </Layer>
           <DraftLayer camera={camera} draft={draft} remote={remote} shape={shapeDraft} />
           <RemoteSelectionLayer camera={camera} outlines={outlines} />
-          {interactive && (
+          {canEdit && (
             <SelectionLayer
               doc={doc}
               camera={camera}
@@ -341,7 +348,7 @@ export function BoardCanvas({
       )}
       {/* Under this participant's own toolbar and editor. */}
       <RemoteEditingTags camera={camera} edits={edits} />
-      {interactive && size && selected.length > 0 && !marquee && !preview && (
+      {canEdit && size && selected.length > 0 && !marquee && !preview && (
         <SelectionToolbar
           doc={doc}
           camera={camera}
@@ -351,7 +358,7 @@ export function BoardCanvas({
           onError={showError}
         />
       )}
-      {interactive && editing && (
+      {canEdit && editing && (
         <TextEditor
           doc={doc}
           object={editing}
