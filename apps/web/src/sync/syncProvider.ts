@@ -201,14 +201,14 @@ export class SyncProvider {
     const socket = this.options.createSocket(this.options.url);
     socket.binaryType = 'arraybuffer';
     this.socket = socket;
-    const uploads = new UploadQueue(({ update, step2 }: Upload) => {
-      if (socket.readyState !== OPEN) return;
+    // Only fed once the socket is open, and cleared when it's dropped (`detach`).
+    const uploads = new UploadQueue(({ update, step2 }: Upload) =>
       socket.send(
         frame(SyncMessage.sync, (e) =>
           step2 ? writeSyncStep2(e, update) : syncProtocol.writeUpdate(e, update),
         ),
-      );
-    });
+      ),
+    );
     this.uploads = uploads;
 
     let stopHeartbeat: () => void = () => undefined;
