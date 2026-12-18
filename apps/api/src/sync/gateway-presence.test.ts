@@ -747,7 +747,7 @@ describe('Room presence timeouts (#98)', () => {
     const ref = store.addBoard('room');
     const bus = createMemoryBus();
     const frames: Uint8Array[] = [];
-    let unsubscribed = () => undefined as void;
+    let unsubscribed: () => void = () => undefined;
     const gated: Bus = {
       ...bus,
       async subscribe(channel, handler, onResubscribed) {
