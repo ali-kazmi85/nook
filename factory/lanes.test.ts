@@ -845,3 +845,400 @@ describe.concurrent('next.sh --lanes over generated backlogs', { timeout: 60_000
     expect(raced).toBeGreaterThanOrEqual(SEEDS / 8);
   });
 });
+
+// Refills (#192): `--lanes N --holding A,B,…` picks for the lanes a run has free while its
+// other lanes still hold issues A, B, …
+describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, () => {
+  const refill = async (id: string, n: number, held: string): Promise<Lanes> => {
+    const run = await pick(id, ['--lanes', String(n), '--holding', held]);
+    expect(run.code, run.stderr).toBe(0);
+    return JSON.parse(run.stdout);
+  };
+  const writes = (s: State) => s.calls.filter((c) => c[0] === 'issue' && c[1] !== 'list');
+
+  it.each([
+    [['--lanes', '2', '--holding']],
+    [['--lanes', '2', '--holding', '']],
+    [['--lanes', '2', '--holding', ',']],
+    [['--lanes', '3', '--holding', '3,']],
+    [['--lanes', '3', '--holding', ',3']],
+    [['--lanes', '3', '--holding', '3,,5']],
+    [['--lanes', '3', '--holding', '3,3']],
+    [['--lanes', '4', '--holding', '3,5,3']],
+    [['--lanes', '2', '--holding', 'x']],
+    [['--lanes', '2', '--holding', '3x']],
+    [['--lanes', '2', '--holding', '-3']],
+    [['--lanes', '2', '--holding', '+3']],
+    [['--lanes', '2', '--holding', '0']],
+    [['--lanes', '2', '--holding', '03']],
+    [['--lanes', '2', '--holding', '3.0']],
+    [['--lanes', '2', '--holding', '12345678']],
+    [['--lanes', '2', '--holding', ' 3']],
+    [['--lanes', '2', '--holding', '3 ']],
+    [['--lanes', '3', '--holding', '3, 5']],
+    [['--lanes', '3', '--holding', '3 5']],
+    [['--lanes', '2', '--holding', '3\n']],
+    [['--lanes', '3', '--holding', '3\n5']],
+    [['--lanes', '2', '--holding', '#3']],
+    [['--lanes', '2', '--holding', '３']],
+    [['--lanes', '2', '--holding', '$(echo 3)']],
+    [['--lanes', '2', '--holding', '`echo 3`']],
+    [['--lanes', '2', '--holding', '3;true']],
+    [['--lanes', '2', '--holding', '*']],
+    [['--lanes', '2', '--holding=3']],
+    [['--lanes', '2', '--hold', '3']],
+    [['--holding', '3', '--lanes', '2']],
+    [['--holding', '3']],
+    [['--lanes', '2', '--holding', '3', '--holding', '5']],
+    [['--lanes', '2', '--holding', '3', 'extra']],
+    [['--lanes', '1', '--holding', '3']],
+    [['--lanes', '2', '--holding', '3,5']],
+    [['--lanes', '3', '--holding', '3,5,7']],
+    [['--lanes', '9', '--holding', '1,2,3,4,5,6,7,8,9']],
+  ])('refuses %j before calling gh', async (args) => {
+    const dir = repo({ issues: [{ number: 3, labels: ['area:web', ip] }] });
+    const run = await pick(dir, args);
+    expect(run.code).toBe(2);
+    expect(run.stdout).toBe('');
+    expect(run.stderr).toContain('usage: next.sh [--lanes N]');
+    expect(run.stderr).toContain('next.sh --lanes N --holding A,B,…');
+    expect(readState(dir).calls).toEqual([]);
+  });
+
+  it('accepts up to N-1 held issues, each up to seven digits', async () => {
+    const big = 1234567;
+    const held = [3, 5, 7, 9, 11, 13, 15, big];
+    const dir = repo({
+      issues: held.map((number, i) => ({ number, labels: [`area:a${i}`, ip] })),
+    });
+    const got = await refill(dir, 9, held.join(','));
+    expect(got).toEqual({ status: 'lanes', lanes: [], overlapping: [], lost: [] });
+  });
+
+  it('a lane that finishes gets a new issue that overlaps no held one, while the held issue is never resumed', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:web', 'factory:p1'] },
+        { number: 5, labels: ['area:api'] },
+        { number: 7, labels: ['area:qa'] },
+      ],
+    });
+    const got = await refill(dir, 2, '3');
+    expect(numbers(got)).toEqual(['5']);
+    expect(got.overlapping).toEqual([4]);
+    const s = readState(dir);
+    expect(labelsOf(s, 5)).toContain(ip);
+    expect(claimsOn(s, 5)[0]?.body).toMatch(
+      /^<!-- factory-claim:[\w-]+ -->\nClaimed for lane 2 of 2 by `next.sh --lanes 2 --holding 3`\.$/,
+    );
+    // The held issue is left exactly as it was: no comment, no label change.
+    expect(s.comments[3]).toBeUndefined();
+    expect(writes(s).filter((c) => c[2] === '3')).toEqual([]);
+  });
+
+  it('fills every free lane: N less the held ones', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 5, labels: ['area:api'] },
+        { number: 7, labels: ['area:qa'] },
+        { number: 9, labels: ['area:perf'] },
+      ],
+    });
+    const got = await refill(dir, 3, '3');
+    expect(numbers(got)).toEqual(['5', '7']);
+    const s = readState(dir);
+    expect(claimsOn(s, 5)[0]?.body).toContain('lane 2 of 3');
+    expect(claimsOn(s, 7)[0]?.body).toContain('lane 3 of 3');
+    expect(labelsOf(s, 9)).not.toContain(ip);
+  });
+
+  it('a refill while a crashed lane resumes: the unheld in-progress issue resumes, the held one never', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:api', ip] },
+        { number: 5, labels: ['area:qa'] },
+      ],
+    });
+    expect(numbers(await refill(dir, 2, '3'))).toEqual(['resume:4']);
+    expect(numbers(await refill(repo({ issues: readState(dir).issues }), 3, '4'))).toEqual([
+      'resume:3',
+      '5',
+    ]);
+  });
+
+  it('an unheld in-progress issue not resumed (no lane left) still holds its area', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:api', ip] },
+        { number: 6, labels: ['area:qa', ip] },
+        { number: 5, labels: ['area:qa'] },
+      ],
+    });
+    const got = await refill(dir, 2, '3');
+    expect(numbers(got)).toEqual(['resume:4']);
+    expect(writes(readState(dir))).toEqual([]);
+  });
+
+  it.each([
+    ['area:factory', ['area:factory', ip]],
+    ['area:factory with another area', ['area:factory', 'area:web', ip]],
+    ['no area', [ip]],
+  ])('a held issue that runs alone (%s) leaves the free lane empty', async (_name, labels) => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels },
+        { number: 5, labels: ['area:api'] },
+        { number: 7, labels: ['area:qa'] },
+      ],
+    });
+    expect(await refill(dir, 3, '3')).toEqual({
+      status: 'lanes',
+      lanes: [],
+      overlapping: [5, 7],
+      lost: [],
+    });
+    expect(writes(readState(dir))).toEqual([]);
+  });
+
+  it('an issue that runs alone never joins a held lane', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:factory', 'factory:p1'] },
+        { number: 6, labels: [] },
+        { number: 1203, labels: ['area:api'] },
+        { number: 5, labels: ['area:api', 'factory:p3'] },
+      ],
+    });
+    const got = await refill(dir, 2, '3');
+    expect(numbers(got)).toEqual(['5']);
+    expect(got.overlapping).toEqual([4, 6, 1203]);
+  });
+
+  it('a held issue claimed by another picker is still ours: no claim, release or label change on it', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 5, labels: ['area:api'] },
+      ],
+      comments: {
+        3: [{ id: 995, created_at: at(995), body: '<!-- factory-claim:other-1 -->\nClaimed' }],
+      },
+    });
+    const got = await refill(dir, 2, '3');
+    expect(numbers(got)).toEqual(['5']);
+    const s = readState(dir);
+    expect(s.comments[3]).toHaveLength(1);
+    expect(labelsOf(s, 3)).toEqual(['area:web', ip]);
+  });
+
+  it.each([
+    [
+      'closed',
+      [{ number: 5, labels: ['area:api'] }],
+      '100',
+      "held issue #100 isn't open (closed, or not a factory issue)",
+    ],
+    [
+      'unknown',
+      [{ number: 5, labels: ['area:api'] }],
+      '42',
+      "held issue #42 isn't open (closed, or not a factory issue)",
+    ],
+    [
+      'open but not in progress',
+      [
+        { number: 3, labels: ['area:web'] },
+        { number: 5, labels: ['area:api'] },
+      ],
+      '3',
+      "held issue #3 isn't labelled factory:in-progress",
+    ],
+    [
+      'blocked',
+      [
+        { number: 3, labels: ['area:web', 'factory:blocked'] },
+        { number: 5, labels: ['area:api'] },
+      ],
+      '3',
+      "held issue #3 isn't labelled factory:in-progress",
+    ],
+    [
+      'one of two in progress, the other not',
+      [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:qa'] },
+        { number: 5, labels: ['area:api'] },
+      ],
+      '3,4',
+      "held issue #4 isn't labelled factory:in-progress",
+    ],
+    ['the backlog empty', [], '3', "held issue #3 isn't open (closed, or not a factory issue)"],
+  ])(
+    'fails, claiming nothing, when a held issue is %s',
+    async (_name, issues: Issue[], held, message) => {
+      const dir = repo({ issues });
+      const run = await pick(dir, ['--lanes', '3', '--holding', held]);
+      expect(run.code).toBe(1);
+      expect(run.stdout).toBe('');
+      expect(run.stderr).toContain(`next.sh: ${message}; not refilling`);
+      expect(writes(readState(dir))).toEqual([]);
+    },
+  );
+
+  it('returns preflight first, as without --holding', async () => {
+    const tracker = [{ number: 99, body: '## Pending\n\n- [x] **R7** · process · Lanes\n' }];
+    const dir = repo({ issues: [{ number: 3, labels: ['area:web', ip] }], tracker });
+    expect((await pick(dir, ['--lanes', '2', '--holding', '3'])).stdout).toBe(
+      '{"status":"preflight","rows":["R7"]}\n',
+    );
+    expect(writes(readState(dir))).toEqual([]);
+  });
+
+  it('a lost claim on a refill is released naming the refill', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 5, labels: ['area:api'] },
+      ],
+      comments: {
+        5: [{ id: 995, created_at: at(995), body: '<!-- factory-claim:other-1 -->' }],
+      },
+    });
+    const got = await refill(dir, 2, '3');
+    expect(got.lanes).toEqual([]);
+    expect(got.lost).toEqual([5]);
+    expect(releasesOn(readState(dir), 5)[0]?.body).toContain(
+      'Released by `next.sh --lanes 2 --holding 3`: another picker claimed it first.',
+    );
+  });
+
+  // A backlog mid-run: some lanes hold in-progress issues, others closed theirs. More areas
+  // than `backlog`, and fewer issues that run alone, so refills have room to pick.
+  function midRun(seed: number) {
+    const r = rng(seed);
+    const chance = (p: number) => r() < p;
+    const areas = [...AREAS, 'area:qa', 'area:perf', 'area:docs', 'area:shared'];
+    const pool = Array.from({ length: 20 }, (_, i) => i + 1);
+    const picked: number[] = [];
+    for (let count = 4 + Math.floor(r() * 9); picked.length < count; ) {
+      const n = only(pool.splice(Math.floor(r() * pool.length), 1)[0], 'number');
+      picked.push(chance(0.1) ? n + 1200 : n);
+    }
+    const issues: Issue[] = picked.map((number) => {
+      const labels = chance(0.1)
+        ? []
+        : areas.filter((a) => (a === 'area:factory' ? chance(0.05) : chance(0.15)));
+      if (labels.length === 0 && chance(0.8))
+        labels.push(only(areas[Math.floor(r() * areas.length)], 'area'));
+      const prio = ['', 'factory:p1', 'factory:p3'][Math.floor(r() * 3)];
+      if (prio) labels.push(prio);
+      if (chance(0.3)) labels.push(ip);
+      if (chance(0.06)) labels.push('factory:blocked');
+      if (chance(0.06)) labels.push('factory:needs-human-merge');
+      const deps = [...picked, ...CLOSED].filter((d) => d !== number && chance(0.08));
+      const body = deps.length ? `**Depends on:** ${deps.map((d) => `#${d}`).join(', ')}` : '';
+      return { number, labels, body };
+    });
+    const wip = issues.filter((i) => i.labels.includes(ip));
+    const held = wip.filter(() => chance(0.6)).map((i) => i.number);
+    const n = Math.min(9, held.length + 1 + Math.floor(r() * 3));
+    return { issues, held, n };
+  }
+
+  it(`200 seeds × 1–8 held × 2–9 lanes: a refill holds the run's other lanes, resumes only unheld issues, overlaps nothing and fills what it can`, async () => {
+    let filled = 0;
+    let heldAlone = 0;
+    let resumed = 0;
+    await seeds(200, async (seed) => {
+      const { issues, held, n } = midRun(3000 + seed);
+      if (held.length === 0) return;
+      // Shuffled, so the list's order never matters.
+      const list = [...held].sort((x, y) => ((x * 7 + seed) % 13) - ((y * 7 + seed) % 13));
+      const dir = repo({ issues });
+      const run = await pick(dir, ['--lanes', String(n), '--holding', list.join(',')]);
+      const why = `seed ${3000 + seed}, ${n} lanes holding ${list}: ${JSON.stringify(issues)} → ${run.stdout}${run.stderr}`;
+      expect(run.code, why).toBe(0);
+      const got: Lanes = JSON.parse(run.stdout);
+      expect(got.status, why).toBe('lanes');
+      expect(got.lost, why).toEqual([]);
+      const free = n - held.length;
+      expect(got.lanes.length, why).toBeLessThanOrEqual(free);
+      const wip = issues.filter((i) => i.labels.includes(ip));
+      // Unheld in-progress issues resume first, lowest number first; held ones never.
+      const resumes = got.lanes.filter((l) => l.status === 'resume').map((l) => l.number);
+      expect(resumes, why).toEqual(
+        wip
+          .map((i) => i.number)
+          .filter((k) => !held.includes(k))
+          .sort((x, y) => x - y)
+          .slice(0, free),
+      );
+      for (const l of got.lanes) expect(held, why).not.toContain(l.number);
+      const ready = got.lanes
+        .filter((l) => l.status === 'ready')
+        .map((l) => issueOf(issues, l.number));
+      if (ready.length) filled++;
+      if (resumes.length) resumed++;
+      if (held.some((h) => alone(issueOf(issues, h).labels))) heldAlone++;
+      const taken = [...wip, ...ready];
+      for (const p of ready) {
+        expect(eligible(p), why).toBe(true);
+        for (const h of taken)
+          if (h !== p) expect(overlaps(p, h), `${why}: #${p.number} vs #${h.number}`).toBe(false);
+      }
+      // A lane left free means every other startable issue overlaps something taken.
+      if (got.lanes.length < free)
+        for (const e of issues.filter(eligible))
+          if (!ready.includes(e))
+            expect(
+              taken.some((h) => overlaps(e, h)),
+              `${why}: #${e.number}`,
+            ).toBe(true);
+      // Only the ready picks changed: the label and one claim each; held issues untouched.
+      const s = readState(dir);
+      for (const i of issues) {
+        const isReady = ready.includes(i);
+        expect(labelsOf(s, i.number), why).toEqual(isReady ? [...i.labels, ip] : i.labels);
+        expect(claimsOn(s, i.number).length, why).toBe(isReady ? 1 : 0);
+        expect(releasesOn(s, i.number), why).toEqual([]);
+      }
+    });
+    // The generator reaches refills that pick, that resume, and that hold an issue running alone.
+    expect(filled).toBeGreaterThanOrEqual(20);
+    expect(resumed).toBeGreaterThanOrEqual(20);
+    expect(heldAlone).toBeGreaterThanOrEqual(10);
+  });
+
+  it('20 seeds: a refill racing a whole-run picker never holds one issue twice or overlapping issues', async () => {
+    let raced = 0;
+    await seeds(20, async (seed) => {
+      const { issues, held, n } = midRun(4000 + seed);
+      if (held.length === 0) return;
+      const dir = repo({ issues, barrier: 2 });
+      const runs = await Promise.all([
+        pick(dir, ['--lanes', String(n), '--holding', held.join(',')]),
+        pick(dir, ['--lanes', '2']),
+      ]);
+      const why = `seed ${4000 + seed}: ${JSON.stringify(issues)} → ${runs.map((r) => r.stdout + r.stderr).join(' | ')}`;
+      for (const r of runs) expect(r.code, why).toBe(0);
+      const outs: Lanes[] = runs.map((r) => JSON.parse(r.stdout));
+      const kept = outs.flatMap((o) =>
+        o.lanes.filter((l) => l.status === 'ready').map((l) => l.number),
+      );
+      if (outs[0]?.lost.length || outs[1]?.lost.length) raced++;
+      expect(new Set(kept).size, why).toBe(kept.length);
+      const wip = issues.filter((i) => i.labels.includes(ip));
+      const all = [...wip, ...kept.map((k) => issueOf(issues, k))];
+      for (const k of kept)
+        for (const h of all)
+          if (h.number !== k)
+            expect(overlaps(issueOf(issues, k), h), `${why}: #${k} vs #${h.number}`).toBe(false);
+    });
+    expect(raced).toBeGreaterThanOrEqual(2);
+  });
+});

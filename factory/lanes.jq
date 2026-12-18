@@ -19,15 +19,22 @@ def overlaps($a; $b):
 # The first lanes, from the open issues: every factory:in-progress issue resumes (lowest
 # number first, at most $want of them), and every in-progress one, resumed or not, holds
 # its areas. Or the final answer when nothing could start: empty or blocked, as next.sh.
-def start($closed; $want):
+# $held (a refill, #192): the issues this run's live lanes hold. Each takes up one of the
+# $want lanes and never resumes; each must be open and in progress, or the answer is an
+# error, since a held issue the picker can't see could be handed out again.
+def start($closed; $want; $held):
   sort_by(.number) as $open
   | ($open | map(select(in_progress))) as $wip
   | ($open | ready($closed) | map(select(.labels | index("factory:in-progress") | not))) as $ready
-  | if ($open | length) == 0 then {result: {status: "empty"}}
+  | ([$held[] | select(. as $h | $wip | map(.number) | index($h) | not)] | first) as $stray
+  | if $stray then
+      {error: "held issue #\($stray) \(if $open | map(.number) | index($stray) then "isn't labelled factory:in-progress" else "isn't open (closed, or not a factory issue)" end)"}
+    elif ($open | length) == 0 then {result: {status: "empty"}}
     elif ($wip | length) == 0 and ($ready | length) == 0 then {result: {status: "blocked", open: ($open | map(.number))}}
-    else {want: $want,
+    else {want: ($want - ($held | length)),
           wip: ($wip | map(.number)),
-          lanes: ($wip[:$want] | map({status: "resume", number, title, criteria: criteria})),
+          lanes: (($wip | map(select(.number as $n | $held | index($n) | not)))[:$want - ($held | length)]
+                  | map({status: "resume", number, title, criteria: criteria})),
           taken: ($wip | map({number, labels: labels})),
           ready: $ready,
           overlapping: []}

@@ -2,9 +2,13 @@
 # preflight and once $open_json, $closed, $here, $settle and label_times are set. Prints one JSON line:
 #   {"status":"empty"} or {"status":"blocked","open":[…]}, as next.sh; or
 #   {"status":"lanes","lanes":[…],"overlapping":[…],"lost":[…]}
-#   lanes       - up to N issues to work on at once. First each factory:in-progress issue,
-#                 lowest number first, as {"status":"resume",…} (a previous run didn't finish
-#                 it). Then ready issues in next.sh's order, as {"status":"ready",…} with
+# A refill (`--holding A,B,…`, #192) picks for a run whose live lanes still hold issues A, B, …:
+# those fill that many of the N lanes, hold their areas and never come back as resume. Each
+# must be open and in progress; otherwise it fails (exit 1) before claiming anything.
+#   lanes       - up to N issues to work on at once (fewer the held ones, on a refill).
+#                 First each factory:in-progress issue not held, lowest number first, as
+#                 {"status":"resume",…} (a previous run didn't finish it). Then ready
+#                 issues in next.sh's order, as {"status":"ready",…} with
 #                 inherited_from as next.sh, skipping any that overlaps (lanes.jq) an issue
 #                 in progress or picked before it. Every ready one is claimed: labelled
 #                 factory:in-progress, with a claim comment.
@@ -26,10 +30,13 @@
 
 lanes_warn() { echo "next.sh: $*" >&2; }
 
+# The command line, as claim and release comments name it.
+invocation() { echo "next.sh --lanes $want${holding:+ --holding $holding}"; }
+
 # Posts our release marker on issue $1, so our claim there never counts again.
 release_claim() {
   gh issue comment "$1" --body "<!-- factory-release:$token -->
-Released by \`next.sh --lanes $want\`: $2." >/dev/null ||
+Released by \`$(invocation)\`: $2." >/dev/null ||
     lanes_warn "couldn't post the release of #$1; its claim lapses in 2 minutes"
 }
 
@@ -59,7 +66,7 @@ claim() {
     return 1
   fi
   if ! url=$(gh issue comment "$n" --body "<!-- factory-claim:$token -->
-Claimed for lane $2 of $want by \`next.sh --lanes $want\`."); then
+Claimed for lane $2 of $want by \`$(invocation)\`."); then
     lanes_warn "couldn't post the claim on #$n; not picking it (it stays labelled factory:in-progress, so the next run resumes it)"
     return 1
   fi
@@ -75,9 +82,15 @@ Claimed for lane $2 of $want by \`next.sh --lanes $want\`."); then
 
 pick_lanes() {
   want=$1
-  local state eff times claimed=() ids=() kept=() lost=() n i id k=0 now give_up
-  state=$(jq -L "$here" -c --argjson closed "$closed" --argjson want "$want" \
-    'include "lanes"; start($closed; $want)' <<<"$open_json")
+  holding=$2
+  local state eff times claimed=() ids=() kept=() lost=() n i id k=0 now give_up error
+  state=$(jq -L "$here" -c --argjson closed "$closed" --argjson want "$want" --argjson held "[$holding]" \
+    'include "lanes"; start($closed; $want; $held)' <<<"$open_json")
+  error=$(jq -r '.error // empty' <<<"$state")
+  if [[ -n "$error" ]]; then
+    echo "next.sh: $error; not refilling (pass only the issues of lanes still in progress)" >&2
+    exit 1
+  fi
   if jq -e 'has("result")' <<<"$state" >/dev/null; then
     jq -c '.result' <<<"$state"
     return
@@ -95,7 +108,7 @@ pick_lanes() {
 
   token="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM$RANDOM"
   for n in $(jq -r '.lanes[] | select(.status == "ready") | .number' <<<"$state"); do
-    k=$(jq --argjson n "$n" '.lanes | map(.number) | index($n) + 1' <<<"$state")
+    k=$(jq --argjson n "$n" --argjson held "[$holding]" '.lanes | map(.number) | index($n) + 1 + ($held | length)' <<<"$state")
     if id=$(claim "$n" "$k"); then
       claimed+=("$n")
       ids+=("$id")
