@@ -46,7 +46,13 @@ export const boardUpdates = pgTable(
   (t) => [index('board_updates_board_id_seq_idx').on(t.boardId, t.seq)],
 );
 
-/** Latest compacted state per board; covers every update with seq <= upto_seq. */
+/**
+ * Latest compacted state per board; covers every update with seq <= upto_seq. The
+ * previous generation (#143) is the snapshot this one replaced: with the rows after
+ * `previous_upto_seq`, which compaction keeps for one more cycle, it rebuilds the board
+ * when `state` is corrupt. It backs `state` only while `previous_for_seq = upto_seq`;
+ * code from before #143 compacts without setting it, and deletes those rows.
+ */
 export const boardSnapshots = pgTable('board_snapshots', {
   boardId: uuid('board_id')
     .primaryKey()
@@ -54,6 +60,9 @@ export const boardSnapshots = pgTable('board_snapshots', {
   state: bytea('state').notNull(),
   uptoSeq: bigint('upto_seq', { mode: 'number' }).notNull(),
   updatedAt: updatedAt(),
+  previousState: bytea('previous_state'),
+  previousUptoSeq: bigint('previous_upto_seq', { mode: 'number' }),
+  previousForSeq: bigint('previous_for_seq', { mode: 'number' }),
 });
 
 export type Board = typeof boards.$inferSelect;

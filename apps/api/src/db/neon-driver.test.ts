@@ -6,7 +6,9 @@ import { neonConfig } from '@neondatabase/serverless';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
+import { eq } from 'drizzle-orm';
 import { createDb, type DbHandle } from './client';
+import { boardSnapshots } from './schema';
 import { appendUpdate, compact, createBoardIfAbsent, loadBoardState } from './repository';
 import { migrateDb } from './migrate';
 import {
@@ -82,13 +84,46 @@ describe.skipIf(!databaseUrl)('Neon serverless driver (via a local WebSocket pro
     expect(rows.map((r) => Array.from(r.update))).toEqual(updates.map((u) => Array.from(u)));
     expect(rows[0]?.update).toBeInstanceOf(Uint8Array);
 
-    expect(await compact(handle.db, board.id)).toEqual({ rows: updates.length, corrupt: [] });
+    expect(await compact(handle.db, board.id)).toEqual({
+      rows: updates.length,
+      corrupt: [],
+      corruptSnapshot: null,
+    });
     const state = await loadBoardState(handle.db, board.id);
     expect(state.seq).toBe(rows.at(-1)?.seq);
     const loaded = new Y.Doc();
     Y.applyUpdate(loaded, state.update);
     expect(loaded.getText('scratch').toString()).toBe('héllo ✏️ wörld');
     expect(Y.encodeStateAsUpdate(loaded)).toEqual(Y.encodeStateAsUpdate(doc));
+  });
+
+  it('rebuilds a corrupt snapshot from its previous generation (#143)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, `neon-${randomUUID()}`, 'Neon');
+    const doc = new Y.Doc();
+    const appended: Promise<number>[] = [];
+    doc.on('update', (u: Uint8Array) => void appended.push(appendUpdate(handle.db, board.id, u)));
+    const edit = async (text: string) => {
+      doc.getText('scratch').insert(0, text);
+      await Promise.all(appended);
+    };
+    await edit('généré ');
+    await compact(handle.db, board.id);
+    await edit('deux ');
+    await compact(handle.db, board.id);
+    await edit('trois ');
+    await handle.db
+      .update(boardSnapshots)
+      .set({ state: new Uint8Array([0xff, 0x00, 0xff]) })
+      .where(eq(boardSnapshots.boardId, board.id));
+
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.corruptSnapshot).not.toBeNull();
+    expect((await compact(handle.db, board.id)).corruptSnapshot).toBe(state.corruptSnapshot);
+    for (const update of [state.update, (await loadBoardState(handle.db, board.id)).update]) {
+      const loaded = new Y.Doc();
+      Y.applyUpdate(loaded, update);
+      expect(loaded.getText('scratch').toString()).toBe('trois deux généré ');
+    }
   });
 
   it('holds the per-board lock across a transaction: concurrent writers and compactions lose nothing (#23)', async () => {

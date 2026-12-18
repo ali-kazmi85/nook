@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CompactResult } from '../db/repository';
+import { CorruptSnapshotError } from '../db/merge';
 import { compactIdleBoards, type IdleCompactor } from './compact-idle';
 
 function fakeCompactor(ids: string[], results: Record<string, CompactResult | Error> = {}) {
@@ -12,7 +13,7 @@ function fakeCompactor(ids: string[], results: Record<string, CompactResult | Er
     },
     async compact(id) {
       compacted.push(id);
-      const result = results[id] ?? { rows: 1, corrupt: [] };
+      const result = results[id] ?? { rows: 1, corrupt: [], corruptSnapshot: null };
       if (result instanceof Error) throw result;
       return result;
     },
@@ -23,7 +24,7 @@ function fakeCompactor(ids: string[], results: Record<string, CompactResult | Er
 describe('compactIdleBoards', () => {
   it('compacts every idle board and logs a summary', async () => {
     const { compactor, compacted, asked } = fakeCompactor(['a', 'b'], {
-      b: { rows: 4, corrupt: [] },
+      b: { rows: 4, corrupt: [], corruptSnapshot: null },
     });
     const events: Record<string, unknown>[] = [];
 
@@ -55,7 +56,9 @@ describe('compactIdleBoards', () => {
   });
 
   it('logs persist_corrupt for each corrupt row a compaction skipped', async () => {
-    const { compactor } = fakeCompactor(['a'], { a: { rows: 3, corrupt: [7, 9] } });
+    const { compactor } = fakeCompactor(['a'], {
+      a: { rows: 3, corrupt: [7, 9], corruptSnapshot: null },
+    });
     const events: Record<string, unknown>[] = [];
 
     await compactIdleBoards(compactor, (e) => events.push(e));
@@ -64,6 +67,30 @@ describe('compactIdleBoards', () => {
       { event: 'persist_corrupt', board: 'a', seq: 7 },
       { event: 'persist_corrupt', board: 'a', seq: 9 },
     ]);
+  });
+
+  it('logs snapshot_corrupt for a rebuilt snapshot, and for one it could not rebuild (#143)', async () => {
+    const { compactor, compacted } = fakeCompactor(['a', 'b', 'c'], {
+      a: { rows: 2, corrupt: [], corruptSnapshot: 40 },
+      b: new CorruptSnapshotError(55),
+    });
+    const events: Record<string, unknown>[] = [];
+
+    const result = await compactIdleBoards(compactor, (e) => events.push(e));
+
+    expect(compacted).toEqual(['a', 'b', 'c']);
+    expect(result).toMatchObject({ boards: 2, failed: 1 });
+    expect(events.filter((e) => e.event === 'snapshot_corrupt')).toEqual([
+      { event: 'snapshot_corrupt', board: 'a', upto_seq: 40, recovered: true },
+      { event: 'snapshot_corrupt', board: 'b', upto_seq: 55, recovered: false },
+    ]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: 'compact_fail',
+        board: 'b',
+        error_code: 'CorruptSnapshotError',
+      }),
+    );
   });
 
   it('stops starting compactions once the time budget is spent', async () => {

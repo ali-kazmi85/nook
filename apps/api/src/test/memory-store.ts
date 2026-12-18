@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as Y from 'yjs';
-import type { BoardState } from '../db/repository';
+import type { BoardState, CompactResult } from '../db/repository';
 import type { BoardRef, BoardStore } from '../sync/store';
 
 /** In-memory BoardStore for gateway tests that don't need Postgres. */
@@ -40,6 +40,7 @@ export class MemoryStore implements BoardStore {
       tail: rows.length,
       tailBytes: rows.reduce((sum, r) => sum + r.update.byteLength, 0),
       corrupt: [],
+      corruptSnapshot: null,
     };
   }
 
@@ -52,12 +53,12 @@ export class MemoryStore implements BoardStore {
     return this.seq;
   }
 
-  async compact(boardId: string) {
+  async compact(boardId: string): Promise<CompactResult> {
     this.compactions += 1;
     const rows = this.updates.get(boardId) ?? [];
     const count = rows.length;
     const merged = Y.mergeUpdates(rows.map((r) => r.update));
     this.updates.set(boardId, [{ seq: this.seq, update: merged, origin: 'compact' }]);
-    return { rows: count, corrupt: [] };
+    return { rows: count, corrupt: [], corruptSnapshot: null };
   }
 }

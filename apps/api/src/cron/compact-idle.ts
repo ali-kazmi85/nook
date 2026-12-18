@@ -1,5 +1,6 @@
 import type { Db } from '../db/client';
 import { compact, idleBoardsWithTail, type CompactResult } from '../db/repository';
+import { CorruptSnapshotError } from '../db/merge';
 import { errorSummary } from '../log';
 
 /** A board counts as idle once nothing was appended to it for this long. */
@@ -68,12 +69,18 @@ export async function compactIdleBoards(
       break;
     }
     try {
-      const { rows, corrupt } = await compactor.compact(board);
+      const { rows, corrupt, corruptSnapshot } = await compactor.compact(board);
       for (const seq of corrupt) log({ event: 'persist_corrupt', board, seq });
+      if (corruptSnapshot !== null) {
+        log({ event: 'snapshot_corrupt', board, upto_seq: corruptSnapshot, recovered: true });
+      }
       result.boards += 1;
       result.rows += rows;
     } catch (error) {
       result.failed += 1;
+      if (error instanceof CorruptSnapshotError) {
+        log({ event: 'snapshot_corrupt', board, upto_seq: error.uptoSeq, recovered: false });
+      }
       log({ event: 'compact_fail', board, ...errorSummary(error) });
     }
   }
