@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /** The config's type, from Playwright as `apps/web` resolves it. */
@@ -205,22 +206,27 @@ describe("Playwright config: local servers are only ever this run's own (#167)",
   });
 });
 
-describe('Playwright config: one perf project at a time on this machine (#163)', () => {
+describe('Playwright config: one perf spec at a time on this machine (#163)', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it('runs perf only after perf-lock, which takes the lock after every other project and gives it back in perf-unlock', async () => {
+  it('runs perf alone, after every other project', async () => {
     for (const env of [{}, { CI: 'true' }]) {
-      const projects = (await loadConfig(env)).projects ?? [];
-      const project = (name: string) => projects.find((p) => p.name === name);
-      expect(project('perf')?.dependencies).toEqual(['perf-lock']);
-      expect(project('perf-lock')).toMatchObject({
-        testMatch: /perfLock\.setup\.ts$/,
+      const perf = (await loadConfig(env)).projects?.find((p) => p.name === 'perf');
+      expect(perf).toMatchObject({
         dependencies: ['chromium', 'webkit', 'acceptance', 'gateway', 'gateway-webkit'],
-        teardown: 'perf-unlock',
+        workers: 1,
       });
-      expect(project('perf-unlock')?.testMatch).toEqual(/perfLock\.teardown\.ts$/);
+    }
+  });
+
+  it('has every perf spec hold the perf lock, whatever projects a run selects', () => {
+    const e2e = new URL('../apps/web/e2e/', import.meta.url);
+    const specs = readdirSync(e2e).filter((f) => f.endsWith('.perf.spec.ts'));
+    expect(specs.length).toBeGreaterThan(0);
+    for (const spec of specs) {
+      expect(readFileSync(new URL(spec, e2e), 'utf8'), spec).toMatch(/^usePerfLock\(\);$/m);
     }
   });
 });

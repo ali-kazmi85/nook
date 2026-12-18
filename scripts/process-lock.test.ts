@@ -11,17 +11,17 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { acquire, alive, holderFor, processStart, release, type Holder } from './perf-lock.mjs';
+import { acquire, alive, holderFor, processStart, release, type Holder } from './process-lock.mjs';
 
-const lockModule = new URL('./perf-lock.mjs', import.meta.url).pathname;
+const lockModule = new URL('./process-lock.mjs', import.meta.url).pathname;
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 function lockPath(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nook-perf-lock-'));
+  const dir = mkdtempSync(join(tmpdir(), 'nook-process-lock-'));
   dirs.push(dir);
-  return join(dir, 'perf.lock');
+  return join(dir, 'test.lock');
 }
 const holder = (pid: number, started = `start-${pid}`): Holder => ({
   pid,
@@ -30,7 +30,7 @@ const holder = (pid: number, started = `start-${pid}`): Holder => ({
 });
 const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 /** Only the lock file is left in its folder: no temp or aside files. */
-const tidy = (path: string) => expect(readdirSync(join(path, '..'))).toEqual(['perf.lock']);
+const tidy = (path: string) => expect(readdirSync(join(path, '..'))).toEqual(['test.lock']);
 /**
  * Options that never really wait: each poll moves a fake clock on 1 ms, so a lock that is
  * never freed times out after 50 polls instead of hanging the test.
@@ -47,7 +47,7 @@ function fast() {
   };
 }
 
-describe('perf lock: holders', () => {
+describe('process lock: holders', () => {
   it('names this process by PID and start time, and knows it is alive', () => {
     const me = holderFor(process.pid);
     expect(me).toEqual({
@@ -73,11 +73,11 @@ describe('perf lock: holders', () => {
   });
 
   it("refuses to name a process that isn't running", () => {
-    expect(() => holderFor(2 ** 22 + 12345)).toThrow("perf lock: process 4206649 isn't running");
+    expect(() => holderFor(2 ** 22 + 12345)).toThrow("lock: process 4206649 isn't running");
   });
 });
 
-describe('perf lock: taking and giving back', () => {
+describe('process lock: taking and giving back', () => {
   it('takes a free lock at once, and only its holder gives it back', async () => {
     const path = lockPath();
     await acquire(path, holder(10), { ...fast(), isAlive: () => true });
@@ -127,7 +127,7 @@ describe('perf lock: taking and giving back', () => {
       },
     });
     await expect(waiting).rejects.toThrow(
-      `perf lock: ${path} is still held by PID 10 (an e2e run in /w/10) after 5 s`,
+      `lock: ${path} is held by PID 10 (running in /w/10), still after 5 s`,
     );
     expect(read(path)).toEqual(holder(10));
     tidy(path);
@@ -173,7 +173,7 @@ describe('perf lock: taking and giving back', () => {
       },
       timeoutMs: 0,
     });
-    await expect(waiting).rejects.toThrow('still held by PID 20');
+    await expect(waiting).rejects.toThrow('is held by PID 20');
     expect(read(path)).toEqual(holder(20));
     tidy(path);
   });
@@ -206,7 +206,7 @@ function contender(path: string, log: string, holdMs: number) {
 const exited = (child: ReturnType<typeof spawn>) =>
   new Promise<number | null>((resolve) => child.on('exit', (status) => resolve(status)));
 
-describe('perf lock: real processes', () => {
+describe('process lock: real processes', () => {
   it('six processes racing for it hold it one at a time', async () => {
     const path = lockPath();
     const log = join(path, '..', 'log');

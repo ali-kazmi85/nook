@@ -1,13 +1,9 @@
-// One perf project at a time on this machine (#163). Lanes, and each lane's QA, run local
-// e2e side by side; the frame-rate tests measure CPU, so two at once would fail each other.
-// Before the perf project, a setup project takes this lock, waiting while another run holds
-// it; its teardown gives it back. The holder is the Playwright runner (the test workers'
-// parent), named by PID and start time, so a PID the OS has reused never counts as the
-// holder, and a run that died without its teardown leaves a lock the next run takes over.
+// A lock file held by a process (#163): the e2e perf lock (apps/web/e2e/perfLock.ts) and
+// the factory's run lock (scripts/run-lock.mjs). The holder is named by PID and start
+// time, so a PID the OS has reused never counts as the holder, and a holder that died
+// without giving the lock back leaves a lock the next taker takes over.
 import { spawnSync } from 'node:child_process';
 import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-
-export const PERF_LOCK = '/tmp/nook-e2e-perf.lock';
 
 /** @typedef {{ pid: number, started: string, cwd: string }} Holder */
 
@@ -24,13 +20,13 @@ export function processStart(pid) {
 }
 
 /**
- * The holder for process `pid` (by default the Playwright runner: this worker's parent).
- * @param {number} [pid]
+ * The holder for process `pid`, which must be running.
+ * @param {number} pid
  * @returns {Holder}
  */
-export function holderFor(pid = process.ppid) {
+export function holderFor(pid) {
   const started = processStart(pid);
-  if (started === undefined) throw new Error(`perf lock: process ${pid} isn't running`);
+  if (started === undefined) throw new Error(`lock: process ${pid} isn't running`);
   return { pid, started, cwd: process.cwd() };
 }
 
@@ -48,7 +44,7 @@ export function alive(holder, start = processStart) {
  * @param {string} path
  * @returns {{ raw: string, holder: Holder | null } | undefined}
  */
-function read(path) {
+export function readLock(path) {
   let raw;
   try {
     raw = readFileSync(path, 'utf8');
@@ -99,15 +95,17 @@ function takeOver(path, raw, pid) {
 }
 
 /**
- * Takes the lock at `path` for `holder`, waiting while a live holder has it.
+ * Takes the lock at `path` for `holder`, waiting while a live holder has it. Throws once
+ * `timeoutMs` has passed, naming the holder (`name` starts the message).
  * @param {string} path
  * @param {Holder} holder
- * @param {{ timeoutMs?: number, pollMs?: number, isAlive?: (h: Holder) => boolean,
+ * @param {{ name?: string, timeoutMs?: number, pollMs?: number, isAlive?: (h: Holder) => boolean,
  *   sleep?: (ms: number) => Promise<void>, now?: () => number,
  *   onWait?: (h: Holder) => void }} [options]
  */
 export async function acquire(path, holder, options = {}) {
   const {
+    name = 'lock',
     timeoutMs = 20 * 60_000,
     pollMs = 2000,
     isAlive = alive,
@@ -129,7 +127,7 @@ export async function acquire(path, holder, options = {}) {
     } finally {
       unlinkSync(temp);
     }
-    const current = read(path);
+    const current = readLock(path);
     if (current === undefined) continue;
     if (current.holder === null || !isAlive(current.holder)) {
       takeOver(path, current.raw, holder.pid);
@@ -138,8 +136,8 @@ export async function acquire(path, holder, options = {}) {
     const { pid, cwd } = current.holder;
     if (now() >= deadline) {
       throw new Error(
-        `perf lock: ${path} is still held by PID ${pid} (an e2e run in ${cwd}) after ` +
-          `${Math.round(timeoutMs / 1000)} s; its perf project is still running, or stuck`,
+        `${name}: ${path} is held by PID ${pid} (running in ${cwd}), still after ` +
+          `${Math.round(timeoutMs / 1000)} s`,
       );
     }
     if (waitingFor !== current.raw) onWait(current.holder);
@@ -154,7 +152,7 @@ export async function acquire(path, holder, options = {}) {
  * @param {Holder} holder
  */
 export function release(path, holder) {
-  const current = read(path);
+  const current = readLock(path);
   if (current?.holder?.pid !== holder.pid || current.holder.started !== holder.started) {
     return false;
   }
