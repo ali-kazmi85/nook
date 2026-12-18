@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, gt, lte, sql } from 'drizzle-orm';
 import pg from 'pg';
 import * as Y from 'yjs';
@@ -11,6 +11,7 @@ import { testDatabaseUrl } from './test-database';
 import { addNote, noteTexts } from '../test/board';
 
 const databaseUrl = testDatabaseUrl();
+const pgQuery = pg.Client.prototype.query;
 
 /** A real snapshot's bytes, for the truncated shapes. */
 function realSnapshot(): Uint8Array {
@@ -302,6 +303,150 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
       expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
     });
   }
+
+  /**
+   * The reviewer's probe: two compactions, then one by code from before #143 (it folds the
+   * tail into the snapshot, deletes those rows and leaves the previous_* columns alone).
+   * `stale` are the rows between the previous generation and `previous_for_seq`.
+   */
+  async function afterOldCodeCompaction(options: { corruptInStale?: boolean } = {}) {
+    const b = await board();
+    await b.notes('a', 3);
+    await compact(handle.db, b.id);
+    await b.notes('b', 2);
+    const corrupt = options.corruptInStale
+      ? await appendUpdate(handle.db, b.id, new Uint8Array([0xff, 0xff, 0xff]))
+      : undefined;
+    await b.note('b2');
+    await compact(handle.db, b.id);
+    const gen2 = (await snapshotOf(b.id)) as typeof boardSnapshots.$inferSelect;
+    await b.notes('c', 2);
+    const state = (await loadBoardState(handle.db, b.id)).update;
+    const upto = (await storedSeqs(b.id)).at(-1) as number;
+    await setSnapshot(b.id, { state, uptoSeq: upto });
+    await handle.db
+      .delete(boardUpdates)
+      .where(
+        and(
+          eq(boardUpdates.boardId, b.id),
+          gt(boardUpdates.seq, gen2.uptoSeq),
+          lte(boardUpdates.seq, upto),
+        ),
+      );
+    const stale = (await storedSeqs(b.id)).filter((seq) => seq <= gen2.uptoSeq);
+    expect(stale.length).toBeGreaterThan(0);
+    return { ...b, gen2, stale, corrupt };
+  }
+
+  it('deletes the rows an old-code compaction left behind, once the snapshot covers them', async () => {
+    const b = await afterOldCodeCompaction();
+
+    for (let i = 0; i < 4; i++) {
+      await b.note(`new ${i}`);
+      await compact(handle.db, b.id);
+      for (const seq of b.stale) expect(await storedSeqs(b.id)).not.toContain(seq);
+    }
+    expect(await storedSeqs(b.id)).toHaveLength(1);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+  });
+
+  it('keeps a corrupt row among the rows an old-code compaction left behind', async () => {
+    const b = await afterOldCodeCompaction({ corruptInStale: true });
+
+    await b.note('new');
+    await compact(handle.db, b.id);
+
+    expect((await storedSeqs(b.id)).filter((seq) => b.stale.includes(seq))).toEqual([b.corrupt]);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+  });
+
+  it('keeps the rows an old-code compaction left behind when the snapshot lacks their content', async () => {
+    const b = await afterOldCodeCompaction();
+    // Parses, but holds only the first generation: the rows' notes are missing.
+    const [gen1] = await handle.db
+      .select({ state: boardSnapshots.previousState })
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, b.id));
+    await setSnapshot(b.id, { state: gen1?.state as Uint8Array });
+
+    await b.note('new');
+    await expect(compact(handle.db, b.id)).resolves.toMatchObject({ corruptSnapshot: null });
+
+    for (const seq of b.stale) expect(await storedSeqs(b.id)).toContain(seq);
+  });
+
+  it('a corrupt snapshot after an old-code compaction fails closed and deletes nothing', async () => {
+    const b = await afterOldCodeCompaction();
+    await b.note('new');
+    await setSnapshot(b.id, { state: new Uint8Array([0xde, 0xad]) });
+    const before = await storedSeqs(b.id);
+
+    await expect(compact(handle.db, b.id)).rejects.toBeInstanceOf(CorruptSnapshotError);
+    expect(await storedSeqs(b.id)).toEqual(before);
+  });
+
+  it('copies the replaced snapshot to previous_state in Postgres, not through the client', async () => {
+    const b = await board();
+    await b.notes('first', 3);
+    await compact(handle.db, b.id);
+    const replaced = (await snapshotOf(b.id))?.state as Uint8Array;
+    await b.note('second');
+    const sent: Uint8Array[] = [];
+    const spy = vi.spyOn(pg.Client.prototype, 'query');
+    spy.mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const [config, values] = args as [{ values?: unknown[] } | string, unknown[] | undefined];
+      const params = values ?? (typeof config === 'object' ? config.values : undefined) ?? [];
+      for (const value of params) if (value instanceof Uint8Array) sent.push(value);
+      return (pgQuery as (...a: unknown[]) => unknown).apply(this, args);
+    });
+    try {
+      await compact(handle.db, b.id);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(sent.length).toBeGreaterThan(0);
+    for (const bytes of sent) expect(Buffer.from(bytes).equals(Buffer.from(replaced))).toBe(false);
+    expect(Array.from((await snapshotOf(b.id))?.previousState ?? [])).toEqual(Array.from(replaced));
+  });
+
+  it('copies the snapshot the compaction read, even when another session changes it meanwhile', async () => {
+    const b = await twoGenerations();
+    const other = new pg.Client({ connectionString: databaseUrl });
+    const observer = new pg.Client({ connectionString: databaseUrl });
+    await Promise.all([other.connect(), observer.connect()]);
+    try {
+      // The other session holds the snapshot row; the compaction must wait for it.
+      await other.query('BEGIN');
+      const { rows } = await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await other.query('SELECT 1 FROM board_snapshots WHERE board_id = $1 FOR UPDATE', [b.id]);
+      const compacting = compact(handle.db, b.id);
+      let blocked = false;
+      for (let i = 0; i < 500 && !blocked; i++) {
+        const waiting = await observer.query(
+          'SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+          [rows[0]?.pid],
+        );
+        blocked = waiting.rows.length > 0;
+        if (!blocked) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(blocked).toBe(true);
+      await other.query('UPDATE board_snapshots SET state = $2 WHERE board_id = $1', [
+        b.id,
+        Buffer.from([0xde, 0xad]),
+      ]);
+      await other.query('COMMIT');
+      await compacting;
+    } finally {
+      await Promise.all([other.end(), observer.end()]);
+    }
+
+    const after = await snapshotOf(b.id);
+    expect(() => Y.decodeUpdate(after?.previousState as Uint8Array)).not.toThrow();
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+    await setSnapshot(b.id, { state: new Uint8Array([1]) });
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+  });
 
   it('AC7: a board with no snapshot row loads as before', async () => {
     const b = await board();

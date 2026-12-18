@@ -106,13 +106,20 @@ interface SnapshotRow {
   previousForSeq: number | null;
 }
 
+/** Rows in (`after`, `upto`] a compaction deletes, except `keep` (rows that don't parse). */
+interface DeleteRange {
+  after: number;
+  upto: number;
+  keep: number[];
+}
+
 interface ReadResult {
   state: BoardState;
   snapshot: SnapshotRow | undefined;
   /** Rows after the stored snapshot, whichever base `state` was merged from. */
   rowsAfterSnapshot: number;
-  /** For a compaction: rows between the previous generation and the snapshot that don't parse. */
-  keep: number[];
+  /** For a compaction: rows the snapshot was checked to cover, which it may delete. */
+  deleteRange: DeleteRange | null;
 }
 
 /**
@@ -121,6 +128,21 @@ interface ReadResult {
  */
 function previousUpto(snapshot: SnapshotRow): number | null {
   return snapshot.previousForSeq === snapshot.uptoSeq ? snapshot.previousUptoSeq : null;
+}
+
+/**
+ * The rows a compaction may delete once it has checked the snapshot covers them: those
+ * between the previous generation and the snapshot. After a compaction by code from
+ * before #143 (`previous_for_seq` behind `upto_seq`), the rows between the previous
+ * generation and `previous_for_seq`: that code built the snapshot from the one at
+ * `previous_for_seq`, which covered them, and deleted the rows after it.
+ */
+function deletable(snapshot: SnapshotRow): { after: number; upto: number } | null {
+  const { uptoSeq, previousUptoSeq, previousForSeq } = snapshot;
+  if (previousUptoSeq === null || previousForSeq === null || previousForSeq > uptoSeq) {
+    return null;
+  }
+  return { after: previousUptoSeq, upto: previousForSeq };
 }
 
 /** The board's rows after `after`, up to `upto` if given, by seq. */
@@ -169,13 +191,14 @@ function merged(
  * Snapshot plus tail. A snapshot that doesn't parse is replaced by its previous
  * generation plus every row after it, which compaction keeps for one cycle (#143).
  *
- * `compacting`: the caller will delete the rows between the previous generation and the
- * snapshot, so the snapshot is checked first against what they and the previous
- * generation hold. One that parses but lost some of it is replaced the same way, before
- * the loss could become permanent.
+ * `compacting`: the snapshot row is locked, and the rows the compaction may delete
+ * (`deletable`) are checked first: the snapshot must cover them merged onto the previous
+ * generation (onto nothing, if that doesn't parse). A snapshot that parses but fails
+ * the check is replaced the same way, before the loss could become permanent; when
+ * there's nothing to rebuild it from, the rows stay.
  */
 async function readState(db: Db, boardId: string, compacting: boolean): Promise<ReadResult> {
-  const [snapshot] = await db
+  const query = db
     .select({
       state: boardSnapshots.state,
       uptoSeq: boardSnapshots.uptoSeq,
@@ -184,28 +207,43 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
     })
     .from(boardSnapshots)
     .where(eq(boardSnapshots.boardId, boardId));
+  // Locked, so the compaction's server-side copy of `state` is the state read here.
+  const [snapshot] = compacting ? await query.for('update') : await query;
   const since = snapshot?.uptoSeq ?? 0;
   const tail = await rowsAfter(db, boardId, since);
   const read = merged(snapshot?.state, tail, since, null);
-  const result = (state: BoardState, keep: number[] = []) => ({
+  const result = (state: BoardState, deleteRange: DeleteRange | null = null) => ({
     state,
     snapshot,
     rowsAfterSnapshot: tail.length,
-    keep,
+    deleteRange,
   });
   // Without a snapshot there is no base input, so the merge can't fail.
   if (!snapshot) return result(read as BoardState);
-  const upto = previousUpto(snapshot);
   // A compaction with no tail deletes nothing, so it needs no check.
-  if (read && (upto === null || !compacting || tail.length === 0)) return result(read);
-  if (upto === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
-  const between = await rowsAfter(db, boardId, upto, snapshot.uptoSeq);
+  if (read && (!compacting || tail.length === 0)) return result(read);
+  const upto = previousUpto(snapshot);
+  const range = read
+    ? deletable(snapshot)
+    : upto === null
+      ? null
+      : { after: upto, upto: snapshot.uptoSeq };
+  if (range === null) {
+    if (read) return result(read);
+    throw new CorruptSnapshotError(snapshot.uptoSeq);
+  }
+  const between = await rowsAfter(db, boardId, range.after, range.upto);
   const previous = await parsedPreviousState(db, boardId);
   if (read) {
-    const keep = between.filter((r) => !parses(r.update)).map((r) => r.seq);
-    // Without a previous generation that parses, there is nothing to check against.
-    const expected = previous && mergeSkippingCorrupt([previous], between);
-    if (!expected || covers(snapshot.state, expected.update)) return result(read, keep);
+    // No base input, or one that parses: this merge can't fail.
+    const expected = mergeSkippingCorrupt(previous ? [previous] : [], between) as {
+      update: Uint8Array;
+      corrupt: number[];
+    };
+    if (covers(snapshot.state, expected.update)) {
+      return result(read, { ...range, keep: expected.corrupt });
+    }
+    if (upto === null) return result(read);
   }
   if (previous === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
   // `previous` parses, so this merge can't fail.
@@ -226,26 +264,15 @@ export async function loadBoardState(db: Db, boardId: string): Promise<BoardStat
   return state;
 }
 
-/**
- * Deletes the rows only the outgoing previous generation needed: those after it, up to
- * the snapshot that becomes the new previous generation, except `keep` (rows that don't
- * parse, kept for inspection).
- */
-async function deleteRowsCoveredBy(
-  db: Db,
-  boardId: string,
-  snapshot: SnapshotRow,
-  keep: number[],
-): Promise<void> {
-  const from = previousUpto(snapshot);
-  if (from === null || from >= snapshot.uptoSeq) return;
+async function deleteRows(db: Db, boardId: string, { after, upto, keep }: DeleteRange) {
+  if (after >= upto) return;
   await db
     .delete(boardUpdates)
     .where(
       and(
         eq(boardUpdates.boardId, boardId),
-        gt(boardUpdates.seq, from),
-        lte(boardUpdates.seq, snapshot.uptoSeq),
+        gt(boardUpdates.seq, after),
+        lte(boardUpdates.seq, upto),
         ...(keep.length > 0 ? [notInArray(boardUpdates.seq, keep)] : []),
       ),
     );
@@ -255,8 +282,12 @@ async function deleteRowsCoveredBy(
  * Folds all updates since the last snapshot into a new snapshot, in one transaction
  * (ADR-004). The replaced snapshot becomes the previous generation, and the rows after
  * it stay until the next compaction, so a corrupt snapshot can be rebuilt (#143); the
- * rows the old previous generation needed are deleted. A corrupt snapshot is rebuilt
- * from its previous generation, which stays, and nothing is deleted.
+ * rows the old previous generation needed are deleted, once the snapshot is checked to
+ * cover them. A corrupt snapshot is rebuilt from its previous generation, which stays,
+ * and nothing is deleted.
+ *
+ * The replaced snapshot is copied to `previous_state` by Postgres, not sent back, so no
+ * statement carries more than one snapshot (`MAX_SNAPSHOT_BYTES`).
  *
  * The board row lock is the per-board lock that makes this safe alongside appends: it's
  * transaction-scoped, so it holds on any driver that runs the transaction on one session
@@ -267,7 +298,7 @@ async function deleteRowsCoveredBy(
 export async function compact(db: Db, boardId: string): Promise<CompactResult> {
   return db.transaction(async (tx) => {
     await tx.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId)).for('update');
-    const { state, snapshot, rowsAfterSnapshot, keep } = await readState(tx, boardId, true);
+    const { state, snapshot, rowsAfterSnapshot, deleteRange } = await readState(tx, boardId, true);
     const { update, seq, corrupt, corruptSnapshot } = state;
     if (snapshot && corruptSnapshot !== null) {
       await tx
@@ -277,18 +308,28 @@ export async function compact(db: Db, boardId: string): Promise<CompactResult> {
       return { rows: rowsAfterSnapshot, corrupt, corruptSnapshot };
     }
     if (state.tail === 0) return { rows: 0, corrupt, corruptSnapshot };
-    if (snapshot) await deleteRowsCoveredBy(tx, boardId, snapshot, keep);
-    const previous = {
-      previousState: snapshot?.state ?? EMPTY_UPDATE,
-      previousUptoSeq: snapshot?.uptoSeq ?? 0,
-      previousForSeq: seq,
-    };
+    if (deleteRange) await deleteRows(tx, boardId, deleteRange);
     await tx
       .insert(boardSnapshots)
-      .values({ boardId, state: update, uptoSeq: seq, ...previous })
+      .values({
+        boardId,
+        state: update,
+        uptoSeq: seq,
+        previousState: EMPTY_UPDATE,
+        previousUptoSeq: 0,
+        previousForSeq: seq,
+      })
       .onConflictDoUpdate({
         target: boardSnapshots.boardId,
-        set: { state: update, uptoSeq: seq, ...previous, updatedAt: sql`now()` },
+        set: {
+          state: update,
+          uptoSeq: seq,
+          // The stored row's values, before this update: the snapshot `readState` locked.
+          previousState: sql`${boardSnapshots.state}`,
+          previousUptoSeq: sql`${boardSnapshots.uptoSeq}`,
+          previousForSeq: seq,
+          updatedAt: sql`now()`,
+        },
       });
     return { rows: state.tail, corrupt, corruptSnapshot };
   });
