@@ -49,9 +49,9 @@ export function pngSize(frame: ExportFrame): PngSize {
     MAX_PNG_SIDE / Math.max(frame.width, frame.height),
     Math.sqrt(MAX_PNG_PIXELS / (frame.width * frame.height)),
   );
-  // The epsilon keeps a side that lands exactly on a cap (8192) from flooring to 8191.
-  const side = (length: number) =>
-    Math.max(1, scale === PNG_SCALE ? length * scale : Math.floor(length * scale + 1e-9));
+  // The frame is whole units, so 2× is exact. The epsilon keeps a side that lands
+  // exactly on a cap (8192) from flooring to 8191.
+  const side = (length: number) => Math.max(1, Math.floor(length * scale + 1e-9));
   return { scale, width: side(frame.width), height: side(frame.height) };
 }
 

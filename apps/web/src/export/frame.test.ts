@@ -79,6 +79,12 @@ describe('pngSize', () => {
     within(size);
   });
 
+  it('puts the capped side at exactly 8192, even where floating point lands just under', () => {
+    // 8474 × (8192 / 8474) is 8191.999… in floating point.
+    expect(8474 * (MAX_PNG_SIDE / 8474)).toBeLessThan(MAX_PNG_SIDE);
+    expect(pngSize({ x: 0, y: 0, width: 8474, height: 100 }).width).toBe(MAX_PNG_SIDE);
+  });
+
   it('caps the taller side too', () => {
     const size = pngSize({ x: 0, y: 0, width: 3000, height: 50_000 });
     expect(size).toMatchObject({

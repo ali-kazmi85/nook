@@ -207,7 +207,6 @@ function defs(objects: readonly BoardObject[], fontFaces: string): string {
   for (const object of objects) {
     if (object.type !== 'sticky') continue;
     const id = shadowId(object);
-    if (filters.has(id)) continue;
     const region = attrs({
       id,
       filterUnits: 'userSpaceOnUse',
