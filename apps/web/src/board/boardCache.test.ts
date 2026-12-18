@@ -113,6 +113,35 @@ function abortNextAdd() {
   });
 }
 
+/** Makes the next explicit commit abort instead, as a quota error at commit does. */
+function abortNextCommit() {
+  return vi.spyOn(IDBTransaction.prototype, 'commit').mockImplementationOnce(function (
+    this: IDBTransaction,
+  ) {
+    this.abort();
+  });
+}
+
+/**
+ * Makes the transaction of the `nth` `count` from now abort once that count succeeds:
+ * after all its requests, as a quota error at commit does.
+ */
+function abortAfterCount(nth: number) {
+  const realCount = IDBObjectStore.prototype.count;
+  let calls = 0;
+  return vi.spyOn(IDBObjectStore.prototype, 'count').mockImplementation(function (
+    this: IDBObjectStore,
+    ...args
+  ) {
+    const request = realCount.apply(this, args);
+    if (++calls === nth) {
+      const transaction = this.transaction;
+      request.addEventListener('success', () => transaction.abort());
+    }
+    return request;
+  });
+}
+
 /** Expects the cache detached: told once, connection closed, and edits still apply. */
 async function expectDetachedAndEditing(
   name: string,
@@ -180,7 +209,7 @@ describe('BoardCache', () => {
   it('detaches when a write’s transaction aborts (quota at commit)', async () => {
     const name = freshName();
     const { cache, doc, onUnavailable } = await openCache(name);
-    abortNextAdd();
+    abortNextCommit();
     type(doc, 'typed ');
     await expectDetachedAndEditing(name, cache, doc, onUnavailable);
   });
@@ -254,16 +283,8 @@ describe('BoardCache', () => {
 
   it('detaches when the initial load’s transaction aborts after its reads (quota at commit)', async () => {
     const name = freshName();
-    const realCount = IDBObjectStore.prototype.count;
-    vi.spyOn(IDBObjectStore.prototype, 'count').mockImplementationOnce(function (
-      this: IDBObjectStore,
-      ...args
-    ) {
-      const request = realCount.apply(this, args);
-      const transaction = this.transaction;
-      request.addEventListener('success', () => transaction.abort());
-      return request;
-    });
+    // fetchUpdates counts last.
+    abortAfterCount(1);
     const { cache, doc, onUnavailable } = await openCache(name);
     await expectDetachedAndEditing(name, cache, doc, onUnavailable);
   });
@@ -321,7 +342,8 @@ describe('BoardCache', () => {
       const { cache, doc, onUnavailable } = await openCache(name);
       fill(doc);
       await settled(name);
-      abortNextAdd();
+      // The merge's own count, after its load's.
+      abortAfterCount(2);
       await vi.advanceTimersByTimeAsync(1000);
       await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce());
       expect(await reopened(name)).toBe('x'.repeat(PREFERRED_TRIM_SIZE));
