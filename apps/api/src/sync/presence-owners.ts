@@ -27,19 +27,35 @@ export interface Admission {
 }
 
 /**
- * The largest presence clock accepted. A client's clock grows by one per change, so
- * this is years of cursor moves at 15 Hz; a larger one could only be meant to push the
- * id's clocks past where numbers stay exact, hiding whoever announces it next.
+ * The largest presence clock accepted from a socket. A client's clock grows by one per
+ * change, so this is years of cursor moves at 15 Hz; a larger one could only be meant
+ * to push the id's clocks past where numbers stay exact, hiding whoever announces it
+ * next.
  */
 export const MAX_PRESENCE_CLOCK = 2 ** 31;
+
+/**
+ * The largest presence clock accepted from another instance. Bus clocks carry the
+ * sender's shift, so they may pass `MAX_PRESENCE_CLOCK`: every handover raises an id's
+ * clock by at most a socket's clock plus two, so this leaves room for over 2 million
+ * handovers at the socket cap, and stays below 2^53, where numbers stop being exact.
+ * An instance never publishes a clock above it (see `admit`).
+ */
+export const MAX_BUS_PRESENCE_CLOCK = 2 ** 52;
 
 const isLocal = <S extends object>(source: PresenceSource<S>): source is S =>
   typeof source !== 'string';
 
 /**
  * Which socket or instance owns each awareness client id on one board (#98), so no
- * one else can change or remove that participant's presence, here or on any instance
- * that relays it.
+ * one else can change or remove that participant's presence while its owner holds it,
+ * here or on any instance that knows the owner.
+ *
+ * Client ids are not secrets: everyone on the board sees them, and a reconnecting
+ * client reuses its own. So ownership protects an owned id from forged changes and
+ * removals, not from being taken over when its owner lets go: anyone can keep a claim
+ * on someone else's id renewed and take it at the owner's next release, as anyone
+ * could before (board names are not credentials).
  *
  * The first source to announce an id owns it until it removes the state, its socket
  * leaves, or the state times out. A claim by anyone else is held, not applied: the
@@ -78,7 +94,9 @@ export class PresenceOwners<S extends object> {
     for (const entry of entries) {
       const { clientId: id } = entry;
       const state = parsePresenceState(entry.json);
-      if (state === undefined || entry.clock > MAX_PRESENCE_CLOCK) {
+      const local = isLocal(source);
+      const cap = local ? MAX_PRESENCE_CLOCK : MAX_BUS_PRESENCE_CLOCK;
+      if (state === undefined || entry.clock > cap) {
         admission.rejected.push('invalid-state');
         continue;
       }
@@ -94,6 +112,12 @@ export class PresenceOwners<S extends object> {
       const fresh = state === null ? 0 : newShift(clockOf(id), floor, entry.clock);
       const shift = owner?.shift ?? fresh;
       const clock = entry.clock + shift;
+      // Whatever a socket's entry becomes here goes out on the bus, and so does the
+      // departure one clock above it: both must pass the other instances' cap.
+      if (local && clock + 1 > MAX_BUS_PRESENCE_CLOCK) {
+        admission.rejected.push('invalid-state');
+        continue;
+      }
       if (state !== null) {
         if (!owner) this.owners.set(id, { source, shift });
         admission.accepted.push({ ...entry, clock });

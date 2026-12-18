@@ -19,7 +19,9 @@ import {
   syncStep1Frame,
   type AwarenessEntry,
 } from './protocol';
-import { boardChannel, Room } from './room';
+import { MAX_PRESENCE_CLOCK } from './presence-owners';
+import { boardChannel, Room, type RoomContext } from './room';
+import type { BoardRef } from './store';
 import { BUS_SUBSCRIBE_RETRY } from './bus-link';
 import { removeAwarenessStates } from 'y-protocols/awareness';
 import type WebSocket from 'ws';
@@ -160,8 +162,9 @@ describe('presence across gateway instances (#98)', () => {
     });
 
     const late = [
-      { when: 'while the board loads', delayMs: 200, loadMs: 300, atLive: true },
-      { when: 'after it went Live', delayMs: 400, loadMs: 0, atLive: false },
+      // Margins of 300 ms or more either side, so a slow machine can't reorder them.
+      { when: 'while the board loads', delayMs: 400, loadMs: 800, atLive: true },
+      { when: 'after it went Live', delayMs: 800, loadMs: 0, atLive: false },
     ];
     for (const { when, delayMs, loadMs, atLive } of late) {
       it(`gets presence from a welcome past the reply timeout that arrives ${when}`, async () => {
@@ -253,7 +256,8 @@ describe('presence across gateway instances (#98)', () => {
       const { store, channel } = board();
       const bus = createMemoryBus();
       const frames: Uint8Array[] = [];
-      const first = await instance(store, { bus: capture(bus, frames), welcomeIntervalMs: 250 });
+      // An interval far longer than the burst takes, however slow the machine.
+      const first = await instance(store, { bus: capture(bus, frames), welcomeIntervalMs: 1_000 });
       await joined(first.url, ada);
       frames.length = 0;
 
@@ -272,7 +276,7 @@ describe('presence across gateway instances (#98)', () => {
         'p2',
         'p3',
       ]);
-      await settle(300);
+      await settle(1_100);
       expect(welcomes().filter((c) => c?.type === 'welcome' && c.to === 'churn')).toHaveLength(2);
     });
 
@@ -280,17 +284,19 @@ describe('presence across gateway instances (#98)', () => {
       const { store, channel } = board();
       const bus = createMemoryBus();
       const frames: Uint8Array[] = [];
-      const first = await instance(store, { bus: capture(bus, frames), welcomeIntervalMs: 200 });
+      const first = await instance(store, { bus: capture(bus, frames), welcomeIntervalMs: 1_000 });
       const a = await joined(first.url, ada);
       await bus.publish(channel, { origin: 'churn', data: HELLO_FRAME });
       await bus.publish(channel, { origin: 'churn', data: HELLO_FRAME });
       await a.disconnect();
-      await settle(50);
-      const before = frames.length;
 
-      await settle(300);
+      await settle(1_100);
 
-      expect(frames.slice(before).map((d) => decodeControlFrame(d)?.type)).not.toContain('welcome');
+      // The first hello's welcome only: the trailing one died with the room.
+      const welcomes = frames
+        .map((d) => decodeControlFrame(d)?.type)
+        .filter((t) => t === 'welcome');
+      expect(welcomes).toHaveLength(1);
     });
   });
 
@@ -491,6 +497,8 @@ describe('presence across gateway instances (#98)', () => {
     const first = await instance(store, {
       bus: capture(hub.view('first'), firstFrames),
       instanceId: 'first',
+      // Long enough that the last change surely still waits when the old socket goes.
+      awarenessPublishMs: 1_000,
     });
     const second = await instance(store, { bus: hub.view('second'), instanceId: 'second' });
     const third = await instance(store, { bus: hub.view('third'), instanceId: 'third' });
@@ -518,10 +526,55 @@ describe('presence across gateway instances (#98)', () => {
         1_000,
       );
     }
-    await settle(200);
+    await settle(1_100);
     // The first instance published the departure, and never the new owner's state as its own.
     const after = publishedEntries(firstFrames.slice(sent)).filter((e) => e.clientId === id);
     expect(after.map((e) => e.json)).toEqual(['null']);
+  });
+
+  describe('clocks one instance makes pass the checks of every other', () => {
+    for (const [label, clock] of [
+      ['just below', MAX_PRESENCE_CLOCK - 1],
+      ['at', MAX_PRESENCE_CLOCK],
+      ['just above', MAX_PRESENCE_CLOCK + 1],
+    ] as const) {
+      it(`for a state, a renewal and a departure after a squatter ${label} the socket cap, over stacked handovers`, async () => {
+        const { store } = board();
+        const bus = createMemoryBus();
+        const events: Record<string, unknown>[] = [];
+        const first = await instance(store, { bus, log: (e) => events.push(e) });
+        const second = await instance(store, { bus, log: (e) => events.push(e) });
+        const watchers = [await joined(first.url), await joined(second.url)];
+        const id = 777;
+        const shown = async (name: string) => {
+          for (const w of watchers)
+            await w.until(() => w.awareness.getStates().get(id)?.name === name, 2_000);
+        };
+
+        for (let round = 0; round < 4; round += 1) {
+          const squatter = await raw(first.url);
+          squatter.ws.send(presence(entry(id, clock, { name: `Edge${round}` })));
+          if (clock <= MAX_PRESENCE_CLOCK) await shown(`Edge${round}`);
+          // A claim held while the squatter owns the id, on either instance, takes over
+          // when it leaves: each round stacks another shift on the id's clocks.
+          const next = await raw((round % 2 === 0 ? first : second).url);
+          next.ws.send(presence(entry(id, 1, { name: `Next${round}` })));
+          await settle(50);
+          squatter.ws.close();
+          await shown(`Next${round}`);
+          next.ws.send(presence(entry(id, 2, { name: `Renewed${round}` })));
+          await shown(`Renewed${round}`);
+          next.ws.close();
+          for (const w of watchers) await w.until(() => !w.awareness.getStates().has(id), 2_000);
+        }
+
+        const rejected = events.filter((e) => e.event === 'awareness_rejected');
+        expect(rejected.filter((e) => e.source === 'bus')).toEqual([]);
+        // Only the squatter's own clock past the socket cap is refused, on its own instance.
+        const invalid = rejected.filter((e) => e.reason === 'invalid-state');
+        expect(invalid).toHaveLength(clock > MAX_PRESENCE_CLOCK ? 4 : 0);
+      }, 20_000);
+    }
   });
 
   describe('a client reconnecting with the same client id', () => {
@@ -633,15 +686,11 @@ describe('Room presence timeouts (#98)', () => {
     return { socket: socket as unknown as WebSocket, received };
   }
 
-  it("hands a held claim over when the owner's state times out (30 s without a renewal)", async () => {
-    const store = new MemoryStore();
-    const ref = store.addBoard('room');
-    const bus = createMemoryBus();
-    const frames: Uint8Array[] = [];
-    const room = new Room({
-      board: ref,
+  function roomContext(board: BoardRef, store: MemoryStore, bus: Bus): RoomContext {
+    return {
+      board,
       store,
-      bus: capture(bus, frames),
+      bus,
       instanceId: 'here',
       log: quiet,
       maxBufferedBytes: 1024 * 1024,
@@ -656,7 +705,15 @@ describe('Room presence timeouts (#98)', () => {
       maxCatchUpBytes: 1024 * 1024,
       busRetry: BUS_SUBSCRIBE_RETRY,
       welcomeIntervalMs: WELCOME_INTERVAL_MS,
-    });
+    };
+  }
+
+  it("hands a held claim over when the owner's state times out (30 s without a renewal)", async () => {
+    const store = new MemoryStore();
+    const ref = store.addBoard('room');
+    const bus = createMemoryBus();
+    const frames: Uint8Array[] = [];
+    const room = new Room(roomContext(ref, store, capture(bus, frames)));
     await room.subscription;
     const watcher = fakeSocket();
     const fresh = fakeSocket();
@@ -683,5 +740,40 @@ describe('Room presence timeouts (#98)', () => {
     expect(watcher.received.some(cursorSent)).toBe(true);
     expect(frames.some(cursorSent)).toBe(true);
     await room.close();
+  });
+
+  it('sends no welcome for a hello that arrives while it unsubscribes', async () => {
+    const store = new MemoryStore();
+    const ref = store.addBoard('room');
+    const bus = createMemoryBus();
+    const frames: Uint8Array[] = [];
+    let unsubscribed = () => undefined as void;
+    const gated: Bus = {
+      ...bus,
+      async subscribe(channel, handler, onResubscribed) {
+        const unsubscribe = await bus.subscribe(channel, handler, onResubscribed);
+        // The UNSUBSCRIBE takes a while to reach Redis; the subscription stays live till then.
+        return () =>
+          new Promise<void>((resolve) => {
+            unsubscribed = () => void unsubscribe().then(resolve);
+          });
+      },
+    };
+    const room = new Room(roomContext(ref, store, capture(gated, frames)));
+    await room.subscription;
+    await room.join(fakeSocket().socket);
+    room.receive(fakeSocket().socket, presence(entry(5, 1, { name: 'Ada' })));
+    await bus.publish(boardChannel(ref.id), { origin: 'early', data: HELLO_FRAME });
+    await bus.publish(boardChannel(ref.id), { origin: 'early', data: HELLO_FRAME });
+
+    const closing = room.close();
+    await settle(10);
+    await bus.publish(boardChannel(ref.id), { origin: 'late', data: HELLO_FRAME });
+    await settle(WELCOME_INTERVAL_MS + 50);
+    unsubscribed();
+    await closing;
+
+    const welcomes = frames.map((d) => decodeControlFrame(d)).filter((c) => c?.type === 'welcome');
+    expect(welcomes.map((c) => c?.type === 'welcome' && c.to)).toEqual(['early']);
   });
 });

@@ -260,6 +260,19 @@ describe('HelloReplies (#98)', () => {
     expect(sent.length).toBeGreaterThanOrEqual(10_000 / 250 - 1);
   });
 
+  it('answers no hello once closed, and schedules nothing', () => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const replies = new HelloReplies(250, (to) => sent.push(to));
+    replies.hello('x');
+    replies.close();
+    replies.hello('y');
+    replies.hello('x');
+    vi.advanceTimersByTime(1_000);
+    expect(sent).toEqual(['x']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('sends no trailing welcome once closed', () => {
     vi.useFakeTimers();
     const sent: string[] = [];

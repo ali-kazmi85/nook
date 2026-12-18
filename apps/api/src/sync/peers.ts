@@ -190,6 +190,7 @@ export class BoardPeers {
 export class HelloReplies {
   private readonly sent = new Map<string, number>();
   private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
+  private closed = false;
   private readonly intervalMs: number;
   private readonly reply: (to: string) => void;
 
@@ -200,7 +201,8 @@ export class HelloReplies {
 
   /** Instance `from` said hello: answer now, or once its interval is over. */
   hello(from: string): void {
-    if (this.trailing.has(from)) return;
+    // A hello can still arrive while the closed room's UNSUBSCRIBE is on its way.
+    if (this.closed || this.trailing.has(from)) return;
     const wait =
       (this.sent.get(from) ?? Number.NEGATIVE_INFINITY) + this.intervalMs - performance.now();
     if (wait <= 0) return this.send(from);
@@ -211,8 +213,9 @@ export class HelloReplies {
     this.trailing.set(from, timer);
   }
 
-  /** Cancels the welcomes still waiting: the room closed. */
+  /** Cancels the welcomes still waiting, and answers no more: the room closed. */
   close(): void {
+    this.closed = true;
     for (const timer of this.trailing.values()) clearTimeout(timer);
     this.trailing.clear();
     this.sent.clear();

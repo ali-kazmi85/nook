@@ -59,10 +59,18 @@ describe.skipIf(!databaseUrl || !redisUrl)('presence across instances on Redis (
     taps = [];
   });
 
-  async function instance(log: (event: Record<string, unknown>) => void = () => undefined) {
+  async function instance(
+    log: (event: Record<string, unknown>) => void = () => undefined,
+    peerReplyTimeoutMs?: number,
+  ) {
     const bus = createRedisBus(redisUrl ?? '');
     buses.push(bus);
-    const gateway = createSyncGateway({ bus, store: createDbStore(handle.db), log });
+    const gateway = createSyncGateway({
+      bus,
+      store: createDbStore(handle.db),
+      log,
+      ...(peerReplyTimeoutMs !== undefined && { peerReplyTimeoutMs }),
+    });
     const server = await serveGateway(gateway);
     servers.push(server);
     return server;
@@ -126,7 +134,8 @@ describe.skipIf(!databaseUrl || !redisUrl)('presence across instances on Redis (
       name: 'Bo',
       color: '#3C6B9A',
     });
-    const second = await instance();
+    // Waits up to 5 s for replies, so finishing well before shows the replies came.
+    const second = await instance(undefined, 5_000);
 
     const started = performance.now();
     const joiner = await raw(second, slug);
@@ -154,8 +163,8 @@ describe.skipIf(!databaseUrl || !redisUrl)('presence across instances on Redis (
     const states = new Map(before.map((e) => [e.clientId, JSON.parse(e.json) as unknown]));
     expect(states.get(a.doc.clientID)).toEqual(ada);
     expect(states.get(bo.doc.clientID)).toMatchObject({ name: 'Bo', color: '#3C6B9A' });
-    // One Redis round trip for the hello and welcomes, not the 1 s reply timeout.
-    expect(elapsed).toBeLessThan(900);
+    // A Redis round trip for the hello and welcomes, not the 5 s reply timeout.
+    expect(elapsed).toBeLessThan(2_500);
   });
 
   it("refuses a forged claim on another instance's participant: it never reaches Redis or anyone", async () => {

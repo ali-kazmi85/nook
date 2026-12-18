@@ -1,6 +1,11 @@
 import { MAX_PRESENCE_STATE_BYTES } from '@nook/shared';
 import { describe, expect, it } from 'vitest';
-import { MAX_PRESENCE_CLOCK, PresenceOwners, type PresenceSource } from './presence-owners';
+import {
+  MAX_BUS_PRESENCE_CLOCK,
+  MAX_PRESENCE_CLOCK,
+  PresenceOwners,
+  type PresenceSource,
+} from './presence-owners';
 import type { AwarenessEntry } from './protocol';
 
 type Socket = { name: string };
@@ -275,17 +280,43 @@ describe('PresenceOwners (#98)', () => {
       }
     }
 
-    it('drops a clock past MAX_PRESENCE_CLOCK, from anyone, and accepts one at it', () => {
-      for (const source of [a, 'peer'] as const) {
+    it('caps socket clocks at MAX_PRESENCE_CLOCK and bus clocks at MAX_BUS_PRESENCE_CLOCK', () => {
+      const caps = [
+        [a, MAX_PRESENCE_CLOCK],
+        ['peer', MAX_BUS_PRESENCE_CLOCK],
+      ] as const;
+      for (const [source, cap] of caps) {
         const h = new Harness();
         const accepted = h.admit(source, [
-          entry(1, MAX_PRESENCE_CLOCK + 1, state('Far')),
+          entry(1, cap + 1, state('Far')),
           entry(2, Number.MAX_SAFE_INTEGER, 'null'),
-          entry(3, MAX_PRESENCE_CLOCK, state('Edge')),
+          entry(3, cap, state('Edge')),
+          entry(4, cap - 1, state('Below')),
         ]);
-        expect(accepted.map((e) => e.clientId)).toEqual([3]);
+        expect(accepted.map((e) => e.clientId)).toEqual([3, 4]);
         expect(h.rejected).toEqual(['invalid-state', 'invalid-state']);
       }
+    });
+
+    it('accepts from the bus a shifted clock past the socket cap', () => {
+      const h = new Harness();
+      expect(h.admit('peer', [entry(1, MAX_PRESENCE_CLOCK + 2, state('Next'))])).toHaveLength(1);
+    });
+
+    it('never makes a socket clock that, or whose departure, another instance would refuse', () => {
+      const h = new Harness();
+      h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 2, state('Old'))]);
+      h.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 1, 'null')]);
+      // Shifted past the last departure, this would land on the bus cap, its departure past it.
+      expect(h.admit(a, [entry(1, 1, state('Next'))])).toEqual([]);
+      expect(h.rejected).toEqual(['invalid-state']);
+      expect(h.owners.ownedLocally(1)).toBe(false);
+
+      const fits = new Harness();
+      fits.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 3, state('Old'))]);
+      fits.admit('peer', [entry(1, MAX_BUS_PRESENCE_CLOCK - 2, 'null')]);
+      const [next] = fits.admit(a, [entry(1, 1, state('Next'))]);
+      expect(next?.clock).toBe(MAX_BUS_PRESENCE_CLOCK - 1);
     });
 
     it('still shows the next owner of an id whose last owner left at the clock cap', () => {
