@@ -56,12 +56,10 @@ export function BoardPage({ slug }: { slug: string }) {
   );
 
   const open = joined && state.status === 'ready';
-  // Once per page: the board still works and syncs, but offline edits won't survive a reload.
-  const cacheNoticeShown = useRef(false);
+  // Once the cache is gone (it never comes back on this page): the board still works and
+  // syncs, but offline edits won't survive a reload.
   useEffect(() => {
-    if (!open || !cacheUnavailable || cacheNoticeShown.current) return;
-    cacheNoticeShown.current = true;
-    toast.show(OFFLINE_CACHE_UNAVAILABLE_MESSAGE, { duration: 8000 });
+    if (open && cacheUnavailable) toast.show(OFFLINE_CACHE_UNAVAILABLE_MESSAGE, { duration: 8000 });
   }, [open, cacheUnavailable, toast]);
   // Editing needs a board that can still take changes; looking around doesn't.
   const interactive = open && !readOnly;
