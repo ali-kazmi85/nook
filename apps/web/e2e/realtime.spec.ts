@@ -25,8 +25,8 @@ import { editingTag, remoteOutlines } from './presenceBoard';
  * The sync provider (#20) and presence (#21, #22) against the real gateway: every
  * participant is its own browser context, connected through the Vite proxy, or
  * straight to a deployed build with `E2E_BASE_URL` (#67, `e2e/remote.ts`) (RT-04,
- * RT-05, RT-06, RT-07, RT-08, RT-10). The PRD's acceptance criteria themselves (AC-02 … AC-05,
- * AC-07) are the acceptance suite's, in `acceptance/` (#26).
+ * RT-05, RT-06, RT-07, RT-08, RT-10). The PRD's acceptance criteria themselves
+ * (AC-02 … AC-05, AC-07) are the acceptance suite's, in `acceptance/` (#26).
  */
 
 test.skip(!canCreateBoards && !process.env.CI, NO_DB_REASON);
