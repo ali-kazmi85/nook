@@ -33,6 +33,10 @@ export const UNAVAILABLE_MESSAGE = "Couldn't reach nook. Check your connection a
 
 export const SERVER_ERROR_MESSAGE = 'Something went wrong on our side. Try again.';
 
+/** Toast copy when the board's IndexedDB cache couldn't open or had to detach (#68). */
+export const OFFLINE_CACHE_UNAVAILABLE_MESSAGE =
+  'Offline copy unavailable. Your changes still sync, but changes made while offline won’t survive a reload.';
+
 /** Toast copy for a boards request that failed for a reason other than the input. */
 export function requestFailureMessage(failure: BoardsRequestFailure): string {
   if (failure.kind === 'rate-limited') return rateLimitMessage(failure.retryAfterSeconds);
