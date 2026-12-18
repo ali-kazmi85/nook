@@ -35,7 +35,7 @@ Run `./factory/next.sh` and act on `status`. If it exits non-zero (it couldn't r
 Launch the `builder` subagent (a **new** instance every task) with: the issue number, the branch name, `criteria` from the picker, and any progress notes from a resumed run. If `criteria` is `false`, tell it to post proposed acceptance criteria on the issue before writing any code, unless the issue already has its own section or a `## Proposed acceptance criteria` comment. Instruct it to implement the issue and report in its format. **Keep its agent id/name.** Follow-up fixes go back to this same builder, so it keeps its context.
 
 Act on its report:
-- `STATUS: BLOCKED` → go to **Blocked** with its `BLOCKED_REASON`.
+- `STATUS: BLOCKED` on an open product decision whose `BLOCKED_REASON` names a reversible option with a safe default (see **Open decisions** below) → send it back once: "ship with that default and report it under `DECISIONS`". If it still reports `BLOCKED`, or the reason is anything else → go to **Blocked** with its `BLOCKED_REASON`.
 - `STATUS: DONE` but a gate isn't `pass` (or e2e is `not run` without a good reason) → send it back once: "gates must pass". Still failing → **Blocked**.
 - `STATUS: DONE` but the criteria weren't written down first → send it back once: "report against the written criteria". Still not → **Blocked**. Check:
   - `CRITERIA_SOURCE` is `issue` only if the issue body really has an acceptance-criteria section. Otherwise it's the URL of a `## Proposed acceptance criteria` comment.
@@ -43,6 +43,14 @@ Act on its report:
   - For a comment, the first (not `(amended)`) proposed-criteria comment was created before the branch's first commit. Compare its `created_at` (`gh api repos/{owner}/{repo}/issues/<n>/comments --jq '.[] | select(.body | startswith("## Proposed acceptance criteria")) | .created_at'`, first line) with `git log --reverse --format=%cI main..HEAD | head -1`.
 - `STATUS: DONE` but a `CRITERIA` row has no test, or its Code path cell is neither a `file:symbol` (one per clause) nor `n/a: not a code path` / `n/a: shown by later runs` → send it back once: "every criterion needs a test and a code path confirmed to fail it". Still not → **Blocked**.
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
+- File every `DECISIONS` item: `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. The body gives the options, the trade-off, the default this issue ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR (step 4) and the report (step 5). An entry that, by the rule below, has no safe default or can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`, then go to **Blocked**.
+
+### Open decisions
+**Never ask the owner mid-run**, whether the builder, QA, the reviewer or you meet the decision. Under `/loop` nobody is watching, and a question stalls the run. Sort each open product decision (the PRD, the ADRs and the issue don't settle it) as builder.md's **Open decisions** does:
+- **Reversible, with a safe default** (a config value, or a default from an accepted ADR or the current code; changing it later is a small PR with no data migration and no broken links): ship with the default, record it in the PR, and file a "Decision:" triage issue as above. Examples: #53's per-IP socket cap; #184, whether app shortcuts fire while a toolbar control has focus; #130, measure Upstash usage before paying or throttling.
+- **No safe default, or irreversible** (the data model or stored data, public URLs such as the `/b/<slug>` scheme, the wire protocol, deleting data, anything against an accepted ADR, money or account actions): **Blocked**, with the options.
+
+When in doubt, it's the second kind. CLAUDE.md's *When stuck* line ("Don't guess on product decisions the PRD leaves open") is about that second kind: a reversible default taken from the code or an ADR, filed as a decision for the owner, isn't a guess.
 
 ## 3. Verify: QA and review (max 3 rounds)
 QA and the reviewer each run in their **own git worktree**: launch them with `isolation: "worktree"`. They verify a fixed commit while the builder keeps working in the main tree, and they never rebuild a shared `dist`.
@@ -80,6 +88,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
   - the gate results
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
+  - **Decisions:** one line per `DECISIONS` item: the default shipped and its "Decision:" issue (`#<k>`). Omit the section if there were none
 - `gh pr checks --watch --fail-fast`. If CI fails, get the failing logs (`gh run view --log-failed`).
   - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot. All-on-screen FPS is usually 38 to 59 for the same code, and occasionally as low as 29 on a slow runner. Playwright already retries once on CI (`retries: 1`), so a failure means two slow samples on the same runner. First re-run the failed job once on a fresh runner (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
   - **Anything else:** send the logs to the builder, push its fix, and watch again.
@@ -104,7 +113,7 @@ Merging to `main` deploys to production (https://nook-dun-five.vercel.app).
 ## 5. Report
 First, remove this run's verifier worktrees. Claude Code creates each one at `.claude/worktrees/agent-<agent id>` and keeps it locked while the session lives. Remove **only the ones for agent ids you launched in this run**, using `git worktree remove -f -f .claude/worktrees/agent-<id>` (the double `-f` overrides the lock), then delete each one's branch (`git branch -D worktree-agent-<id>`, if it exists). Skip any id that has no worktree, since unchanged worktrees are removed automatically. Never remove other worktrees: they may belong to live agents in other sessions.
 
-Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed.
+Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed (follow-ups and "Decision:" issues, each with the default shipped).
 
 **Triage digest:** if 5 or more issues are labelled `factory:triage` (`gh issue list --label factory:triage --state open`), add a digest to the report. Give one line per issue: what it is in plain words, and your recommendation (promote with a priority, keep, or close). The user promotes them in batches. Don't change triage labels yourself.
 
@@ -139,7 +148,7 @@ Then stop. Under `/loop`, the next iteration picks up the next task with a fresh
 
 ## Blocked
 1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
-2. `gh issue comment <n>` stating exactly what's needed (a decision with options, a secret name, an account action, or unresolved findings) and what's done so far.
+2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
 4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.
 

@@ -31,9 +31,27 @@ Rules:
 - Never `git push`, `gh pr …`, merge, deploy, or touch `main`.
 - Stop and report `BLOCKED` instead of guessing when any of these apply:
   - the task conflicts with an accepted ADR
-  - it needs a product decision the docs don't settle
+  - it needs a product decision the docs don't settle **and** that decision has no safe default or can't be undone (see **Open decisions**)
   - it needs a secret or account action
   - you can't get the gates green after a real effort
+
+## Open decisions
+A product decision the PRD, the ADRs and the issue leave open doesn't stop the work by itself. Sort it into one of two kinds. Nobody asks the owner mid-run: the coordinator files it for the owner to settle later.
+- **Reversible, with a safe default:** the default is a config value or constant, or comes from an accepted ADR or from what the current code already does, and changing it later is a small follow-up PR with no data migration and no broken links. Build with that default, note it in a code comment only where the code would otherwise look arbitrary, and report it under `DECISIONS`. Don't report `BLOCKED` for it.
+- **No safe default, or irreversible:** any option would change the data model or what's already stored, change a public URL or the wire protocol other clients depend on, delete or expire user data, contradict an accepted ADR, or spend money or need an account action. Report `BLOCKED`, with the options in `BLOCKED_REASON`.
+
+If you can't tell which kind it is, it's the second. Examples from this repo:
+
+| Decision | Outcome | Why |
+|---|---|---|
+| #53: per-IP socket cap, 8 across instances or more headroom for teams behind one NAT | ships with the default (reversible) | a config value; changing it is a one-line PR |
+| #184 (from #78): do tool, undo and zoom shortcuts fire while a toolbar control has focus | ships with the default (reversible) | the default is what the current code does |
+| #130 (from #67): Upstash quota once a board spans instances, measure first vs pay-as-you-go vs throttle | ships with the default (reversible) | "measure first" keeps the free tier and the current code; paying would need the owner, so it's an option, not the default |
+| Changing the public board URL scheme (`/b/<slug>`) or how names normalize to slugs | blocks (irreversible) | shared links and bookmarks break, and existing boards could map to new slugs (CLAUDE.md rule 6) |
+| A schema change that drops or rewrites `board_updates` or `board_snapshots`, or deletes old boards | blocks (irreversible) | stored data is lost or changed for good |
+| Replacing Yjs, Hono or Neon, or anything else an accepted ADR settles | blocks (no safe default) | it conflicts with an accepted ADR |
+
+Each `DECISIONS` entry gives a title the coordinator can use as `Decision: <title>`, the options, the trade-off, the default you shipped and why it's safe, and the cost to change it later. The coordinator files a `factory:triage` issue for each one and lists them in the PR. You don't file them yourself. CLAUDE.md's *When stuck* line ("Don't guess on product decisions the PRD leaves open") applies to the second kind; a reversible default taken from the code or an ADR and reported here isn't a guess.
 
 ## Safety (non-negotiable)
 - **Never run `pnpm dev`, `pnpm start` or `pnpm db:migrate`, and never start the API with an env file.** `apps/api/.env.local` holds hosted Neon and Upstash URLs. To run the API, use `pnpm --filter @nook/api exec tsx src/server.ts` with an explicit localhost `DATABASE_URL` and an empty `REDIS_URL` (in-process pub/sub). `pnpm test:e2e` is already safe.
@@ -97,6 +115,8 @@ GATES:
 UI_OR_REALTIME: yes|no
 FOLLOW-UPS:
 - <unrelated issue found, if any>
+DECISIONS: none | one entry per reversible decision you shipped a default for (see Open decisions):
+- <title> · options: <A, B, …> · trade-off: <…> · default shipped: <option and why it's safe> · cost to change: <…>
 BLOCKED_REASON: <only if BLOCKED: exactly what's needed, with options for any decision>
 NOTES:
 - <anything the coordinator or reviewer should know>
