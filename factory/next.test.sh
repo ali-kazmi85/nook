@@ -7,10 +7,14 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin" "$tmp/events"
 # `gh api …/issues/<n>/events` serves $FAKE_EVENTS/<n>.json ([] when absent), fails when
 # FAKE_EVENTS_FAIL is set, prints non-JSON with exit 0 when FAKE_EVENTS_GARBAGE is set,
-# and logs each such call to $FAKE_CALLS.
+# and logs each such call to $FAKE_CALLS. `gh issue list --label factory:proposals` serves
+# $FAKE_TRACKER ([] when absent: no tracker issue) and fails when FAKE_TRACKER_FAIL is set.
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
-if [[ "$1" == api ]]; then
+if [[ "$*" == *"--label factory:proposals"* ]]; then
+  [[ -z "${FAKE_TRACKER_FAIL:-}" ]] || { echo 'HTTP 502' >&2; exit 1; }
+  if [[ -f "$FAKE_TRACKER" ]]; then cat "$FAKE_TRACKER"; else echo '[]'; fi
+elif [[ "$1" == api ]]; then
   n=$(sed -E 's#.*/issues/([0-9]+)/events.*#\1#' <<<"$2"); echo "$n" >> "$FAKE_CALLS"
   [[ -z "${FAKE_EVENTS_FAIL:-}" ]] || exit 1
   [[ -z "${FAKE_EVENTS_GARBAGE:-}" ]] || { echo '<html>rate limited</html>'; exit 0; }
@@ -29,12 +33,21 @@ labeled() { # number label time: issue <number> got <label> at <time>, for the n
   jq -c --arg l "$2" --arg t "$3" '. + [{event:"labeled", label:{name:$l}, created_at:$t}]' "$f" > "$f.new"
   mv "$f.new" "$f"
 }
+tracker() { # pending-section-lines…: the open proposals tracker (#99's format) for the next check only
+  local body; body=$(printf '%s\n' "$tracker_header" '## Pending' '' "$@" '' '## Rejected' '' '- R1 · An old idea')
+  jq -n --arg b "$body" '[{number: 99, body: $b}]' > "$tmp/tracker.json"
+}
+tracker_header='Improvements the factory proposes.
+
+**How to act on a proposal**
+- **Approve:** tick its box.
+- **Reject:** strike the title through (`~~title~~`). The next run moves it to *Rejected*.'
 run() { # closed-json: runs next.sh on $tmp/open.json; after 10 s its whole process group is killed, so a hang fails
   : > "$tmp/calls"
-  PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED="$1" FAKE_EVENTS="$tmp/events" FAKE_CALLS="$tmp/calls" \
+  PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED="$1" FAKE_EVENTS="$tmp/events" FAKE_CALLS="$tmp/calls" FAKE_TRACKER="$tmp/tracker.json" \
     perl -e '$p = fork // die; if (!$p) { setpgrp; exec @ARGV } $SIG{ALRM} = sub { kill "KILL", -$p; exit 124 };
       alarm 10; waitpid $p, 0; exit($? >> 8)' "$here/next.sh" || echo "next.sh exited $?"
-  rm -f "$tmp/events/"*
+  rm -f "$tmp/events/"* "$tmp/tracker.json"
 }
 check() { # name expected-substring closed-json issue-json…
   local name=$1 want=$2 closed=$3; shift 3
@@ -109,6 +122,38 @@ out=$(FAKE_EVENTS_GARBAGE=1 run '[]' 2>"$tmp/err")
 if jq -e '.status == "ready" and .number == 4' <<<"$out" >/dev/null 2>&1 && grep -q "couldn't read label events for #8" "$tmp/err"; then
   echo "ok   non-JSON events fall back to the number with a warning"
 else echo "FAIL non-JSON events: stdout $out, stderr $(cat "$tmp/err")"; fails=$((fails+1)); fi
+
+# Preflight (#173): rows in the proposals tracker awaiting filing stop the picker.
+pending='- [ ] **R18** · process · S2 · value med · effort S · suggested p2 · seen 1× · QA fails AC breaches
+  - #68: evidence that mentions ~~**R5**~~ in a sub-bullet'
+tracker "$pending" '- [x] **R7** · process · S2 · value high · effort M · suggested p1 · seen 2× · Lanes → p1' '  - #25: evidence'
+check "a ticked row → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker '- [ ] **R19** · code-health · S3 · value low · effort S · suggested p3 · seen 1× · ~~Rename things~~' "$pending"
+check "a struck-through row → preflight" '{"status":"preflight","rows":["R19"]}' '[]' "$(issue 3 '')"
+tracker '- [X] **R7** · process · Lanes' '- [ ] ~~**R19** · code-health · Rename things~~' "$pending"
+check "every row needing action is listed" '{"status":"preflight","rows":["R7","R19"]}' '[]' "$(issue 3 '')"
+tracker "$pending"
+check "the header's ~~title~~ and ~~struck~~ evidence alone → picks a task" '"status":"ready","number":3' '[]' "$(issue 3 '')"
+tracker "$pending"; jq '.[0].body += "\n- [x] **R2** · ticked, but under Rejected"' "$tmp/tracker.json" > "$tmp/t.json"
+mv "$tmp/t.json" "$tmp/tracker.json"
+check "a ticked row outside Pending → picks a task" '"status":"ready","number":3' '[]' "$(issue 3 '')"
+tracker
+check "an empty Pending section → picks a task" '"status":"ready","number":3' '[]' "$(issue 3 '')"
+check "no tracker issue → picks a task" '"status":"ready","number":3' '[]' "$(issue 3 '')"
+tracker '- [x] **R7** · process · Lanes'
+check "preflight comes before resume" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 12 factory:in-progress)"
+tracker "$pending"
+check "resume still wins once the tracker is clear" '"status":"resume","number":12' '[]' "$(issue 12 factory:in-progress)"
+echo "[$(issue 3 '')]" > "$tmp/open.json"
+out=$(FAKE_TRACKER_FAIL=1 run '[]' 2>"$tmp/err")
+if [[ "$out" == "next.sh exited 1" ]] && grep -q "couldn't read the factory:proposals tracker" "$tmp/err"; then
+  echo "ok   an unreadable tracker fails loudly"
+else echo "FAIL unreadable tracker: stdout $out, stderr $(cat "$tmp/err")"; fails=$((fails+1)); fi
+echo '<html>rate limited</html>' > "$tmp/tracker.json"
+out=$(run '[]' 2>"$tmp/err")
+if [[ "$out" == "next.sh exited 1" ]] && grep -q "couldn't read the factory:proposals tracker" "$tmp/err"; then
+  echo "ok   a non-JSON tracker response fails loudly"
+else echo "FAIL non-JSON tracker: stdout $out, stderr $(cat "$tmp/err")"; fails=$((fails+1)); fi
 
 echo '[]' > "$tmp/open.json"
 out=$(run '[]')

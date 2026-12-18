@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Picks the next factory task deterministically.
 # Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"...","criteria":true|false}
+# or {"status":"preflight","rows":["R<id>",…]}.
+#   preflight - a row under "## Pending" in the open factory:proposals tracker is ticked (approved)
+#             or has its title struck through (rejected). The coordinator must run the skill's
+#             step 0 (file approved proposals) and then run next.sh again. This comes before
+#             resume: filing is quick and happens on main, so a resumed task starts clean and an
+#             approval is always filed by the very next run.
 #   criteria (resume/ready only) - a hint: the body has a line starting with "Acceptance criteria"
 #             (optionally as a #-heading or in bold) directly followed by a list item. The builder
 #             makes the final call, since a section in an unusual format can read as false.
@@ -18,6 +24,33 @@
 #   blocked - open issues remain, but every one is blocked, awaiting triage (factory:triage)
 #             or waiting on dependencies
 set -euo pipefail
+
+# Preflight: never pick a task while the proposals tracker has rows awaiting filing (#173).
+# No open tracker issue means nothing to file, so picking carries on. A tracker that can't be
+# read stops the picker: skipping the check would silently leave approvals unfiled.
+fail_tracker() {
+  echo "next.sh: couldn't read the factory:proposals tracker ($1); not picking a task without the preflight check" >&2
+  exit 1
+}
+tracker=$(gh issue list --label factory:proposals --state open --limit 10 --json number,body) || fail_tracker "gh failed"
+jq -e 'type == "array"' <<<"$tracker" >/dev/null 2>&1 || fail_tracker "not a JSON list of issues"
+# Only "- [x] **R<id>**" rows, and "- [ ] **R<id>**" rows with a ~~struck~~ title, count; the
+# tracker's instructions above "## Pending" also contain "~~title~~" and must not.
+rows=$(jq -c '
+  [ .[] | (.body // "") | gsub("\r"; "") | split("\n")
+    | foreach .[] as $l ({in: false};
+        if ($l | test("^#{1,6}[ \t]")) then .in = ($l | test("^##[ \t]+Pending[ \t]*$"; "i")) | .row = null
+        else .row = (if .in and (($l | test("^- \\[[xX]\\] (~~)?\\*\\*R[0-9]+\\*\\*"))
+                                  or ($l | test("^- \\[ \\] (~~)?\\*\\*R[0-9]+\\*\\*") and test("~~[^~]+~~")))
+                     then $l else null end)
+        end;
+        .row // empty)
+    | capture("\\*\\*(?<id>R[0-9]+)\\*\\*").id ]
+' <<<"$tracker")
+if [[ "$rows" != "[]" ]]; then
+  jq -cn --argjson rows "$rows" '{status: "preflight", rows: $rows}'
+  exit 0
+fi
 
 open_json=$(gh issue list --label factory --state open --limit 300 --json number,title,labels,body)
 closed=$(gh issue list --label factory --state closed --limit 300 --json number --jq '[.[].number]')
