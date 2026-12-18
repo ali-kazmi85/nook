@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, onTestFinished } from 'vitest';
-import { listeningHosts, portListeners, readyLine } from './e2e-guard.mjs';
+import { listeningHosts, portListeners, processTree, readyLine, runTool } from './e2e-guard.mjs';
 import { stopChild } from './stop-child.mjs';
 
 const SERVE = fileURLToPath(new URL('./e2e-serve.mjs', import.meta.url));
@@ -146,96 +146,131 @@ function exitedWithin(run: { exited: Promise<number | null> }, ms: number) {
   return Promise.race([run.exited, new Promise((done) => setTimeout(() => done('running'), ms))]);
 }
 
-describe('e2e-serve: a local run only tests a server it started (#167)', () => {
-  /** The guard's refusal: exit 1, the holder named, no ready line. */
-  async function expectRefused(run: ReturnType<typeof serve>, port: number) {
-    expect(await exitedWithin(run, 4000)).toBe(1);
-    expect(run.output.stderr).toContain(`the web port ${port} is already in use`);
-    expect(run.output.stderr).toContain(`pid ${process.pid}:`);
-    expect(run.output.stderr).toContain(`kill ${process.pid}`);
-    expect(run.output.stdout).not.toContain(readyLine('web'));
-  }
+describe(
+  'e2e-serve: a local run only tests a server it started (#167)',
+  { timeout: 20_000 },
+  () => {
+    /** The guard's refusal: exit 1, the holder named, no ready line. */
+    async function expectRefused(run: ReturnType<typeof serve>, port: number) {
+      // Within a few seconds normally; the margin is for a loaded CI runner.
+      expect(await exitedWithin(run, 8000)).toBe(1);
+      expect(run.output.stderr).toContain(`the web port ${port} is already in use`);
+      expect(run.output.stderr).toContain(`pid ${process.pid}:`);
+      expect(run.output.stderr).toContain(`kill ${process.pid}`);
+      expect(run.output.stdout).not.toContain(readyLine('web'));
+    }
 
-  const held: [label: string, host: string | undefined, holder: Holder][] = [
-    ['127.0.0.1', '127.0.0.1', 'ok'],
-    ['127.0.0.1', '127.0.0.1', '503'],
-    ['127.0.0.1', '127.0.0.1', 'raw'],
-    ['all interfaces', undefined, 'ok'],
-    ...(hasIpv6 ? [['::1', '::1', 'ok'] as [string, string, Holder]] : []),
-  ];
-  it.each(held)(
-    'refuses a port already held on %s (holder: %s), without starting its own server',
-    async (_label, host, holder) => {
-      const port = await foreign(host, 0, holder);
-      const marker = join(scratch, `started-${port}`);
-      const run = serve(port, `touch '${marker}'`);
+    const held: [label: string, host: string | undefined, holder: Holder][] = [
+      ['127.0.0.1', '127.0.0.1', 'ok'],
+      ['127.0.0.1', '127.0.0.1', '503'],
+      ['127.0.0.1', '127.0.0.1', 'raw'],
+      ['all interfaces', undefined, 'ok'],
+      ...(hasIpv6 ? [['::1', '::1', 'ok'] as [string, string, Holder]] : []),
+    ];
+    it.each(held)(
+      'refuses a port already held on %s (holder: %s), without starting its own server',
+      async (_label, host, holder) => {
+        const port = await foreign(host, 0, holder);
+        const marker = join(scratch, `started-${port}`);
+        const run = serve(port, `touch '${marker}'`);
 
-      await expectRefused(run, port);
-      expect(existsSync(marker)).toBe(false);
-    },
-  );
+        await expectRefused(run, port);
+        expect(existsSync(marker)).toBe(false);
+      },
+    );
 
-  it.each<Holder>(['ok', '503', 'raw'])(
-    'refuses a holder (%s) that takes the port after the check, before its own server is up, and stops its own',
-    async (holder) => {
+    it.each<Holder>(['ok', '503', 'raw'])(
+      'refuses a holder (%s) that takes the port after the check, before its own server is up, and stops its own',
+      async (holder) => {
+        const port = await freePort();
+        const run = serve(port, httpServer(port, { delay: 2 }));
+        await run.printed('starting on port');
+        await foreign('127.0.0.1', port, holder);
+
+        await expectRefused(run, port);
+        // With the holder gone nothing answers: the guard stopped its own as well.
+        await close(servers.pop());
+        expect(await listeningHosts(port)).toEqual([]);
+      },
+    );
+
+    it.each<Holder>(['503', 'raw'])(
+      'refuses a holder (%s) when its own server then crashes on bind, naming the holder',
+      async (holder) => {
+        const port = await freePort();
+        // A health URL that takes 1.5 s to say 503: the guard's first poll is still waiting
+        // on it when its server crashes, so the check after that poll comes after the crash.
+        const health = await slowHealth(1500);
+        const run = serve(port, httpServer(port, { delay: 0.3 }), health);
+        await run.printed('starting on port');
+        // All interfaces: ours can't bind beside it on any platform (EADDRINUSE).
+        await foreign(undefined, port, holder);
+
+        await expectRefused(run, port);
+        expect(run.output.stderr).toContain('EADDRINUSE');
+      },
+    );
+
+    it.runIf(hasIpv6)(
+      'refuses a holder found beside its own server once that answers',
+      async () => {
+        const port = await freePort();
+        // Ours on ::1 and the holder on 127.0.0.1 coexist on every platform.
+        const run = serve(port, httpServer(port, { host: '::1' }));
+        await run.printed('starting on port');
+        await foreign('127.0.0.1', port, 'ok');
+
+        await expectRefused(run, port);
+        await close(servers.pop());
+        expect(await listeningHosts(port)).toEqual([]);
+      },
+    );
+
+    it('reports ready once its own server answers, and stops it when stopped', async () => {
       const port = await freePort();
-      const run = serve(port, httpServer(port, { delay: 2 }));
-      await run.printed('starting on port');
-      await foreign('127.0.0.1', port, holder);
+      const run = serve(port, httpServer(port));
+      await run.printed(readyLine('web'));
+      expect(await listeningHosts(port)).not.toEqual([]);
 
-      await expectRefused(run, port);
-      // With the holder gone nothing answers: the guard stopped its own as well.
-      await close(servers.pop());
+      run.guard.kill('SIGTERM');
+      expect(await exitedWithin(run, 8000)).not.toBe('running');
       expect(await listeningHosts(port)).toEqual([]);
-    },
-  );
+    });
 
-  it.each<Holder>(['503', 'raw'])(
-    'refuses a holder (%s) when its own server then crashes on bind, naming the holder',
-    async (holder) => {
+    /** A shell command that leaves `node` listening on `port` and exits 3 after `delay`. */
+    const orphaning = (port: number, delay: number) =>
+      `"${process.execPath}" -e "require('http').createServer((q, r) => r.end('ours'))` +
+      `.listen(${port})" & sleep ${delay}; exit 3`;
+
+    it('stops what its server left listening on its port when the server exits early, without calling it foreign', async () => {
       const port = await freePort();
-      // A health URL that takes 1.5 s to say 503: the guard's first poll is still waiting
-      // on it when its server crashes, so the check after that poll comes after the crash.
-      const health = await slowHealth(1500);
-      const run = serve(port, httpServer(port, { delay: 0.3 }), health);
+      // The URL is on another, empty port, so the guard is still waiting when the shell
+      // exits and leaves its `node` listening on the guarded port, now with no parent.
+      const run = serve(port, orphaning(port, 1), `http://localhost:${await freePort()}`);
       await run.printed('starting on port');
-      // All interfaces: ours can't bind beside it on any platform (EADDRINUSE).
-      await foreign(undefined, port, holder);
 
-      await expectRefused(run, port);
-      expect(run.output.stderr).toContain('EADDRINUSE');
-    },
-  );
+      expect(await exitedWithin(run, 8000)).toBe(3);
+      expect(run.output.stderr).not.toContain('already in use');
+      expect(run.output.stdout).not.toContain(readyLine('web'));
+      expect(await listeningHosts(port)).toEqual([]);
+    });
 
-  it.runIf(hasIpv6)('refuses a holder found beside its own server once that answers', async () => {
-    const port = await freePort();
-    // Ours on ::1 and the holder on 127.0.0.1 coexist on every platform.
-    const run = serve(port, httpServer(port, { host: '::1' }));
-    await run.printed('starting on port');
-    await foreign('127.0.0.1', port, 'ok');
+    it('stops what its server left listening when the server exits after ready', async () => {
+      const port = await freePort();
+      const run = serve(port, orphaning(port, 2));
+      await run.printed(readyLine('web'));
 
-    await expectRefused(run, port);
-    await close(servers.pop());
-    expect(await listeningHosts(port)).toEqual([]);
-  });
+      expect(await exitedWithin(run, 8000)).toBe(3);
+      expect(await listeningHosts(port)).toEqual([]);
+    });
 
-  it('reports ready once its own server answers, and stops it when stopped', async () => {
-    const port = await freePort();
-    const run = serve(port, httpServer(port));
-    await run.printed(readyLine('web'));
-    expect(await listeningHosts(port)).not.toEqual([]);
-
-    run.guard.kill('SIGTERM');
-    expect(await exitedWithin(run, 3000)).not.toBe('running');
-    expect(await listeningHosts(port)).toEqual([]);
-  });
-
-  it("exits with its server's exit code when the server exits early", async () => {
-    const run = serve(await freePort(), 'exit 3');
-    expect(await run.exited).toBe(3);
-    expect(run.output.stdout).not.toContain(readyLine('web'));
-  });
-});
+    it("exits with its server's exit code when the server exits early", async () => {
+      const run = serve(await freePort(), 'exit 3');
+      expect(await run.exited).toBe(3);
+      expect(run.output.stdout).not.toContain(readyLine('web'));
+    });
+  },
+);
 
 describe('pnpm test:e2e with a foreign server on its port (#167)', () => {
   it('stops before building or testing, with the guard error', async () => {
@@ -262,12 +297,21 @@ describe('pnpm test:e2e with a foreign server on its port (#167)', () => {
       detached: true,
     });
     onTestFinished(async () => {
+      // What this run started, before stopping it: Playwright puts each server in its
+      // own process group, but it is still a descendant of `run` until its parent dies.
+      const table = await runTool('ps', ['-A', '-o', 'pid=,ppid=']);
+      const ours = run.pid && table ? processTree(run.pid, table) : new Set<number>();
       await stopGroup(run);
-      // Playwright stopped during its server setup can leave a server behind, in its own
-      // process group; anything but this test still listening on the run's ports is one.
+      // Playwright stopped during its server setup can leave such a server behind:
+      // stop a listener on the run's ports only if it is one of those.
       for (const port of [webPort, apiPort]) {
         for (const { pid } of (await portListeners(port)) ?? []) {
-          if (pid !== process.pid) process.kill(pid, 'SIGKILL');
+          if (!ours.has(pid)) continue;
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
         }
       }
     });
