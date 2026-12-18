@@ -492,7 +492,8 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     );
     expect(result).toMatchObject({ boards: 1, failed: 0 });
     expect(result.rows).toBeGreaterThan(0);
-    expect(await storedRows(id)).toBe(0);
+    // The rows stay for one more cycle, behind the previous generation (#143).
+    expect(await storedRows(id)).toBe(result.rows);
     expect((await snapshotOf(id))?.uptoSeq).toBeGreaterThan(0);
 
     const late = await joined(await instance(), slug);
@@ -528,6 +529,67 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await vi.waitFor(async () =>
       expect(await storedTexts(id)).toEqual(['after', 'before', 'still editable']),
     );
+  });
+
+  it('serves the whole board to clients on two instances when its snapshot is corrupt (#143)', async () => {
+    const { id, slug } = await board();
+    const background: Promise<unknown>[] = [];
+    const first = await instance({ compactAfter: 3, waitUntil: (p) => void background.push(p) });
+    const a = await joined(first, slug);
+    for (const text of ['one', 'two', 'three', 'four', 'five', 'six', 'seven']) {
+      addNote(a.doc, text);
+    }
+    await vi.waitFor(() => expect(background.length).toBeGreaterThanOrEqual(2));
+    await Promise.all(background);
+    addNote(a.doc, 'tail');
+    const expected = await vi.waitFor(async () => {
+      const content = await storedContent(id);
+      expect(content).toEqual(boardContent(a.doc));
+      return content;
+    });
+    await a.disconnect();
+    await first.close();
+    const corruptUpto = (await snapshotOf(id))?.uptoSeq;
+    expect((await snapshotOf(id))?.previousUptoSeq).toBeGreaterThan(0);
+    await handle.db
+      .update(boardSnapshots)
+      .set({ state: new Uint8Array([0xde, 0xad, 0xbe, 0xef]) })
+      .where(eq(boardSnapshots.boardId, id));
+
+    const events: Record<string, unknown>[] = [];
+    const healing: Promise<unknown>[] = [];
+    const log = (e: Record<string, unknown>) => events.push(e);
+    const [second, third] = [
+      await instance({ log, waitUntil: (p) => void healing.push(p) }),
+      await instance({ log }),
+    ];
+    const b = await joined(second, slug);
+    const c = await joined(third, slug);
+
+    expect(boardContent(b.doc)).toEqual(expected);
+    expect(boardContent(c.doc)).toEqual(expected);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: 'snapshot_corrupt',
+        board: id,
+        upto_seq: corruptUpto,
+        recovered: true,
+      }),
+    );
+    expect(events.some((e) => e.event === 'board_load_fail')).toBe(false);
+    // The second instance rewrote the snapshot, so it parses again.
+    await vi.waitFor(() => expect(healing.length).toBeGreaterThan(0));
+    await Promise.all(healing);
+    const healed = await snapshotOf(id);
+    expect(() => Y.decodeUpdate(healed?.state as Uint8Array)).not.toThrow();
+
+    // Edits still flow, and a client that reconnects gets everything.
+    addNote(b.doc, 'after');
+    await c.until(() => noteTexts(c.doc).includes('after'));
+    await c.disconnect();
+    const again = await joined(third, slug);
+    expect(boardContent(again.doc)).toEqual(boardContent(b.doc));
+    expect(noteTexts(again.doc)).toHaveLength(9);
   });
 
   it('delivers updates to a client on another instance in < 200 ms at P95', async () => {

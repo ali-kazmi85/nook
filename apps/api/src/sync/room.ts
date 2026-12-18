@@ -39,6 +39,7 @@ import {
   syncStep2Frame,
   updateFrame,
 } from './protocol';
+import { CorruptSnapshotError } from '../db/merge';
 import type { BoardState } from '../db/repository';
 import { SocketOutbox } from './outbox';
 import { PresenceOwners, type PresenceSource } from './presence-owners';
@@ -336,8 +337,9 @@ export class Room {
     try {
       await this.spaceLoads();
       state = await this.ctx.store.load(this.ctx.board.id);
-      this.logCorrupt(state.corrupt);
+      this.loaded(state);
     } catch (error) {
+      this.logUnrecoverable(error);
       this.log({ event: 'bus_resync_fail', ...errorSummary(error) });
       if (this.closed) return;
       // The sockets keep their doc sync; only what was missed waits for the retry.
@@ -368,7 +370,7 @@ export class Room {
       // Reloads after rejected updates are spaced out and shared by everyone waiting.
       const started = await this.spaceLoads();
       const state = await this.ctx.store.load(this.ctx.board.id);
-      this.logCorrupt(state.corrupt);
+      this.loaded(state);
       const doc = new Y.Doc();
       Y.applyUpdate(doc, state.update, FROM_BUS);
       for (const update of this.backlog) Y.applyUpdate(doc, update, FROM_BUS);
@@ -392,6 +394,7 @@ export class Room {
       });
       return doc;
     } catch (error) {
+      this.logUnrecoverable(error);
       this.log({ event: 'board_load_fail', ...errorSummary(error) });
       for (const ws of this.sockets) ws.close(SyncCloseCode.loadFailed, 'load failed');
       throw error;
@@ -500,20 +503,29 @@ export class Room {
     const due =
       this.sinceSnapshot >= this.ctx.compactAfter ||
       this.sinceSnapshotBytes >= this.ctx.compactAfterBytes;
-    if (!due || this.compacting) return;
+    if (due) this.compact();
+  }
+
+  /** Compacts in the background, unless a compaction is already running. */
+  private compact(): void {
+    if (this.compacting) return;
     this.compacting = true;
     const started = performance.now();
     const bytesAtStart = this.sinceSnapshotBytes;
     const run = this.ctx.store
       .compact(this.ctx.board.id)
-      .then(({ rows, corrupt }) => {
+      .then(({ rows, corrupt, corruptSnapshot }) => {
         this.logCorrupt(corrupt);
+        if (corruptSnapshot !== null) this.logCorruptSnapshot(corruptSnapshot, true);
         this.sinceSnapshot = Math.max(0, this.sinceSnapshot - rows);
         // Updates that arrived while compacting are still in the tail.
         this.sinceSnapshotBytes = Math.max(0, this.sinceSnapshotBytes - bytesAtStart);
         this.log({ event: 'compact', rows, compact_ms: Math.round(performance.now() - started) });
       })
-      .catch((error: unknown) => this.log({ event: 'compact_fail', ...errorSummary(error) }))
+      .catch((error: unknown) => {
+        this.logUnrecoverable(error);
+        this.log({ event: 'compact_fail', ...errorSummary(error) });
+      })
       .finally(() => {
         this.compacting = false;
       });
@@ -854,6 +866,27 @@ export class Room {
   /** Stored updates the store skipped because they don't parse (ADR-004). */
   private logCorrupt(seqs: number[]): void {
     for (const seq of seqs) this.log({ event: 'persist_corrupt', seq });
+  }
+
+  /**
+   * Logs what a load skipped. A snapshot rebuilt from its previous generation (#143) is
+   * compacted right away, so later loads read a valid one.
+   */
+  private loaded(state: BoardState): void {
+    this.logCorrupt(state.corrupt);
+    if (state.corruptSnapshot === null) return;
+    this.logCorruptSnapshot(state.corruptSnapshot, true);
+    this.compact();
+  }
+
+  /** A corrupt snapshot with nothing to rebuild it from fails loads and compactions. */
+  private logUnrecoverable(error: unknown): void {
+    if (error instanceof CorruptSnapshotError) this.logCorruptSnapshot(error.uptoSeq, false);
+  }
+
+  /** A stored snapshot that didn't parse, or lost content (#143). */
+  private logCorruptSnapshot(uptoSeq: number, recovered: boolean): void {
+    this.log({ event: 'snapshot_corrupt', upto_seq: uptoSeq, recovered });
   }
 
   private log(event: Record<string, unknown>): void {
