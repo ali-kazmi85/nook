@@ -13,9 +13,9 @@ Throughout the run, keep a short **friction log**: each event that cost a round,
 ## 0. Preflight
 - `git status --porcelain` must be empty. If there's unknown dirt, stop and report it. Don't discard work.
 - `git checkout main && git pull --ff-only`.
-- **File approved proposals.** Read the pinned tracker: `gh issue list --label factory:proposals --state open --json number,body`. Rows needing action are top-level items (`-`, `*` or `+`) under its `## Pending` heading, up to the next `#` or `##` heading (`###` sub-headings and code fences stay inside). `./factory/next.sh` flags exactly these:
+- **File approved proposals.** Read the pinned tracker: `gh issue list --label factory:proposals --state open --json number,body`. Rows needing action are top-level items (`-`, `*` or `+`) under its `## Pending` heading, up to the next `#` or `##` heading (`###` sub-headings stay inside, and lines in code fences are skipped). `./factory/next.sh` flags exactly these:
   - **approved:** ticked, `[x]` or `[X]`: `- [x] **R<id>** …`;
-  - **rejected:** unticked, with the whole row struck (`- [ ] ~~**R<id>** …~~`) or its title, the last field, struck (`… · ~~title~~`, optionally followed by `→ p<n>`). `~~` anywhere else in the row doesn't count.
+  - **rejected:** unticked, with the whole row struck (`- [ ] ~~**R<id>** …~~`) or its title, the last field, struck (`… · ~~title~~`, optionally followed by `→ p<n>`). `~~` anywhere else in the row doesn't count. A row that is both ticked and struck is approved: ticked wins.
 
   Then:
   - For each approved row, `gh issue create --label factory,factory:p<n>[,area:factory] --title "<title>" --body …`. Use the `→ p<n>` override if the line has one, otherwise the suggested priority. Add `area:factory` for `process` items. The body says `**Depends on:** none`, what to change, the evidence sub-bullets, and acceptance criteria that would show the friction is gone. End it with `From proposal R<id> in #<tracker>.` Then remove the row from *Pending*.

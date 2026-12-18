@@ -25,8 +25,10 @@ Claude Code builds Nook one backlog task at a time. The main session acts as a t
 cd ~/code/nook
 claude                      # use auto mode (or acceptEdits) so a loop isn't stalled by prompts
 > /next-task                # one task, then stop
-> /loop /next-task          # keep going; the loop ends itself when the backlog is empty or blocked
+> /loop /next-task          # keep going until the loop ends itself (see below)
 ```
+
+The loop ends itself when the backlog is empty or everything left is blocked. It also ends when the proposals tracker needs a human: the picker errors (it can't read the tracker, or the tracker's format has drifted), or still returns `preflight` after the run filed the approved proposals.
 
 Watch progress on the GitHub issues and PRs. Each issue gets the `factory:in-progress` label while it's being worked on, and its PR lists every acceptance criterion with its test and the code path confirmed to fail it.
 
