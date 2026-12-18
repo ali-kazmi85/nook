@@ -257,13 +257,14 @@ test('objects: two participants fill the board to 5,000 together, and the next n
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
-test('message: a change over 1 MB is refused with a toast and reaches no one', async ({
+test('message: one change over 1 MB is sent in pieces and reaches everyone (#147)', async ({
   browser,
 }) => {
   const slug = await createBoard();
   const [alice, bob] = [await join(browser, slug, 'Alice'), await join(browser, slug, 'Bob')];
 
-  // 110 notes of 10,000 characters in one transaction: one update of about 1.1 MB.
+  // 110 notes of 10,000 characters in one transaction: one update of about 1.1 MB,
+  // more than one frame may carry, made of objects that are each well within it.
   await alice.evaluate(
     (max) =>
       (window as unknown as HookedWindow).__nookTest.addNotesUnchecked(
@@ -272,12 +273,39 @@ test('message: a change over 1 MB is refused with a toast and reaches no one', a
     MAX_TEXT_LENGTH,
   );
 
+  await expect.poll(() => count(bob), { timeout: 15_000 }).toBe(110);
+  await expect.poll(async () => getObjectsMap(await storedBoard(slug)).size).toBe(110);
+  await expect(alice.getByRole('alert')).toHaveCount(0);
+  await expect(pill(alice)).toHaveText('Live');
+  await Promise.all([alice.context().close(), bob.context().close()]);
+});
+
+test('message: a single object over 1 MB is refused (1009) with a toast and reaches no one', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  const [alice, bob] = [await join(browser, slug, 'Alice'), await join(browser, slug, 'Bob')];
+  const [note] = await alice.evaluate(() =>
+    (window as unknown as HookedWindow).__nookTest.addNotesUnchecked([0]),
+  );
+  await expect.poll(() => count(bob)).toBe(1);
+
+  // One insert of 1.1 million characters: one Yjs item, which no piece can split.
+  await alice.evaluate(
+    (id) =>
+      (window as unknown as HookedWindow).__nookTest.insertTextUnchecked(
+        id ?? '',
+        'x'.repeat(1_100_000),
+      ),
+    note,
+  );
+
   await expect(alice.getByRole('alert')).toHaveText(
     'That change is too big to send. Your latest change wasn’t saved.',
   );
   await bob.waitForTimeout(1_000);
-  expect(await count(bob)).toBe(0);
-  expect(getObjectsMap(await storedBoard(slug)).size).toBe(0);
+  expect(await textLength(bob, note ?? '')).toBe(0);
+  expect(getObjectText(await storedBoard(slug), note ?? '')?.length).toBe(0);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
