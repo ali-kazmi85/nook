@@ -11,6 +11,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readyLine } from './e2e-guard.mjs';
 
 export const E2E_DEFAULTS = /** @type {const} */ ({
   webPort: 4173,
@@ -132,4 +133,37 @@ export function webServerCommand({ webPort, outDir }) {
     `pnpm build --outDir '${outDir}' --emptyOutDir --bypass-lock && ` +
     `pnpm preview --outDir '${outDir}' --port ${webPort} --strictPort --bypass-lock`
   );
+}
+
+/**
+ * @typedef {{ command: string, url: string, env: Record<string, string>, timeout?: number }} Server
+ * @typedef {{ name: string, port: number }} Label
+ */
+
+/**
+ * One local server's Playwright `webServer` entry (#167). In CI, or with
+ * `E2E_REUSE=1` locally, Playwright starts it from `url` and `command` as usual, reusing
+ * a server already on the port only with `E2E_REUSE=1`. Otherwise it is started through
+ * `scripts/e2e-serve.mjs`, which refuses a port some other process already holds and
+ * only reports ready once every listener on the port is its own.
+ * @param {Server & Label} server
+ * @param {{ ci: boolean, env: Record<string, string | undefined> }} run
+ */
+export function localServer({ name, port, command, url, env, timeout }, { ci, env: runEnv }) {
+  const timeoutOption = timeout === undefined ? {} : { timeout };
+  if (ci || runEnv.E2E_REUSE === '1') {
+    return { command, url, env, reuseExistingServer: !ci, ...timeoutOption };
+  }
+  return {
+    command: 'node ../../scripts/e2e-serve.mjs',
+    env: {
+      ...env,
+      E2E_SERVE_NAME: name,
+      E2E_SERVE_PORT: String(port),
+      E2E_SERVE_URL: url,
+      E2E_SERVE_COMMAND: command,
+    },
+    wait: { stdout: new RegExp(`^${readyLine(name)}$`, 'm') },
+    ...timeoutOption,
+  };
 }
