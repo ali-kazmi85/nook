@@ -166,6 +166,15 @@ describe('E2E_OUT_DIR: only a dedicated build folder, since the build empties it
 
     afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
 
+    it('refuses a folder whose full path has shell characters, though its name has none', () => {
+      const odd = join(sandbox, 'we$(id)b');
+      mkdirSync(odd);
+      expect(() => e2eLocalRun({ E2E_OUT_DIR: 'dist-x' }, { ...where, webDir: odd })).toThrow(
+        /^E2E_OUT_DIR must be/,
+      );
+      expect(e2eLocalRun({ E2E_OUT_DIR: 'dist-x' }, where).outDir).toBe(join(web, 'dist-x'));
+    });
+
     it('accepts a temp dir reached by its real path or its link', () => {
       expect(run(join(temp, 'nook-e2e-real'))).toBe(join(temp, 'nook-e2e-real'));
       expect(run(join(sandbox, 'tmp-link', 'nook-e2e-new'))).toBe(
