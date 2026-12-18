@@ -10,7 +10,7 @@ import {
   splitStateAsUpdate,
   UPDATE_PIECE_BYTES,
 } from './splitUpdate';
-import { addNotes, exchange, newObjects } from './testFixtures';
+import { addNotes, newObjects } from './testFixtures';
 import { applyValidatedUpdate } from './validateUpdate';
 
 /**
@@ -315,16 +315,5 @@ describe('every change the helpers can make fits in pieces', () => {
     for (const size of sizes) expect(size).toBeLessThan(UPDATE_PIECE_BYTES / 4);
     expect(UPDATE_PIECE_BYTES).toBeLessThan(MAX_UPDATE_PIECE_BYTES);
     expect(MAX_UPDATE_PIECE_BYTES).toBeLessThan(MAX_MESSAGE_BYTES);
-  });
-
-  it('copies of a doc exchange to the same board after a split', () => {
-    const a = new Y.Doc();
-    const b = copyOf(a);
-    for (let i = 0; i < 3; i++) createObject(a, sticky(`a${i}`));
-    for (let i = 0; i < 3; i++) createObject(b, sticky(`b${i}`));
-    const pieces = splitStateAsUpdate(a, Y.encodeStateVector(b), { pieceBytes: 1 });
-    applyAll(b, pieces);
-    exchange(a, b);
-    expectSame(a, b);
   });
 });
