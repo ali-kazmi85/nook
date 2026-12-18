@@ -1,4 +1,11 @@
-import { SyncCloseCode, SyncMessage, type ConnectionStatus } from '@nook/shared';
+import {
+  MAX_MESSAGE_BYTES,
+  splitDocUpdate,
+  splitStateAsUpdate,
+  SyncCloseCode,
+  SyncMessage,
+  type ConnectionStatus,
+} from '@nook/shared';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import {
@@ -8,9 +15,10 @@ import {
   type Awareness,
 } from 'y-protocols/awareness';
 import * as syncProtocol from 'y-protocols/sync';
-import type * as Y from 'yjs';
+import * as Y from 'yjs';
 import { reconnectDelay } from './backoff';
 import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './heartbeat';
+import { UploadQueue, type Upload } from './uploadQueue';
 
 /** How long a dropped connection may take to come back before the status says so (RT-10). */
 export const RECONNECTING_AFTER_MS = 1_000;
@@ -71,6 +79,21 @@ export interface SyncProviderOptions {
   random?: () => number;
 }
 
+/** Whether a sync frame carrying `update` is within the gateway's 1 MB limit. */
+function fitsInFrame(update: Uint8Array): boolean {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, SyncMessage.sync);
+  encoding.writeVarUint(encoder, syncProtocol.messageYjsUpdate);
+  encoding.writeVarUint(encoder, update.byteLength);
+  return encoding.length(encoder) + update.byteLength <= MAX_MESSAGE_BYTES;
+}
+
+/** y-protocols' sync step 2, for an update already encoded. */
+function writeSyncStep2(encoder: encoding.Encoder, update: Uint8Array): void {
+  encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep2);
+  encoding.writeVarUint8Array(encoder, update);
+}
+
 function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8Array<ArrayBuffer> {
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, type);
@@ -86,6 +109,9 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  *   while apart (offline edits included) is exchanged on reconnect (RT-08).
  * - Every doc change not applied by this provider is sent: local edits, undo and
  *   redo (whose origin is the `Y.UndoManager`), and updates loaded from the cache.
+ * - Doc frames go out in order through one paced queue per socket, and a change
+ *   whose frame would pass the gateway's 1 MB limit is sent in pieces (ADR-011), so
+ *   an offline backlog of any size syncs.
  * - Drops reconnect with exponential backoff and jitter, which only resets once a
  *   socket has stayed synced for 10 s; a planned rotation
  *   (`close(4000)`) of a synced socket reconnects at once (RT-07).
@@ -103,6 +129,8 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  */
 export class SyncProvider {
   private socket: SyncSocket | null = null;
+  /** The doc updates waiting to go out on the current socket. */
+  private uploads: UploadQueue | null = null;
   /** Removes the current socket's listeners and stops its heartbeat. */
   private detach: () => void = () => undefined;
   private synced = false;
@@ -172,6 +200,15 @@ export class SyncProvider {
     const socket = this.options.createSocket(this.options.url);
     socket.binaryType = 'arraybuffer';
     this.socket = socket;
+    const uploads = new UploadQueue(({ update, step2 }: Upload) => {
+      if (socket.readyState !== OPEN) return;
+      socket.send(
+        frame(SyncMessage.sync, (e) =>
+          step2 ? writeSyncStep2(e, update) : syncProtocol.writeUpdate(e, update),
+        ),
+      );
+    });
+    this.uploads = uploads;
 
     let stopHeartbeat: () => void = () => undefined;
     const onOpen = () => {
@@ -195,6 +232,8 @@ export class SyncProvider {
     socket.addEventListener('close', onClose);
     this.detach = () => {
       stopHeartbeat();
+      uploads.clear();
+      if (this.uploads === uploads) this.uploads = null;
       socket.removeEventListener('open', onOpen);
       socket.removeEventListener('message', onMessage);
       socket.removeEventListener('close', onClose);
@@ -247,13 +286,19 @@ export class SyncProvider {
       const decoder = decoding.createDecoder(new Uint8Array(data));
       const type = decoding.readVarUint(decoder);
       if (type === SyncMessage.sync) {
-        const encoder = encoding.createEncoder();
-        encoding.writeVarUint(encoder, SyncMessage.sync);
-        const kind = syncProtocol.readSyncMessage(decoder, encoder, this.options.doc, this);
-        // The reply to the gateway's step 1 is this client's state: not while receive-only.
-        if (encoding.length(encoder) > 1 && !this.receiveOnly) {
-          socket.send(encoding.toUint8Array(encoder));
+        if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1) {
+          decoding.readVarUint(decoder);
+          const stateVector = decoding.readVarUint8Array(decoder);
+          // The reply is this client's state: not while receive-only.
+          if (!this.receiveOnly) this.sendStateAsUpdate(stateVector);
+          return;
         }
+        const kind = syncProtocol.readSyncMessage(
+          decoder,
+          encoding.createEncoder(),
+          this.options.doc,
+          this,
+        );
         if (kind === syncProtocol.messageYjsSyncStep2) this.onSynced();
       } else if (type === SyncMessage.awareness) {
         applyAwarenessUpdate(this.options.awareness, decoding.readVarUint8Array(decoder), this);
@@ -310,10 +355,22 @@ export class SyncProvider {
     return this.socket?.readyState === OPEN ? this.socket : null;
   }
 
+  /**
+   * Sync step 2: everything the gateway lacks, given its state vector. In one frame
+   * when that fits within the gateway's 1 MB limit, else in pieces (ADR-011).
+   */
+  private sendStateAsUpdate(stateVector: Uint8Array): void {
+    const { doc } = this.options;
+    const update = Y.encodeStateAsUpdate(doc, stateVector);
+    if (fitsInFrame(update)) this.uploads?.push(update, true);
+    else for (const piece of splitStateAsUpdate(doc, stateVector)) this.uploads?.push(piece);
+  }
+
   /** Changes made while no socket is open are not lost: the next handshake sends them. */
   private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === this || this.receiveOnly) return;
-    this.openSocket()?.send(frame(SyncMessage.sync, (e) => syncProtocol.writeUpdate(e, update)));
+    if (origin === this || this.receiveOnly || !this.openSocket()) return;
+    const pieces = fitsInFrame(update) ? [update] : splitDocUpdate(this.options.doc, update);
+    for (const piece of pieces) this.uploads?.push(piece);
   };
 
   /** Only this participant's own presence is ever sent; others' comes from the gateway. */
