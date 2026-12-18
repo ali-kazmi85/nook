@@ -8,6 +8,8 @@ import { shutdownOnce, shutdownOnSignals } from './sync/shutdown';
 import { appEnvironment, appVersion } from './version';
 
 const port = Number(process.env.API_PORT ?? 3001);
+/** The interface to listen on: all of them unless `API_HOST` names one (e.g. 127.0.0.1). */
+const hostname = process.env.API_HOST;
 
 const app = createApp({
   version: appVersion(),
@@ -15,7 +17,7 @@ const app = createApp({
   boards: lazyBoardsFromEnv(process.env, { trustProxy: false }),
 });
 
-const server = serve({ fetch: app.fetch, port }, (info) => {
+const server = serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {}) }, (info) => {
   console.log(JSON.stringify({ event: 'api_listening', port: info.port }));
 });
 

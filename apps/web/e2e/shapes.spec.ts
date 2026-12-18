@@ -115,19 +115,14 @@ test('the rectangle tool drags out a rectangle, and shift makes a square', async
   // Selected, with its toolbar, and the rail back on select.
   await expect.poll(() => selection(page)).toEqual([rect.id]);
   await expect(toolButton(page, 'Select')).toHaveAttribute('aria-pressed', 'true');
-  const names = await toolbar(page)
-    .getByRole('button')
-    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
-  expect(names).toEqual([
-    'Ink',
-    'Clay',
-    'Sage',
-    'Blue',
-    'Ellipse',
-    'Dashed',
-    'Duplicate',
-    'Delete',
-  ]);
+  // The toolbar can show up after the selection is reported (under load): wait for it.
+  const names = () =>
+    toolbar(page)
+      .getByRole('button')
+      .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
+  await expect
+    .poll(names)
+    .toEqual(['Ink', 'Clay', 'Sage', 'Blue', 'Ellipse', 'Dashed', 'Duplicate', 'Delete']);
 
   await toolButton(page, 'Rectangle').click();
   const from = await onBoard(page, 600, 150);

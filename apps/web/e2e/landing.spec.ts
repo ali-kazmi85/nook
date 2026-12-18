@@ -1,12 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
-/** The landing page (PRD 3.1, 01-landing.png): name a board, enter it. */
-
-const isLocalDb = (url: string | undefined) =>
-  !!url && ['localhost', '127.0.0.1'].includes(new URL(url).hostname);
-const hasDb = isLocalDb(process.env.DATABASE_URL) || Boolean(process.env.CI);
+/**
+ * The landing page (PRD 3.1, 01-landing.png): name a board, enter it. Entering with the
+ * real API is AC-01 and AC-08 in `acceptance/` (#26).
+ */
 
 const boardName = (page: Page) => page.getByRole('textbox', { name: 'Board name' });
 const yourName = (page: Page) => page.getByRole('textbox', { name: 'Your name' });
@@ -68,44 +66,6 @@ test('the helper previews the board address live with the real host', async ({ p
 
   await boardName(page).fill('हिन्दी टीम');
   await expect(boardName(page)).toHaveAccessibleDescription(`Opens ${host}/b/हिन्दी-टीम`);
-});
-
-test.describe('with the real API', () => {
-  test.skip(!hasDb, 'needs a local, migrated DATABASE_URL (CI provides one)');
-
-  test('entering a new name redirects to /b/<slug> (AC-01)', async ({ page }) => {
-    const id = randomUUID().slice(0, 8);
-    await boardName(page).fill(`Design Sync ${id}`);
-    await yourName(page).fill('Ali');
-    await enter(page).click();
-
-    await expect(page).toHaveURL(`/b/design-sync-${id}`);
-    await expect(page.getByRole('heading', { name: `Design Sync ${id}` })).toBeVisible();
-    const stored = await page.evaluate(() => [
-      sessionStorage.getItem('nook:display-name'),
-      localStorage.getItem('nook:display-name'),
-    ]);
-    expect(stored).toEqual(['Ali', 'Ali']);
-  });
-
-  test('two people typing the same name land on the same board', async ({ browser }) => {
-    const id = randomUUID().slice(0, 8);
-    const people = await Promise.all([browser.newContext(), browser.newContext()]);
-    const [alice, bob] = await Promise.all(people.map((ctx) => ctx.newPage()));
-    if (!alice || !bob) throw new Error('missing page');
-
-    for (const [page, name, typed] of [
-      [alice, 'Alice', `Team Room ${id}`],
-      [bob, 'Bob', `  team   ROOM ${id}`],
-    ] as const) {
-      await page.goto('/');
-      await boardName(page).fill(typed);
-      await yourName(page).fill(name);
-      await boardName(page).press('Enter');
-      await expect(page).toHaveURL(`/b/team-room-${id}`);
-    }
-    await Promise.all(people.map((ctx) => ctx.close()));
-  });
 });
 
 test('the Enter key submits the form', async ({ page }) => {
