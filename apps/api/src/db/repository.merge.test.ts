@@ -241,6 +241,16 @@ describe('covers (#143)', () => {
     expect(covers(later, Y.mergeUpdates([]))).toBe(true);
   });
 
+  it('counts rows that continue a client from before them (#143)', () => {
+    const { updates } = edits(10);
+    // Rows alone: every client starts past clock 0, which a state vector would count as 0.
+    const rows = Y.mergeUpdates(updates.slice(5));
+
+    expect(covers(Y.mergeUpdates([]), rows)).toBe(false);
+    expect(covers(Y.mergeUpdates(updates.slice(0, 7)), rows)).toBe(false);
+    expect(covers(Y.mergeUpdates(updates), rows)).toBe(true);
+  });
+
   it('a snapshot that parses but lost content does not cover its previous generation', () => {
     const { updates } = edits(10);
     const other = edits(2, 'other').updates;

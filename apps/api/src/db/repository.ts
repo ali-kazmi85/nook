@@ -120,6 +120,12 @@ interface ReadResult {
   rowsAfterSnapshot: number;
   /** For a compaction: rows the snapshot was checked to cover, which it may delete. */
   deleteRange: DeleteRange | null;
+  /**
+   * For a compaction: where the rows it kept because it couldn't prove the snapshot
+   * covers them begin. The next previous generation starts there, so a later compaction
+   * checks them against it and deletes them.
+   */
+  keptAfter: number | null;
 }
 
 /**
@@ -193,9 +199,11 @@ function merged(
  *
  * `compacting`: the snapshot row is locked, and the rows the compaction may delete
  * (`deletable`) are checked first: the snapshot must cover them merged onto the previous
- * generation (onto nothing, if that doesn't parse). A snapshot that parses but fails
- * the check is replaced the same way, before the loss could become permanent; when
- * there's nothing to rebuild it from, the rows stay.
+ * generation. A snapshot that parses but fails the check is replaced the same way,
+ * before the loss could become permanent. When coverage can't be proved (no previous
+ * generation that parses) or the snapshot can't be rebuilt (after an old-code
+ * compaction), the rows stay and the compaction goes ahead (`keptAfter`). Only a
+ * snapshot that doesn't parse, with no previous generation to rebuild it from, throws.
  */
 async function readState(db: Db, boardId: string, compacting: boolean): Promise<ReadResult> {
   const query = db
@@ -212,12 +220,13 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
   const since = snapshot?.uptoSeq ?? 0;
   const tail = await rowsAfter(db, boardId, since);
   const read = merged(snapshot?.state, tail, since, null);
-  const result = (state: BoardState, deleteRange: DeleteRange | null = null) => ({
-    state,
-    snapshot,
-    rowsAfterSnapshot: tail.length,
-    deleteRange,
-  });
+  const result = (
+    state: BoardState,
+    {
+      deleteRange = null,
+      keptAfter = null,
+    }: Pick<Partial<ReadResult>, 'deleteRange' | 'keptAfter'> = {},
+  ) => ({ state, snapshot, rowsAfterSnapshot: tail.length, deleteRange, keptAfter });
   // Without a snapshot there is no base input, so the merge can't fail.
   if (!snapshot) return result(read as BoardState);
   // A compaction with no tail deletes nothing, so it needs no check.
@@ -232,20 +241,24 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
     if (read) return result(read);
     throw new CorruptSnapshotError(snapshot.uptoSeq);
   }
-  const between = await rowsAfter(db, boardId, range.after, range.upto);
   const previous = await parsedPreviousState(db, boardId);
+  // Coverage can't be proved without a previous generation that parses: keep the rows.
+  if (read && previous === null) return result(read, { keptAfter: range.after });
+  if (previous === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
+  const between = await rowsAfter(db, boardId, range.after, range.upto);
   if (read) {
-    // No base input, or one that parses: this merge can't fail.
-    const expected = mergeSkippingCorrupt(previous ? [previous] : [], between) as {
+    // `previous` parses, so this merge can't fail.
+    const expected = mergeSkippingCorrupt([previous], between) as {
       update: Uint8Array;
       corrupt: number[];
     };
     if (covers(snapshot.state, expected.update)) {
-      return result(read, { ...range, keep: expected.corrupt });
+      return result(read, { deleteRange: { ...range, keep: expected.corrupt } });
     }
-    if (upto === null) return result(read);
+    // After an old-code compaction the rows after `previous_for_seq` are gone, so the
+    // snapshot can't be rebuilt: keep the rows.
+    if (upto === null) return result(read, { keptAfter: range.after });
   }
-  if (previous === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
   // `previous` parses, so this merge can't fail.
   const rebuilt = merged(previous, [...between, ...tail], snapshot.uptoSeq, snapshot.uptoSeq);
   return result(rebuilt as BoardState);
@@ -298,7 +311,11 @@ async function deleteRows(db: Db, boardId: string, { after, upto, keep }: Delete
 export async function compact(db: Db, boardId: string): Promise<CompactResult> {
   return db.transaction(async (tx) => {
     await tx.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId)).for('update');
-    const { state, snapshot, rowsAfterSnapshot, deleteRange } = await readState(tx, boardId, true);
+    const { state, snapshot, rowsAfterSnapshot, deleteRange, keptAfter } = await readState(
+      tx,
+      boardId,
+      true,
+    );
     const { update, seq, corrupt, corruptSnapshot } = state;
     if (snapshot && corruptSnapshot !== null) {
       await tx
@@ -326,7 +343,7 @@ export async function compact(db: Db, boardId: string): Promise<CompactResult> {
           uptoSeq: seq,
           // The stored row's values, before this update: the snapshot `readState` locked.
           previousState: sql`${boardSnapshots.state}`,
-          previousUptoSeq: sql`${boardSnapshots.uptoSeq}`,
+          previousUptoSeq: keptAfter ?? sql`${boardSnapshots.uptoSeq}`,
           previousForSeq: seq,
           updatedAt: sql`now()`,
         },

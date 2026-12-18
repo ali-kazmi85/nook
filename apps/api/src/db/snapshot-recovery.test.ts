@@ -68,6 +68,14 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
     return row;
   }
 
+  async function rowsOf(boardId: string) {
+    return handle.db
+      .select({ seq: boardUpdates.seq, update: boardUpdates.update })
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, boardId))
+      .orderBy(boardUpdates.seq);
+  }
+
   async function storedSeqs(boardId: string): Promise<number[]> {
     const rows = await handle.db
       .select({ seq: boardUpdates.seq })
@@ -324,6 +332,7 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
     const state = (await loadBoardState(handle.db, b.id)).update;
     const upto = (await storedSeqs(b.id)).at(-1) as number;
     await setSnapshot(b.id, { state, uptoSeq: upto });
+    const folded = (await rowsOf(b.id)).filter((r) => r.seq > gen2.uptoSeq).map((r) => r.update);
     await handle.db
       .delete(boardUpdates)
       .where(
@@ -335,7 +344,7 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
       );
     const stale = (await storedSeqs(b.id)).filter((seq) => seq <= gen2.uptoSeq);
     expect(stale.length).toBeGreaterThan(0);
-    return { ...b, gen2, stale, corrupt };
+    return { ...b, gen2, stale, corrupt, folded };
   }
 
   it('deletes the rows an old-code compaction left behind, once the snapshot covers them', async () => {
@@ -373,6 +382,83 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
     await expect(compact(handle.db, b.id)).resolves.toMatchObject({ corruptSnapshot: null });
 
     for (const seq of b.stale) expect(await storedSeqs(b.id)).toContain(seq);
+  });
+
+  /** Compacts after one more note each time, `times` times. */
+  async function compactions(b: Awaited<ReturnType<typeof board>>, times: number) {
+    for (let i = 0; i < times; i++) {
+      await b.note(`later ${i}`);
+      await expect(compact(handle.db, b.id)).resolves.toBeDefined();
+    }
+  }
+
+  it('heals a snapshot that lacks the rows an old-code compaction left behind, then deletes them', async () => {
+    const b = await afterOldCodeCompaction();
+    const [gen1] = await handle.db
+      .select({ state: boardSnapshots.previousState })
+      .from(boardSnapshots)
+      .where(eq(boardSnapshots.boardId, b.id));
+    // Holds what the old code folded, but not the rows it left behind.
+    await setSnapshot(b.id, { state: Y.mergeUpdates([gen1?.state as Uint8Array, ...b.folded]) });
+
+    await compactions(b, 1);
+    for (const seq of b.stale) expect(await storedSeqs(b.id)).toContain(seq);
+    // The kept rows are checked against the next previous generation: the snapshot
+    // lacks them, so it is rebuilt with them, and the compaction after that deletes them.
+    await b.note('heal');
+    await expect(compact(handle.db, b.id)).resolves.toMatchObject({
+      corruptSnapshot: expect.any(Number),
+    });
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+    await compactions(b, 2);
+    for (const seq of b.stale) expect(await storedSeqs(b.id)).not.toContain(seq);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+  });
+
+  it('keeps the rows when the previous generation is corrupt, and deletes them once a later one covers them', async () => {
+    const b = await twoGenerations();
+    const between = (await storedSeqs(b.id)).filter(
+      (seq) => seq > (b.previous?.uptoSeq ?? 0) && seq <= (b.snapshot?.uptoSeq ?? 0),
+    );
+    expect(between.length).toBeGreaterThan(0);
+    await setSnapshot(b.id, { previousState: new Uint8Array([0xde, 0xad]) });
+
+    await expect(compact(handle.db, b.id)).resolves.toMatchObject({ corruptSnapshot: null });
+    for (const seq of between) expect(await storedSeqs(b.id)).toContain(seq);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+    // A fallback from here still has every row it needs.
+    await setSnapshot(b.id, { state: new Uint8Array([1]) });
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+    await compact(handle.db, b.id);
+
+    await compactions(b, 2);
+    for (const seq of between) expect(await storedSeqs(b.id)).not.toContain(seq);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+  });
+
+  it('keeps the rows when the previous generation is corrupt and the snapshot lacks them, then heals', async () => {
+    const b = await twoGenerations();
+    const between = (await storedSeqs(b.id)).filter(
+      (seq) => seq > (b.previous?.uptoSeq ?? 0) && seq <= (b.snapshot?.uptoSeq ?? 0),
+    );
+    // Parses, but holds only the first generation; the previous generation is corrupt.
+    await setSnapshot(b.id, {
+      state: b.previous?.state as Uint8Array,
+      previousState: new Uint8Array(0),
+    });
+
+    await expect(compact(handle.db, b.id)).resolves.toMatchObject({ corruptSnapshot: null });
+    for (const seq of between) expect(await storedSeqs(b.id)).toContain(seq);
+    // The next compaction checks the kept rows against the lossy snapshot, now the
+    // previous generation, and rebuilds the board with them.
+    await b.note('heal');
+    await expect(compact(handle.db, b.id)).resolves.toMatchObject({
+      corruptSnapshot: expect.any(Number),
+    });
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+    await compactions(b, 2);
+    for (const seq of between) expect(await storedSeqs(b.id)).not.toContain(seq);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
   });
 
   it('a corrupt snapshot after an old-code compaction fails closed and deletes nothing', async () => {

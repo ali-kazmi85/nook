@@ -56,15 +56,24 @@ export function mergeSkippingCorrupt(
   return { update: Y.mergeUpdates(parts), corrupt };
 }
 
+/** Whether `has` reaches at least as far as `needs` for every client in `needs`. */
+function reaches(has: Map<number, number>, needs: Map<number, number>): boolean {
+  for (const [client, clock] of needs) if ((has.get(client) ?? 0) < clock) return false;
+  return true;
+}
+
 /**
  * Whether `later` holds every client's clock range that `earlier` holds (both must
- * parse). A snapshot always covers what it was merged from (its previous generation and
- * the rows between them), so one that doesn't has lost content, even if it parses (#143).
+ * parse), by two measures: the end of each client's structs from clock 0 with no gap
+ * (its state vector), and the end of its last struct (`parseUpdateMeta`), which also
+ * counts rows that continue a client from before them. A snapshot always covers what it
+ * was merged from (its previous generation and the rows between them), so one that
+ * doesn't has lost content, even if it parses (#143).
  */
 export function covers(later: Uint8Array, earlier: Uint8Array): boolean {
-  const has = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(later));
-  for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(earlier))) {
-    if ((has.get(client) ?? 0) < clock) return false;
-  }
-  return true;
+  const vector = (update: Uint8Array) => Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update));
+  return (
+    reaches(vector(later), vector(earlier)) &&
+    reaches(Y.parseUpdateMeta(later).to, Y.parseUpdateMeta(earlier).to)
+  );
 }
