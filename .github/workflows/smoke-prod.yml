@@ -40,7 +40,7 @@ jobs:
       - name: Require the board suffix secret
         run: |
           if [ -z "$SMOKE_BOARD_SUFFIX" ]; then
-            echo "::error::Set the repository secret SMOKE_BOARD_SUFFIX (16-64 lowercase letters or digits) so the smoke's production boards can't be guessed."
+            echo "::error::Set the repository secret SMOKE_BOARD_SUFFIX (16-49 lowercase letters or digits, e.g. from: openssl rand -hex 16) so the smoke's production boards can't be guessed."
             exit 1
           fi
           echo "::add-mask::$SMOKE_BOARD_SUFFIX"

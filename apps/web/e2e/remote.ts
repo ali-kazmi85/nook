@@ -1,3 +1,4 @@
+import { BOARD_NAME_MAX_LENGTH } from '@nook/shared';
 import {
   browserBypassHeaders,
   e2eTarget,
@@ -33,7 +34,7 @@ const smokeTargetUrl = process.env.NOOK_SMOKE ? smokeTarget(process.env.SMOKE_BA
 export const smokeBaseUrl = smokeTargetUrl?.origin;
 /** The unguessable part of the smoke's board names (`scripts/e2e-target.mjs`). */
 export const smokeSuffix = smokeTargetUrl
-  ? smokeBoardSuffix(smokeTargetUrl, process.env.SMOKE_BOARD_SUFFIX)
+  ? smokeBoardSuffix(smokeTargetUrl, process.env.SMOKE_BOARD_SUFFIX, BOARD_NAME_MAX_LENGTH)
   : undefined;
 
 if (remoteBaseUrl && smokeBaseUrl) {

@@ -54,21 +54,53 @@ export function smokeTarget(url) {
   throw new Error(`SMOKE_BASE_URL must be https or localhost, not ${url}`);
 }
 
-const SMOKE_SUFFIX = /^[a-z0-9]{16,64}$/;
+/** The acceptance criteria the production smoke runs, each on its own board. */
+export const SMOKE_CRITERIA = /** @type {const} */ (['ac01', 'ac02', 'ac04', 'ac05']);
+
+/**
+ * A smoke spec's board: `smoke-<criterion>-<suffix>`.
+ * @param {(typeof SMOKE_CRITERIA)[number]} criterion
+ * @param {string} suffix from `smokeBoardSuffix`
+ * @returns {string}
+ */
+export function smokeSlug(criterion, suffix) {
+  return `smoke-${criterion}-${suffix}`;
+}
+
+/** The shortest suffix accepted: long enough not to be guessed. */
+export const SMOKE_SUFFIX_MIN = 16;
+/** A command that prints a valid suffix, for error messages and docs. */
+export const SMOKE_SUFFIX_COMMAND = 'openssl rand -hex 16';
+
+/**
+ * The longest suffix that still leaves every smoke board name within the board name
+ * limit (`BOARD_NAME_MAX_LENGTH` in `@nook/shared`, passed in: scripts can't import it).
+ * @param {number} maxNameLength
+ * @returns {number}
+ */
+export function smokeSuffixMax(maxNameLength) {
+  return maxNameLength - Math.max(...SMOKE_CRITERIA.map((c) => smokeSlug(c, '').length));
+}
 
 /**
  * The suffix of the smoke's board names (`smoke-ac02-<suffix>`), so nobody can guess
- * them: `SMOKE_BOARD_SUFFIX` (16–64 lowercase letters or digits, a repository secret
- * for the workflow). Required for any target but this machine, which falls back to
- * `local`. Errors never repeat the value.
+ * them: `SMOKE_BOARD_SUFFIX` (lowercase letters or digits, from 16 up to what keeps
+ * every board name valid; a repository secret for the workflow). Required for any
+ * target but this machine, which falls back to `local`. Errors never repeat the value.
  * @param {URL} target from `smokeTarget`
  * @param {string | undefined} suffix `SMOKE_BOARD_SUFFIX`
+ * @param {number} maxNameLength `BOARD_NAME_MAX_LENGTH`
  * @returns {string}
  */
-export function smokeBoardSuffix(target, suffix) {
+export function smokeBoardSuffix(target, suffix, maxNameLength) {
   if (suffix) {
-    if (SMOKE_SUFFIX.test(suffix)) return suffix;
-    throw new Error('SMOKE_BOARD_SUFFIX must be 16–64 lowercase letters or digits');
+    const max = smokeSuffixMax(maxNameLength);
+    const valid = /^[a-z0-9]+$/.test(suffix) && suffix.length >= SMOKE_SUFFIX_MIN;
+    if (valid && suffix.length <= max) return suffix;
+    throw new Error(
+      `SMOKE_BOARD_SUFFIX must be ${SMOKE_SUFFIX_MIN}–${max} lowercase letters or digits ` +
+        `(e.g. from \`${SMOKE_SUFFIX_COMMAND}\`)`,
+    );
   }
   if (LOCAL_HOSTS.includes(target.hostname)) return 'local';
   throw new Error(

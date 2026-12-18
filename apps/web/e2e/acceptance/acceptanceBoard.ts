@@ -2,10 +2,11 @@ import { expect, type Page, type Response } from '@playwright/test';
 import { boardObjects as objects, boardPersisted as persisted } from '../boardState';
 import { createBoard, postBoard } from '../database';
 import { pill } from '../participants';
+import { SMOKE_CRITERIA, smokeSlug as slugFor } from '../../../../scripts/e2e-target.mjs';
 import { smokeBaseUrl, smokeSuffix } from '../remote';
 
 /** The acceptance criteria the production smoke runs (`pnpm smoke:prod`). */
-export type SmokeCriterion = 'ac01' | 'ac02' | 'ac04' | 'ac05';
+export type SmokeCriterion = (typeof SMOKE_CRITERIA)[number];
 
 /**
  * The board a smoke spec reuses on every run: `smoke-ac01-<suffix>` … `smoke-ac05-<suffix>`,
@@ -13,7 +14,7 @@ export type SmokeCriterion = 'ac01' | 'ac02' | 'ac04' | 'ac05';
  */
 export function smokeSlug(criterion: SmokeCriterion): string {
   if (!smokeSuffix) throw new Error('smoke boards are only for the production smoke');
-  return `smoke-${criterion}-${smokeSuffix}`;
+  return slugFor(criterion, smokeSuffix);
 }
 
 /**

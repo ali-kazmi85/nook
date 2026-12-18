@@ -16,7 +16,7 @@ Claude Code builds Nook one backlog task at a time. The main session acts as a t
 | Reviewer | `.claude/agents/reviewer.md` | Independent diff review against the issue, CLAUDE.md and ADRs, in its own worktree. Later rounds review only the changes since its last review |
 | QA | `.claude/agents/qa.md` | Drives the real app (multi-context for realtime) from its own worktree and build folder, and compares with the design PNGs. Rounds after the first re-test only what failed or changed, plus a smoke test. The approved SHA always gets one full QA before shipping |
 | CI | `.github/workflows/ci.yml` (created by T01) | `pnpm check` + Playwright e2e with Postgres and Redis services |
-| Production smoke | `.github/workflows/smoke-prod.yml` (#26) | After each successful Vercel deploy of `main` (a `Vercel` commit status on main's head), `pnpm smoke:prod`: the acceptance specs AC-01, AC-02, AC-04 and AC-05 against production. Needs the repository secret `SMOKE_BOARD_SUFFIX` (owner action) |
+| Production smoke | `.github/workflows/smoke-prod.yml` (#26) | After each successful Vercel deploy of `main` (a `Vercel` commit status on main's head), `pnpm smoke:prod`: the acceptance specs AC-01, AC-02, AC-04 and AC-05 against production. Needs the repository secret `SMOKE_BOARD_SUFFIX`, set to the output of `openssl rand -hex 16` (owner action) |
 | Deploy | Vercel Git integration | PR → preview deployment (with a Neon branch). `main` → production |
 
 ## Running it

@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { BOARD_NAME_MAX_LENGTH, normalizeBoardName } from '../packages/shared/src/index';
 import {
   browserBypassHeaders,
   checkTargetEnvironment,
   e2eTarget,
   PRODUCTION_URL,
   requestBypassHeaders,
+  SMOKE_CRITERIA,
   smokeBoardSuffix,
+  smokeSlug,
+  smokeSuffixMax,
   smokeTarget,
   waitForVersion,
 } from './e2e-target.mjs';
@@ -103,32 +107,56 @@ describe('smoke board suffix (SMOKE_BOARD_SUFFIX)', () => {
   const production = new URL('https://nook-dun-five.vercel.app');
   const local = new URL('http://localhost:4174');
   const secret = 'k3j9x2m8q7w4z1p6';
+  const MAX = BOARD_NAME_MAX_LENGTH;
+  const suffix = (n: number) => 'a1'.repeat(n).slice(0, n);
+  const accepts = (s: string) => smokeBoardSuffix(production, s, MAX);
 
   it('uses the secret for any target', () => {
-    expect(smokeBoardSuffix(production, secret)).toBe(secret);
-    expect(smokeBoardSuffix(local, secret)).toBe(secret);
+    expect(smokeBoardSuffix(production, secret, MAX)).toBe(secret);
+    expect(smokeBoardSuffix(local, secret, MAX)).toBe(secret);
   });
 
   it('falls back to a fixed suffix only on this machine', () => {
-    expect(smokeBoardSuffix(local, undefined)).toBe('local');
-    expect(smokeBoardSuffix(new URL('http://127.0.0.1:4173'), '')).toBe('local');
-    expect(() => smokeBoardSuffix(production, undefined)).toThrow(/SMOKE_BOARD_SUFFIX is required/);
-    expect(() => smokeBoardSuffix(production, '')).toThrow(/SMOKE_BOARD_SUFFIX is required/);
+    expect(smokeBoardSuffix(local, undefined, MAX)).toBe('local');
+    expect(smokeBoardSuffix(new URL('http://127.0.0.1:4173'), '', MAX)).toBe('local');
+    expect(() => smokeBoardSuffix(production, undefined, MAX)).toThrow(
+      /SMOKE_BOARD_SUFFIX is required/,
+    );
+    expect(() => smokeBoardSuffix(production, '', MAX)).toThrow(/SMOKE_BOARD_SUFFIX is required/);
   });
 
-  it.each(['short', 'UPPERCASE0123456789', 'has-a-dash-0123456', 'x'.repeat(65)])(
-    'refuses a suffix that is guessable or not slug-safe, without repeating it: %s',
-    (suffix) => {
-      let message = '';
-      try {
-        smokeBoardSuffix(production, suffix);
-      } catch (error) {
-        message = (error as Error).message;
-      }
-      expect(message).toMatch(/16–64 lowercase letters or digits/);
-      expect(message).not.toContain(suffix);
-    },
-  );
+  it('allows up to what keeps every smoke board name within the name limit (49 today)', () => {
+    expect(smokeSuffixMax(MAX)).toBe(MAX - 'smoke-ac0N-'.length);
+    expect(smokeSuffixMax(60)).toBe(49);
+  });
+
+  it.each([16, 32, 49])('accepts %i characters, and every board name stays valid as is', (n) => {
+    const s = suffix(n);
+    expect(accepts(s)).toBe(s);
+    for (const criterion of SMOKE_CRITERIA) {
+      const slug = smokeSlug(criterion, s);
+      expect(normalizeBoardName(slug)).toEqual({ ok: true, slug });
+    }
+  });
+
+  it.each([
+    ['15 characters', suffix(15)],
+    ['50 characters', suffix(50)],
+    ['64 characters (openssl rand -hex 32)', suffix(64)],
+    ['uppercase', 'UPPERCASE0123456789'],
+    ['a dash', 'has-a-dash-0123456'],
+  ])('refuses %s with a clear setup error that never repeats it', (_, s) => {
+    let message = '';
+    try {
+      accepts(s);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe(
+      'SMOKE_BOARD_SUFFIX must be 16–49 lowercase letters or digits (e.g. from `openssl rand -hex 16`)',
+    );
+    expect(message).not.toContain(s);
+  });
 });
 
 describe('waiting for the deploy under test (/api/health)', () => {
