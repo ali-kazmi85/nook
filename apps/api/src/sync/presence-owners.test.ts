@@ -164,20 +164,56 @@ describe('PresenceOwners (#98)', () => {
     expect(h.admit(a, [entry(1, 3, state('Ada'))])).toEqual([entry(1, 3, state('Ada'))]);
   });
 
-  it('drops held claims of a socket that leaves, withdrawn ones, and stale ones', () => {
-    const h = new Harness();
-    h.admit(a, [entry(1, 1, state('Ada')), entry(2, 1, state('Bo')), entry(3, 1, state('Cy'))]);
-    h.admit(b, [entry(1, 2, state('Mal'))]);
-    h.leave(b);
-    h.admit('peer', [entry(2, 2, state('Mal'))]);
-    h.admit('peer', [entry(2, 3, 'null')]);
-    h.admit('late', [entry(3, 2, state('Mal'))]);
-    h.now += HOLD_MS + 1;
+  describe('drops a held claim', () => {
+    const cases: [string, (h: Harness) => void][] = [
+      [
+        'of a socket that left',
+        (h) => {
+          h.admit(b, [entry(1, 2, state('Mal'))]);
+          h.leave(b);
+        },
+      ],
+      [
+        'its sender withdrew',
+        (h) => {
+          h.admit('peer', [entry(1, 2, state('Mal'))]);
+          h.admit('peer', [entry(1, 3, 'null')]);
+        },
+      ],
+      [
+        'older than the awareness timeout',
+        (h) => {
+          h.admit('late', [entry(1, 2, state('Mal'))]);
+          h.now += HOLD_MS + 1;
+        },
+      ],
+    ];
+    for (const [label, hold] of cases) {
+      it(label, () => {
+        const h = new Harness();
+        h.admit(a, [entry(1, 1, state('Ada'))]);
+        hold(h);
 
-    h.leave(a);
+        h.leave(a);
 
-    for (const id of [1, 2, 3]) expect(h.meta.get(id)).toMatchObject({ present: false, by: a });
-    expect(h.owners.localIds()).toEqual([]);
+        expect(h.meta.get(1)).toMatchObject({ present: false, by: a });
+        expect(h.owners.localIds()).toEqual([]);
+        expect(h.owners.ownedRemotely(1)).toBe(false);
+      });
+    }
+
+    it('but keeps one renewed within the timeout', () => {
+      const h = new Harness();
+      h.admit(a, [entry(1, 1, state('Ada'))]);
+      h.admit('peer', [entry(1, 2, state('Ada'))]);
+      h.now += HOLD_MS - 1;
+      h.admit('peer', [entry(1, 3, state('Ada'))]);
+      h.now += HOLD_MS - 1;
+
+      h.leave(a);
+
+      expect(h.meta.get(1)).toMatchObject({ present: true, by: 'peer' });
+    });
   });
 
   it('keeps the latest held claim per id', () => {

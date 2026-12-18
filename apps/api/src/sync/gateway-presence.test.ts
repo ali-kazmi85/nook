@@ -465,6 +465,52 @@ describe('presence across gateway instances (#98)', () => {
     });
   });
 
+  it('hands over everywhere when the claim came from an instance that missed the owner', async () => {
+    const { store } = board();
+    const hub = busHub();
+    const isPresence = (data: Uint8Array) => {
+      const control = decodeControlFrame(data);
+      return control?.type === 'welcome'
+        ? control.awareness !== null
+        : decodeFrame(data)?.type === 'awareness';
+    };
+    // The second instance never hears the first's presence, so it doesn't know who owns the id.
+    hub.link('second', { drop: isPresence });
+    const firstFrames: Uint8Array[] = [];
+    const first = await instance(store, {
+      bus: capture(hub.view('first'), firstFrames),
+      instanceId: 'first',
+    });
+    const second = await instance(store, { bus: hub.view('second'), instanceId: 'second' });
+    const third = await instance(store, { bus: hub.view('third'), instanceId: 'third' });
+    const watchers = [await joined(first.url), await joined(third.url)];
+    const id = 4242;
+    const old = await raw(first.url);
+    old.ws.send(presence(entry(id, 5, { name: 'Ada' })));
+    for (const w of watchers) await w.until(() => w.awareness.getStates().has(id));
+    const fresh = await raw(second.url);
+    fresh.ws.send(presence(entry(id, 6, { name: 'Ada', cursor: { x: 7, y: 7 } })));
+    await settle(150);
+    for (const w of watchers) expect(w.awareness.getStates().get(id)?.cursor).toBeUndefined();
+
+    // A last change still waiting for the first instance's coalesced PUBLISH, then gone.
+    old.ws.send(presence(entry(id, 6, { name: 'Ada', cursor: { x: 1, y: 1 } })));
+    await settle(10);
+    const sent = firstFrames.length;
+    old.ws.close();
+
+    for (const w of watchers) {
+      await w.until(
+        () => (w.awareness.getStates().get(id)?.cursor as { x: number })?.x === 7,
+        1_000,
+      );
+    }
+    await settle(200);
+    // The first instance published the departure, and never the new owner's state as its own.
+    const after = publishedEntries(firstFrames.slice(sent)).filter((e) => e.clientId === id);
+    expect(after.map((e) => e.json)).toEqual(['null']);
+  });
+
   describe('a client reconnecting with the same client id', () => {
     async function setup() {
       const { store } = board();
