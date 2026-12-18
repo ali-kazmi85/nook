@@ -251,14 +251,17 @@ async function expectOutcome(page: Page, outcome: Outcome) {
   expect(await boardRing(page)).toBe(outcome === 'ring' ? RING : 'none');
 }
 
-/** Opens the join card for a board with no name saved for this tab, name filled in. */
+/** Opens the join card for a board with no name saved for this tab, and types a name. */
 async function openJoinCard(page: Page) {
   await stubGateway(page);
   await page.route('**/api/boards/*', (route) =>
     route.fulfill({ json: { slug: 'join-ring', displayName: 'Join ring' } }),
   );
   await page.goto('/b/join-ring');
-  await page.getByRole('textbox', { name: 'Your name' }).fill('Sara');
+  const name = page.getByRole('textbox', { name: 'Your name' });
+  await name.fill('');
+  // Typed, as a person would: the keys make the browsers' next focus look keyboard-driven.
+  await name.pressSequentially('Sara');
 }
 
 /** Declares one test per reachable prior focus and move, plus the joins and keyboard Delete. */
