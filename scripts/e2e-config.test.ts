@@ -36,8 +36,8 @@ describe('Playwright config for a local run (#80)', () => {
     expect(api.url).toBe('http://localhost:8788/api/health');
     expect(web.url).toBe('http://localhost:4173');
     expect(web.env?.API_URL).toBe('http://localhost:8788');
-    expect(web.command).toContain('pnpm build --outDir "dist" ');
-    expect(web.command).toContain('pnpm preview --outDir "dist" --port 4173 --strictPort');
+    expect(web.command).toContain("pnpm build --outDir 'dist' ");
+    expect(web.command).toContain("pnpm preview --outDir 'dist' --port 4173 --strictPort");
     expect(config.use?.baseURL).toBe('http://localhost:4173');
     expect(config.outputDir).toBe('test-results');
   });
@@ -54,9 +54,9 @@ describe('Playwright config for a local run (#80)', () => {
     expect(api.url).toBe('http://localhost:20801/api/health');
     expect(web.url).toBe('http://localhost:20800');
     expect(web.env?.API_URL).toBe('http://localhost:20801');
-    expect(web.command).toContain('pnpm build --outDir "/tmp/nook-e2e-builder-80" ');
+    expect(web.command).toContain("pnpm build --outDir '/tmp/nook-e2e-builder-80' ");
     expect(web.command).toContain(
-      'pnpm preview --outDir "/tmp/nook-e2e-builder-80" --port 20800 --strictPort',
+      "pnpm preview --outDir '/tmp/nook-e2e-builder-80' --port 20800 --strictPort",
     );
     expect(config.use?.baseURL).toBe('http://localhost:20800');
     expect(config.outputDir).toBe('/tmp/nook-e2e-builder-80-results');
@@ -64,5 +64,12 @@ describe('Playwright config for a local run (#80)', () => {
 
   it('fails to load on an invalid value, naming it', async () => {
     await expect(loadConfig({ E2E_API_PORT: 'nope' })).rejects.toThrow(/^E2E_API_PORT/);
+  });
+
+  it('fails to load on an out dir that is not a dedicated build folder', async () => {
+    await expect(loadConfig({ E2E_OUT_DIR: '../..' })).rejects.toThrow(/^E2E_OUT_DIR/);
+    await expect(loadConfig({ E2E_OUT_DIR: '/tmp/nook-e2e-$(id)' })).rejects.toThrow(
+      /^E2E_OUT_DIR/,
+    );
   });
 });

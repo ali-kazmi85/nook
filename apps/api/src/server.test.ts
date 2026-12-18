@@ -17,7 +17,9 @@ const redisUrl = localRedisUrl();
 /**
  * The local Redis on a database no other test uses, emptied: the server counts every
  * socket under 127.0.0.1, which other suites' limiters (database 0) and this test's
- * last run, within the minute, would otherwise share.
+ * last run, within the minute, would otherwise share. The flush empties database 7 of
+ * whatever local Redis `REDIS_URL` points at, a developer's own included: keep nothing
+ * there.
  */
 async function ownRedisDatabase(url: string): Promise<string> {
   const own = new URL(url);
