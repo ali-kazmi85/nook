@@ -62,7 +62,6 @@ Each round:
 1. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
    - If the report says `UI_OR_REALTIME: yes`, launch **`qa`** with the issue number and the SHA.
    - Launch **`reviewer`** with the issue number and the SHA, plus the builder's `INPUT_SPACE` section verbatim unless it's `n/a`, and its `DECISIONS` verbatim unless `none`, with: "These are reversible defaults the run files as Decision: issues for the owner (see **Open decisions** in the next-task skill). Flag one only if it has no safe default or can't be undone."
-
    - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff).
    - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
 2. If QA is `PASS` and the reviewer is `APPROVE`:
@@ -82,7 +81,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 ## 4. Ship
 - If QA listed screenshots, have the builder copy the ones worth keeping into `docs/screenshots/` and commit them (`docs(qa): … (#<n>)`). Give it the source path and target name for each.
 - `git push -u origin HEAD`.
-- **File the decisions** once, from the builder's final report: for each `DECISIONS` item, `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. Skip a title that already has an open issue (`gh issue list --label factory:triage --state open --search "<title> in:title"`). The body gives the options, the trade-off, the default #<n> ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR and the report (step 5).
+- **File the decisions** once, from the builder's final report: for each `DECISIONS` item, `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. First check for an issue with exactly that title, open or closed, so a resumed run doesn't file it twice: `gh issue list --label factory --state all --limit 500 --json number,title --jq '.[] | select(.title == "Decision: <title>") | .number'`. If it prints a number, use that issue instead of filing. The body gives the options, the trade-off, the default #<n> ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR and the report (step 5). If a CI fix report later adds `DECISIONS` items, file the new ones the same way and add them to the PR body.
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
   - a summary
@@ -150,7 +149,7 @@ Then stop. Under `/loop`, the next iteration picks up the next task with a fresh
 
 ## Blocked
 1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
-2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far. If the builder's last report had `DECISIONS`, list them in this comment instead of filing them: nothing shipped with those defaults.
+2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far. If the builder's last report had `DECISIONS` and step 4 hasn't filed them yet, list them in this comment instead of filing them. If step 4 already filed them, link the filed "Decision:" issues.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
 4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.
 
@@ -183,7 +182,7 @@ A lane that passes step 3 joins the **ship queue** (`phase: ready-to-ship`), in 
 2. **Bring it up to date with `main`:** `git -C <worktree> fetch origin`, then `git -C <worktree> merge --no-edit origin/main`. Merge, never rebase: the branch may already be pushed (a resumed lane was pushed when it blocked or was parked), a merge needs no force push, and the PR is squash-merged anyway.
    - **Clean** (log `update clean`): go on. CI tests the merged branch.
    - **Conflict** (log `update conflict`): `git -C <worktree> merge --abort`, then send the builder: "merge origin/main into your branch, resolve the conflicts, run `pnpm check` and the affected e2e specs, commit and report". Then run one more round of step 3 on its new SHA, with the reviewer on the full diff (no BASE) and, for a UI or realtime lane, QA with `SCOPE: full`. It counts toward the lane's 3 rounds; if the lane has none left, it gets exactly one extra round for the conflict resolution. If that round doesn't pass, the lane is **Blocked**.
-3. Push and open the PR as step 4, from its worktree (`git -C <worktree> push -u origin HEAD`). Watch CI as step 4, logging each attempt.
+3. Push, file the decisions and open the PR as step 4, from its worktree (`git -C <worktree> push -u origin HEAD`). Watch CI as step 4, logging each attempt.
 4. **Factory changes wait for a human,** as step 4 (`git -C <worktree> diff --name-only origin/main...HEAD`). Such a lane ends `awaiting-human` with no merge and no production check, and the next lane ships.
 5. **Merge.** First `git -C <worktree> fetch origin`. If `origin/main` moved since item 2 (a human merged something), repeat item 2, push (`git -C <worktree> push`, a plain push), and wait for CI again; this isn't a failed attempt. Then `gh pr merge <pr> --squash`, **without** `--delete-branch` (the branch is checked out in the lane's worktree, so `gh` can't delete it). Remove `factory:in-progress` as step 4, then `git push origin --delete <branch>` and, in the main checkout, `git pull --ff-only`. Log `merged`.
 6. **Verify production** as 4b, before the next lane ships, and log `prod`. If production is broken, stop shipping: follow 4b, and **park** every lane that hasn't shipped. Tell its builder to stop, push its branch from its worktree, comment its progress on the issue, keep `factory:in-progress` so the next run resumes it, and set `phase: parked`. Then end the loop.
