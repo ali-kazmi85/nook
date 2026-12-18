@@ -1,4 +1,11 @@
-import { getObjectsMap, MAX_MESSAGE_BYTES, MAX_TEXT_LENGTH, SyncMessage } from '@nook/shared';
+import {
+  getObjectsMap,
+  MAX_MESSAGE_BYTES,
+  MAX_TEXT_LENGTH,
+  SyncMessage,
+  UPLOAD_BURST_BYTES,
+  UPLOAD_BYTES_PER_SECOND,
+} from '@nook/shared';
 import { addNotes, docOfClient, lengthsForSize } from '@nook/shared/test-fixtures';
 import * as decoding from 'lib0/decoding';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +14,6 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { applySent, FakeEnvironment, FakeSocket, syncFrame } from './fakeSync';
 import { SyncProvider } from './syncProvider';
-import { UPLOAD_BURST_BYTES, UPLOAD_BYTES_PER_SECOND } from './uploadQueue';
 
 /**
  * Changes too large for one frame go out in pieces, in order and paced (ADR-011,

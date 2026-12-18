@@ -1,4 +1,4 @@
-import { MESSAGE_BYTE_BUDGET } from '@nook/shared';
+import { MESSAGE_BYTE_BUDGET } from './doc/limits';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import {

@@ -1,4 +1,5 @@
-import { MESSAGE_BYTE_BUDGET, UPDATE_PIECE_BYTES } from '@nook/shared';
+import { MESSAGE_BYTE_BUDGET } from './doc/limits';
+import { UPDATE_PIECE_BYTES } from './doc/splitUpdate';
 import * as Y from 'yjs';
 
 /**

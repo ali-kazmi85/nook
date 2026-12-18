@@ -4,7 +4,9 @@ import {
   splitStateAsUpdate,
   SyncCloseCode,
   SyncMessage,
+  UploadQueue,
   type ConnectionStatus,
+  type Upload,
 } from '@nook/shared';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
@@ -18,7 +20,6 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { reconnectDelay } from './backoff';
 import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './heartbeat';
-import { UploadQueue, type Upload } from './uploadQueue';
 
 /** How long a dropped connection may take to come back before the status says so (RT-10). */
 export const RECONNECTING_AFTER_MS = 1_000;
