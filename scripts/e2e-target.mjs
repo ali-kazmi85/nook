@@ -37,6 +37,124 @@ export function e2eTarget(url) {
   );
 }
 
+/** Production's URL: where the production smoke runs unless told otherwise. */
+export const PRODUCTION_URL = `https://${PRODUCTION_HOSTS[0]}`;
+
+/**
+ * Where the production smoke (`pnpm smoke:prod`, #26) runs: `SMOKE_BASE_URL`, or
+ * production when that is unset. Unlike `e2eTarget`, production is allowed: the smoke
+ * specs only ever use their own `smoke-*` boards. Plain http only for this machine, to
+ * try the smoke on a local stack.
+ * @param {string | undefined} url
+ * @returns {URL}
+ */
+export function smokeTarget(url) {
+  const target = new URL(url || PRODUCTION_URL);
+  if (target.protocol === 'https:' || LOCAL_HOSTS.includes(target.hostname)) return target;
+  throw new Error(`SMOKE_BASE_URL must be https or localhost, not ${url}`);
+}
+
+/** The acceptance criteria the production smoke runs, each on its own board. */
+export const SMOKE_CRITERIA = /** @type {const} */ (['ac01', 'ac02', 'ac04', 'ac05']);
+
+/**
+ * A smoke spec's board: `smoke-<criterion>-<suffix>`.
+ * @param {(typeof SMOKE_CRITERIA)[number]} criterion
+ * @param {string} suffix from `smokeBoardSuffix`
+ * @returns {string}
+ */
+export function smokeSlug(criterion, suffix) {
+  return `smoke-${criterion}-${suffix}`;
+}
+
+/** The shortest suffix accepted: long enough not to be guessed. */
+export const SMOKE_SUFFIX_MIN = 16;
+/** A command that prints a valid suffix, for error messages and docs. */
+export const SMOKE_SUFFIX_COMMAND = 'openssl rand -hex 16';
+
+/**
+ * The longest suffix that still leaves every smoke board name within the board name
+ * limit (`BOARD_NAME_MAX_LENGTH` in `@nook/shared`, passed in: scripts can't import it).
+ * @param {number} maxNameLength
+ * @returns {number}
+ */
+export function smokeSuffixMax(maxNameLength) {
+  return maxNameLength - Math.max(...SMOKE_CRITERIA.map((c) => smokeSlug(c, '').length));
+}
+
+/**
+ * The suffix of the smoke's board names (`smoke-ac02-<suffix>`), so nobody can guess
+ * them: `SMOKE_BOARD_SUFFIX` (lowercase letters or digits, from 16 up to what keeps
+ * every board name valid; a repository secret for the workflow). Required for any
+ * target but this machine, which falls back to `local`. Errors never repeat the value.
+ * @param {URL} target from `smokeTarget`
+ * @param {string | undefined} suffix `SMOKE_BOARD_SUFFIX`
+ * @param {number} maxNameLength `BOARD_NAME_MAX_LENGTH`
+ * @returns {string}
+ */
+export function smokeBoardSuffix(target, suffix, maxNameLength) {
+  if (suffix) {
+    const max = smokeSuffixMax(maxNameLength);
+    const valid = /^[a-z0-9]+$/.test(suffix) && suffix.length >= SMOKE_SUFFIX_MIN;
+    if (valid && suffix.length <= max) return suffix;
+    throw new Error(
+      `SMOKE_BOARD_SUFFIX must be ${SMOKE_SUFFIX_MIN}–${max} lowercase letters or digits ` +
+        `(e.g. from \`${SMOKE_SUFFIX_COMMAND}\`)`,
+    );
+  }
+  if (LOCAL_HOSTS.includes(target.hostname)) return 'local';
+  throw new Error(
+    `SMOKE_BOARD_SUFFIX is required to smoke ${target.origin}: its smoke boards must not be guessable`,
+  );
+}
+
+/**
+ * Polls a deployment's `/api/health` until it answers OK and, if `expected` is given,
+ * reports that version (the short commit sha, `appVersion`). Failed responses and
+ * network errors are retried like a wrong version, until `timeoutMs` has passed; then
+ * the error names the last thing seen.
+ * @param {{
+ *   fetchHealth: () => Promise<Response>,
+ *   expected?: string | undefined,
+ *   timeoutMs: number,
+ *   pollMs: number,
+ *   now?: () => number,
+ *   sleep?: (ms: number) => Promise<void>,
+ * }} options
+ * @returns {Promise<string>} the version reported
+ */
+export async function waitForVersion({
+  fetchHealth,
+  expected,
+  timeoutMs,
+  pollMs,
+  now = Date.now,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    let seen;
+    try {
+      const response = await fetchHealth();
+      if (response.ok) {
+        const { version } = /** @type {{ version?: unknown }} */ (await response.json());
+        if (typeof version !== 'string') seen = 'a health response without a version';
+        else if (!expected || version === expected) return version;
+        else seen = `version ${version}`;
+      } else {
+        seen = `HTTP ${response.status}`;
+      }
+    } catch (error) {
+      seen = `a network error (${error instanceof Error ? error.message : String(error)})`;
+    }
+    if (now() >= deadline) {
+      const wanted = expected ? `version ${expected}` : 'a healthy /api/health';
+      throw new Error(`gave up waiting for ${wanted}; last saw ${seen}`);
+    }
+    await sleep(pollMs);
+  }
+}
+
 /**
  * Checks the environment the target reports on `/api/health` (`environment`). This
  * machine may be anything but production; a Vercel deployment must say `preview`, so

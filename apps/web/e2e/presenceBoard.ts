@@ -17,10 +17,12 @@ type CameraWindow = Window & { __nookTest: { camera(): Camera } };
 const camera = (page: Page) =>
   page.evaluate(() => (window as unknown as CameraWindow).__nookTest.camera());
 
-const cursorOf = (page: Page, name: string) => page.locator(`[data-remote-cursor="${name}"]`);
+/** Someone else's cursor, by name. */
+export const cursorOf = (page: Page, name: string) =>
+  page.locator(`[data-remote-cursor="${name}"]`);
 
 /** Where a remote cursor's tip is drawn, relative to the board. */
-const cursorPoint = (page: Page, name: string) =>
+export const cursorPoint = (page: Page, name: string) =>
   cursorOf(page, name).evaluate((el) => {
     const matrix = new DOMMatrix(getComputedStyle(el).transform);
     return { x: Math.round(matrix.e), y: Math.round(matrix.f) };

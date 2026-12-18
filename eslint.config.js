@@ -12,6 +12,8 @@ export default tseslint.config(
       '.vercel/',
       '**/playwright-report/',
       '**/test-results/',
+      // Verifier agents' worktrees: their own checkouts, never this tree's code.
+      '.claude/worktrees/',
     ],
   },
   js.configs.recommended,
