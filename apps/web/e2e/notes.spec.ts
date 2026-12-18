@@ -360,3 +360,23 @@ test('the board with a note open for editing has no axe violations', async ({ pa
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 });
+
+test('the last keystrokes survive leaving the page right after Escape (#68)', async ({ page }) => {
+  await openBoard(page, 'notes-leave');
+  const typed: string[] = [];
+  // About half of these were lost before each write committed at once (Chromium), so
+  // several rounds make a regression all but certain to show.
+  for (let round = 0; round < 6; round++) {
+    await toolButton(page, 'Sticky note').click();
+    const at = await onBoard(page, 200 + round * 150, 200);
+    await page.mouse.click(at.x, at.y);
+    typed.push(`Round ${round}`);
+    await page.keyboard.type(typed[round] ?? '');
+    await page.keyboard.press('Escape');
+    await page.goto('/b/notes-leave');
+    await expect(rail(page)).toBeVisible();
+    await expect
+      .poll(async () => (await stickies(page)).map((object) => 'text' in object && object.text))
+      .toEqual(typed);
+  }
+});
