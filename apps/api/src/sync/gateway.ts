@@ -3,7 +3,13 @@ import { errorSummary } from '../log';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { MAX_MESSAGE_BYTES, normalizeBoardName, SyncCloseCode, SyncMessage } from '@nook/shared';
+import {
+  MAX_MESSAGE_BYTES,
+  MESSAGE_BYTE_BUDGET,
+  normalizeBoardName,
+  SyncCloseCode,
+  SyncMessage,
+} from '@nook/shared';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
   createMemoryRateLimiter,
@@ -75,8 +81,8 @@ export interface MessageBudget {
 export const DEFAULT_MESSAGE_BUDGET: MessageBudget = {
   messages: 400,
   messagesPerSecond: 200,
-  bytes: 8 * MAX_MESSAGE_BYTES,
-  bytesPerSecond: 2 * MAX_MESSAGE_BYTES,
+  bytes: MESSAGE_BYTE_BUDGET.burst,
+  bytesPerSecond: MESSAGE_BYTE_BUDGET.perSecond,
   awareness: 30,
   awarenessPerSecond: 20,
 };

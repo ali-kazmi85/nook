@@ -49,3 +49,9 @@ export {
   type ParticipantColor,
   type Drawing,
 } from './presence';
+export {
+  UploadQueue,
+  UPLOAD_BURST_BYTES,
+  UPLOAD_BYTES_PER_SECOND,
+  type Upload,
+} from './uploadQueue';

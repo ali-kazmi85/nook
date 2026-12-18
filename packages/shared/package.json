@@ -17,7 +17,7 @@
   "dependencies": {
     "fractional-indexing": "^4.0.0",
     "nanoid": "^5.1.16",
-    "yjs": "^13.6.33",
+    "yjs": "13.6.33",
     "zod": "^4.6.7"
   }
 }

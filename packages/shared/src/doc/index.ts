@@ -31,3 +31,10 @@ export {
 } from './validateUpdate';
 export { diffText, editObjectText, type TextEdit } from './text';
 export { setShapeKind, type ShapeKind } from './shapeKind';
+export {
+  splitDocUpdate,
+  splitStateAsUpdate,
+  MAX_UPDATE_PIECE_BYTES,
+  UPDATE_PIECE_BYTES,
+  type SplitOptions,
+} from './splitUpdate';
