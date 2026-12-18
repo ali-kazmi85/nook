@@ -70,6 +70,7 @@ Each proposal has evidence from the run, a severity (S1 could ship something wro
 
 - Agents never run `pnpm dev` (it loads `apps/api/.env.local`, which points at hosted Neon and Upstash), never read `.env*` files, and never deploy. The agent definitions spell out how to run the app against local services only.
 - After each merge, the coordinator waits for the production deploy and smoke-tests it with read-only requests. A broken production stops the loop with a `factory:blocked` issue.
+- Agents run local e2e side by side, each from its own worktree, so each run gets its own ports and build folder: `E2E_WEB_PORT`, `E2E_API_PORT` and `E2E_OUT_DIR` (defaults 4173, 8788 and `apps/web/dist`, which CI uses). The convention is a block of ten ports per issue, starting at `20000 + 10 × <issue#>`: the builder takes the first two, QA the next two, and each uses its own folder under `/tmp`. The build and preview pass Vite's `--bypass-lock`, since Vite 8 allows only one preview per checkout. For repeated realtime runs, `E2E_WS_SOCKETS_PER_IP` and `E2E_WS_CONNECTIONS_PER_MINUTE` raise the local API's per-IP gateway limits; only the local server reads them, and it refuses them on Vercel.
 - The canvas perf test throttles the CPU locally to approximate CI's slower software rendering. On CI, a perf-only failure is re-run once before anyone chases it, because runner speed varies.
 
 ## Human checkpoints
