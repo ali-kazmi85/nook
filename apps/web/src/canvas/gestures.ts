@@ -74,6 +74,47 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   return element.isContentEditable === true || element.closest('input, textarea, select') !== null;
 }
 
+/**
+ * Whether a key event is aimed at the board itself, so it may act on the selection:
+ * focus is on the board surface (`data-board-surface`) or on nothing (the page body).
+ * A focused control (a toolbar button, menu, input or dialog) keeps its own keys, as
+ * in the WAI-ARIA toolbar pattern (#78).
+ */
+export function isBoardKeyTarget(target: EventTarget | null): boolean {
+  const element = target as Partial<Element> | null;
+  if (typeof element?.matches !== 'function') return true;
+  return element.matches('body, [data-board-surface]');
+}
+
+/**
+ * Whether Escape hands focus back to the board (#78): pressed on a control (not the
+ * board, not a field) and not already used there, e.g. to close a menu or popover.
+ */
+export function escapesToBoard(event: {
+  key: string;
+  defaultPrevented: boolean;
+  target: EventTarget | null;
+}): boolean {
+  return (
+    event.key === 'Escape' &&
+    !event.defaultPrevented &&
+    !isBoardKeyTarget(event.target) &&
+    !isTypingTarget(event.target)
+  );
+}
+
+/**
+ * Whether Backspace's default must be stopped (#78): outside a field it would go back a
+ * page in some browsers, leaving the board. Fields keep their Backspace.
+ */
+export function isBackNavigation(event: {
+  key: string;
+  defaultPrevented: boolean;
+  target: EventTarget | null;
+}): boolean {
+  return event.key === 'Backspace' && !event.defaultPrevented && !isTypingTarget(event.target);
+}
+
 export interface KeyInput {
   key: string;
   code: string;

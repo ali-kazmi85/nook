@@ -3,6 +3,9 @@ import { screenToWorld, type Camera } from './camera';
 import {
   applyPinch,
   applyWheel,
+  escapesToBoard,
+  isBackNavigation,
+  isBoardKeyTarget,
   isTypingTarget,
   startsPan,
   zoomShortcut,
@@ -137,5 +140,84 @@ describe('isTypingTarget', () => {
   it('is false elsewhere', () => {
     expect(isTypingTarget(element(false))).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+describe('isBoardKeyTarget', () => {
+  /** A stand-in element answering `matches` for tag and attribute selectors. */
+  const element = (tag: string, attributes: string[] = []) =>
+    ({
+      matches: (selectors: string) =>
+        selectors
+          .split(',')
+          .map((selector) => selector.trim())
+          .some((selector) => selector === tag || attributes.some((a) => selector === `[${a}]`)),
+    }) as unknown as EventTarget;
+
+  it('is true on the board surface, the page body and with nothing focused', () => {
+    expect(isBoardKeyTarget(element('main', ['data-board-surface']))).toBe(true);
+    expect(isBoardKeyTarget(element('body'))).toBe(true);
+    expect(isBoardKeyTarget(null)).toBe(true);
+    expect(isBoardKeyTarget({} as EventTarget)).toBe(true);
+  });
+
+  it('is false on controls, fields and editable content', () => {
+    expect(isBoardKeyTarget(element('button'))).toBe(false);
+    expect(isBoardKeyTarget(element('input'))).toBe(false);
+    expect(isBoardKeyTarget(element('textarea'))).toBe(false);
+    expect(isBoardKeyTarget(element('div', ['contenteditable']))).toBe(false);
+    expect(isBoardKeyTarget(element('div', ['role']))).toBe(false);
+  });
+});
+
+describe('escapesToBoard', () => {
+  /** A stand-in element: `tag` for `matches`, and whether it sits in a field for `closest`. */
+  const element = (tag: string, field = false) =>
+    ({
+      isContentEditable: false,
+      matches: (selectors: string) => selectors.split(', ').includes(tag),
+      closest: () => (field ? {} : null),
+    }) as unknown as EventTarget;
+  const escape = (target: EventTarget | null, defaultPrevented = false) => ({
+    key: 'Escape',
+    defaultPrevented,
+    target,
+  });
+
+  it('is true for Escape on a control', () => {
+    expect(escapesToBoard(escape(element('button')))).toBe(true);
+  });
+
+  it('is false when the control already used Escape, or for other keys', () => {
+    expect(escapesToBoard(escape(element('button'), true))).toBe(false);
+    expect(escapesToBoard({ ...escape(element('button')), key: 'Enter' })).toBe(false);
+  });
+
+  it('is false on the board, the body and in fields', () => {
+    expect(escapesToBoard(escape(element('[data-board-surface]')))).toBe(false);
+    expect(escapesToBoard(escape(element('body')))).toBe(false);
+    expect(escapesToBoard(escape(null))).toBe(false);
+    expect(escapesToBoard(escape(element('textarea', true)))).toBe(false);
+  });
+});
+
+describe('isBackNavigation', () => {
+  const target = (field: boolean) =>
+    ({ isContentEditable: false, closest: () => (field ? {} : null) }) as unknown as EventTarget;
+  const backspace = (field: boolean, defaultPrevented = false) => ({
+    key: 'Backspace',
+    defaultPrevented,
+    target: target(field),
+  });
+
+  it('is true for Backspace outside a field', () => {
+    expect(isBackNavigation(backspace(false))).toBe(true);
+    expect(isBackNavigation({ ...backspace(false), target: null })).toBe(true);
+  });
+
+  it('is false in a field, once handled, and for other keys', () => {
+    expect(isBackNavigation(backspace(true))).toBe(false);
+    expect(isBackNavigation(backspace(false, true))).toBe(false);
+    expect(isBackNavigation({ ...backspace(false), key: 'Delete' })).toBe(false);
   });
 });

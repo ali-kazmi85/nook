@@ -24,6 +24,7 @@ import { JoinCard } from './JoinCard';
 import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
 import { SYNC_ENABLED, useBoardSync } from './useBoardSync';
+import { focusBoardFromPointer, useBackGuard, useBoardFocus } from './useBoardFocus';
 import styles from './BoardPage.module.css';
 
 /**
@@ -37,6 +38,7 @@ export function BoardPage({ slug }: { slug: string }) {
   const { board, cacheUnavailable } = useBoardDoc(slug);
   const { doc, awareness } = board;
   const canvas = useRef<HTMLElement>(null);
+  const shell = useRef<HTMLDivElement>(null);
   const [tool, setTool] = useState<ToolId>(DEFAULT_TOOL);
   const [editingId, setEditingId] = useState<string | null>(null);
   const joined = displayName !== '';
@@ -77,6 +79,8 @@ export function BoardPage({ slug }: { slug: string }) {
   const participants = usePresence(awareness, self, loaded);
   useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
   const history = useUndo(doc, interactive);
+  useBackGuard();
+  useBoardFocus(canvas, shell, joined);
 
   const stopEditing = useCallback((reason: StopEditingReason) => {
     setEditingId(null);
@@ -84,15 +88,25 @@ export function BoardPage({ slug }: { slug: string }) {
     if (reason === 'escape') canvas.current?.focus();
   }, []);
 
-  function join(name: string) {
+  // A press outside the open Export menu closes it and gives the keys to the board.
+  const focusBoard = useCallback(() => focusBoardFromPointer(canvas.current), []);
+
+  function join(name: string, byPointer: boolean) {
     saveDisplayName(name);
     setDisplayName(name);
-    requestAnimationFrame(() => canvas.current?.focus());
+    // The ring shows after joining from the keyboard, not after a click.
+    requestAnimationFrame(() =>
+      byPointer ? focusBoardFromPointer(canvas.current) : canvas.current?.focus(),
+    );
   }
 
   return (
     <div className={styles.page}>
-      <div className={joined ? styles.shell : `${styles.shell} ${styles.blurred}`} inert={!joined}>
+      <div
+        ref={shell}
+        className={joined ? styles.shell : `${styles.shell} ${styles.blurred}`}
+        inert={!joined}
+      >
         <BoardTopBar
           slug={slug}
           title={title}
@@ -100,11 +114,13 @@ export function BoardPage({ slug }: { slug: string }) {
           participants={participants}
           doc={doc}
           exportable={open}
+          onFocusBoard={focusBoard}
         />
         <main
           ref={canvas}
           className={styles.canvas}
-          tabIndex={-1}
+          tabIndex={0}
+          data-board-surface
           aria-label="Board"
           aria-busy={state.status === 'loading'}
         >

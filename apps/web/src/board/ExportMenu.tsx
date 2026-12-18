@@ -6,6 +6,7 @@ import { useToast } from '@/components/toaster';
 import { useBoardIsEmpty } from '@/canvas/useYObjects';
 import { rovingTarget } from '@/tools/rovingFocus';
 import type { ExportFormat } from '@/export/exportBoard';
+import { focusBoardFromPointer } from './useBoardFocus';
 import styles from './ExportMenu.module.css';
 
 const ICON = { size: 16, strokeWidth: 1.75 } as const;
@@ -26,6 +27,8 @@ export interface ExportMenuProps {
   /** The board isn't open (yet): no exporting. */
   disabled: boolean;
   className?: string | undefined;
+  /** Hands focus to the board when a press outside closes the menu (#78). */
+  onFocusBoard?: (() => void) | undefined;
 }
 
 /**
@@ -33,7 +36,7 @@ export interface ExportMenuProps {
  * whether the PNG leaves the paper background out. On an empty board the two formats
  * are disabled, with a note saying why. The export code loads on first use.
  */
-export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) {
+export function ExportMenu({ doc, slug, disabled, className, onFocusBoard }: ExportMenuProps) {
   const [open, setOpen] = useState(false);
   const [transparent, setTransparent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,6 +47,7 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<Element | null>(null);
   const menuId = useId();
   const noteId = useId();
   const unavailable = empty || busy;
@@ -55,17 +59,34 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   useEffect(() => {
     if (!open) return;
     items()[0]?.focus();
-    // A press anywhere outside closes the menu.
+    // A press anywhere outside closes the menu and gives the keys to the board, not
+    // back to the trigger: the press may land on a button that doesn't take focus.
     const onPointerDown = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
+      if (root.current?.contains(event.target as Node)) return;
+      setOpen(false);
+      onFocusBoard?.();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [open]);
+  }, [open, onFocusBoard]);
 
-  function close(refocus: boolean) {
+  /** Opens the menu, noting where focus was: the trigger from the keyboard, the board after a click. */
+  function openMenu() {
+    returnFocus.current = document.activeElement;
+    setOpen(true);
+  }
+
+  /**
+   * Closes the menu, handing focus back to where it was before it opened when `refocus`.
+   * After a click (`byPointer`), the board gets it back as from any other click.
+   */
+  function close(refocus: boolean, byPointer = false) {
     setOpen(false);
-    if (refocus) trigger.current?.focus();
+    if (!refocus) return;
+    const before = returnFocus.current;
+    if (!(before instanceof HTMLElement && before.isConnected)) trigger.current?.focus();
+    else if (byPointer && before.matches('[data-board-surface]')) focusBoardFromPointer(before);
+    else before.focus();
   }
 
   function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -89,13 +110,13 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.key !== 'ArrowDown' || disabled || busy) return;
     event.preventDefault();
-    setOpen(true);
+    openMenu();
   }
 
-  async function choose(format: ExportFormat) {
+  async function choose(format: ExportFormat, byPointer: boolean) {
     if (empty || running.current) return;
     running.current = true;
-    close(true);
+    close(true, byPointer);
     setBusy(true);
     try {
       // Drawing a big board holds the main thread: show "Exporting…" before it starts.
@@ -128,8 +149,10 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
         aria-controls={open ? menuId : undefined}
         aria-busy={busy || undefined}
         aria-disabled={busy || undefined}
-        onClick={() => {
-          if (!busy) setOpen((was) => !was);
+        onClick={(event) => {
+          if (busy) return;
+          if (open) close(true, event.detail > 0);
+          else openMenu();
         }}
         onKeyDown={onTriggerKeyDown}
       >
@@ -154,7 +177,7 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
                 tabIndex={-1}
                 className={styles.item}
                 aria-disabled={unavailable || undefined}
-                onClick={() => void choose(format)}
+                onClick={(event) => void choose(format, event.detail > 0)}
               >
                 {format.toUpperCase()} (whole board)
               </button>

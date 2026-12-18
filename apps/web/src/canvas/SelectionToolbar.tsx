@@ -6,12 +6,21 @@ import {
   type NoteColor,
 } from '@nook/shared';
 import { Circle, Copy, MoveRight, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import type * as Y from 'yjs';
+import { focusBoardFromPointer } from '@/board/useBoardFocus';
 import { historyFor } from '@/history/undoHistory';
 import { commandKey } from '@/platform';
 import { rovingTarget } from '@/tools/rovingFocus';
 import { cachedObjectBounds } from './bounds';
+import { isBoardKeyTarget } from './gestures';
 import { INK_CSS } from './inkCss';
 import { worldToScreen, type Bounds, type Camera, type Size } from './camera';
 import { runSelectionShortcut } from './selectionShortcuts';
@@ -106,7 +115,7 @@ interface Item {
   className: string | undefined;
   pressed?: ToggleState;
   expanded?: boolean;
-  onClick(): void;
+  onClick(event: MouseEvent<HTMLButtonElement>): void;
   content: ReactNode;
 }
 
@@ -203,6 +212,30 @@ export function SelectionToolbar({
     setSizesOpen(false);
   }
 
+  // Sizes opened with a click leave focus on the board: Escape there closes them too.
+  // A press outside closes them, and gives the keys to the board if the toolbar had
+  // them: the press may land on a button that doesn't take focus.
+  useEffect(() => {
+    if (!sizesOpen) return;
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!isBoardKeyTarget(event.target)) return;
+      event.preventDefault();
+      setSizesOpen(false);
+    }
+    function onPointerDown(event: PointerEvent) {
+      if (!element || element.contains(event.target as Node)) return;
+      setSizesOpen(false);
+      if (element.contains(document.activeElement)) focusBoardFromPointer(element.closest('main'));
+    }
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [sizesOpen, element]);
+
   /** Each toolbar change is its own undo step. */
   function run(change: () => void) {
     try {
@@ -282,7 +315,8 @@ export function SelectionToolbar({
         onClick: () => {
           run(() => setFontSize(doc, ids, option));
           setSizesOpen(false);
-          sizeButton.current?.focus();
+          // From the keyboard, focus goes back to Aa; a click leaves it where it was.
+          if (element?.contains(document.activeElement)) sizeButton.current?.focus();
         },
         content: option.toUpperCase(),
       }))
@@ -329,11 +363,12 @@ export function SelectionToolbar({
       label: 'Delete',
       title: 'Delete (⌫)',
       className: styles.button,
-      onClick: () => {
+      onClick: (event) => {
         // The toolbar goes with the selection: hand the keyboard back to the board.
         const board = element?.contains(document.activeElement) ? element.closest('main') : null;
         run(() => select(runSelectionShortcut(doc, selected, ids, { kind: 'delete' })));
-        board?.focus({ preventScroll: true });
+        if (event.detail > 0) focusBoardFromPointer(board);
+        else board?.focus({ preventScroll: true });
       },
       content: <Trash2 {...ICON} />,
     },

@@ -2,7 +2,7 @@ import { BoardDocError, type BoardObject } from '@nook/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type * as Y from 'yjs';
 import { historyFor } from '@/history/undoHistory';
-import { isTypingTarget } from './gestures';
+import { isBoardKeyTarget } from './gestures';
 import { runSelectionShortcut, selectionShortcut } from './selectionShortcuts';
 import { exposeSelectionForTests } from './testHooks';
 
@@ -16,7 +16,8 @@ export interface SelectionOptions {
 
 /**
  * The local selection (CAN-02, CAN-05, CAN-06): ids of selected objects, which skip
- * any object that no longer exists, plus the window-level shortcuts that act on it.
+ * any object that no longer exists, plus the window-level shortcuts that act on it
+ * while focus is on the board, not on a control.
  * Selection is local UI state; remote participants see it through awareness (T22).
  */
 export function useSelection({ doc, objects, shortcuts, onError }: SelectionOptions) {
@@ -35,7 +36,9 @@ export function useSelection({ doc, objects, shortcuts, onError }: SelectionOpti
   useEffect(() => {
     if (!shortcuts) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || isTypingTarget(event.target)) return;
+      // Not `defaultPrevented`: keys a control handles never reach the board, and the
+      // board's Backspace guard (useBoardFocus) stops only the browser's default.
+      if (!isBoardKeyTarget(event.target)) return;
       const shortcut = selectionShortcut(event);
       if (!shortcut) return;
       const current = latest.current;

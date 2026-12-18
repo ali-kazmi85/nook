@@ -105,10 +105,11 @@ test('Aa sets the font size of every selected note', async ({ page }) => {
   await expect(bar.getByRole('button', { name: 'Butter' })).toBeVisible();
 
   // Escape closes the sizes without a change.
+  // Opened with a click, focus stays on the board (#78).
   await aa.click();
   await page.keyboard.press('Escape');
   await expect(aa).toHaveAttribute('aria-expanded', 'false');
-  await expect(aa).toBeFocused();
+  await expect(board(page)).toBeFocused();
 });
 
 test('shapes get ink swatches and no Aa; a mixed selection gets neither', async ({ page }) => {

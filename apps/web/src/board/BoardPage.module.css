@@ -60,6 +60,20 @@
   outline: none;
 }
 
+/*
+ * The board is a tab stop (#78): keyboard focus shows the focus ring just inside its
+ * edges, above the stage and its controls. Clicks and taps never show it.
+ */
+.canvas:focus-visible:not([data-pointer-focus])::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  outline: var(--focus-ring);
+  outline-offset: calc(-1 * var(--focus-offset));
+  content: '';
+  pointer-events: none;
+}
+
 .overlay {
   position: absolute;
   inset: 0;
