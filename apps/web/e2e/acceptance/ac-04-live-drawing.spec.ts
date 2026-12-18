@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { boardObjects as objects } from '../boardState';
 import { canCreateBoards, NO_DB_REASON } from '../database';
-import { board, joinLive, SAGE, stack } from '../participants';
+import { avatarColors, board, hereList, joinLive, SAGE, stack } from '../participants';
+import { smokeBaseUrl } from '../remote';
 import { strokeFills } from '../penBoard';
 import { acceptanceBoard, emptyReusedBoard } from './acceptanceBoard';
 
@@ -19,7 +20,13 @@ test('AC-04: a stroke shows for others while it is drawn and once it lands, with
   const alice = await joinLive(browser, slug, 'Alice');
   await emptyReusedBoard(alice);
   const bob = await joinLive(browser, slug, 'Bob');
-  await expect(stack(alice)).toHaveAccessibleName(/^2 here: /);
+  // Each sees the other; on a board of their own, only the other.
+  await expect.poll(async () => (await hereList(alice)).names).toContain('Bob');
+  await expect.poll(async () => (await hereList(bob)).names).toContain('Alice');
+  if (!smokeBaseUrl) await expect(stack(alice)).toHaveAccessibleName(/^2 here: /);
+  // The color Bob shows Alice in: sage, the first free one, on a board of their own.
+  const aliceColor = (await avatarColors(bob)).Alice;
+  if (!smokeBaseUrl) expect(aliceColor).toBe(SAGE);
   // Bob's page never loads again from here on.
   let reloads = 0;
   bob.on('load', () => reloads++);
@@ -32,8 +39,8 @@ test('AC-04: a stroke shows for others while it is drawn and once it lands, with
   for (let i = 1; i <= 8; i++)
     await alice.mouse.move(box.x + 300 + i * 30, box.y + 300 + (i % 2) * 40);
 
-  // Bob sees it in Alice's color (sage), while it is not yet on the board.
-  await expect.poll(async () => (await strokeFills(bob)).drafts).toEqual([SAGE]);
+  // Bob sees it in Alice's color, while it is not yet on the board.
+  await expect.poll(async () => (await strokeFills(bob)).drafts).toEqual([aliceColor]);
   expect((await objects(bob)).filter((o) => o.type === 'stroke')).toEqual([]);
 
   // Once the pen lifts, the stroke is on Bob's board and drawn there.

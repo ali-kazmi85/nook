@@ -12,10 +12,12 @@ import { localUrl } from '../localUrl';
  * (`playwright.config.ts`): the server directly, never `pnpm start`, with only a local
  * database and Redis. Stopped with SIGTERM, as a host restarts an instance, so it
  * closes its sockets and gives back its socket slots; SIGKILL if it hasn't exited after
- * `STOP_MS`, and also if the test worker exits while it still runs.
+ * `STOP_MS`. It listens on 127.0.0.1 only, and stops on its own when the test worker
+ * goes away, however that happens (`exitWithParent.mjs`).
  */
 
 const apiDir = fileURLToPath(new URL('../../../api', import.meta.url));
+const exitWithParent = new URL('./exitWithParent.mjs', import.meta.url).href;
 const STARTUP_MS = 30_000;
 const STOP_MS = 10_000;
 
@@ -49,25 +51,25 @@ export class RestartableApi {
   async start(): Promise<void> {
     if (this.process) throw new Error('already running');
     this.output = '';
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/server.ts'], {
+    const args = ['--import', 'tsx', '--import', exitWithParent, 'src/server.ts'];
+    const child = spawn(process.execPath, args, {
       cwd: apiDir,
       env: {
         ...process.env,
         API_PORT: String(this.port),
+        API_HOST: '127.0.0.1',
         DATABASE_URL: localUrl(process.env.DATABASE_URL),
         REDIS_URL: localUrl(process.env.REDIS_URL),
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      // stdin stays open while this process lives: its end stops the server.
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
     const record = (chunk: Buffer) => (this.output += chunk.toString());
     child.stdout.on('data', record);
     child.stderr.on('data', record);
-    const killOnExit = () => child.kill('SIGKILL');
-    process.once('exit', killOnExit);
     let exited = false;
     child.once('exit', () => {
       exited = true;
-      process.off('exit', killOnExit);
       if (this.process === child) this.process = undefined;
     });
     this.process = child;

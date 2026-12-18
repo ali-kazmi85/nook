@@ -146,6 +146,14 @@ export async function expectStatus(page: Page, label: 'Live' | 'Offline', phone:
   }
 }
 
+/** Who the top bar says is here (desktop): the count and the names, from its stack. */
+export async function hereList(page: Page): Promise<{ count: number; names: string[] }> {
+  const label = (await stack(page).getAttribute('aria-label')) ?? '';
+  const many = /^(\d+) here: (.*)$/.exec(label);
+  if (many) return { count: Number(many[1]), names: (many[2] ?? '').split(', ') };
+  return { count: 1, names: [label.replace(/^Just you so far: /, '')] };
+}
+
 /** Avatar colors in the stack, by name, as hex. */
 export async function avatarColors(page: Page): Promise<Record<string, string>> {
   return stack(page)
