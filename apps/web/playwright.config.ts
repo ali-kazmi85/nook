@@ -53,9 +53,11 @@ const localProjects: PlaywrightTestConfig['projects'] = [
   // Safari's own pinch events (gesture*), which only WebKit has.
   { name: 'webkit', use: { ...devices['Desktop Safari'] }, testMatch: /\.webkit\.spec\.ts$/ },
   // The acceptance suite: several participants a test, all sockets from this machine,
-  // so one test at a time after the rest (realtime.spec.ts among them), inside the
-  // gateway's per-IP limits (16 open sockets, 60 connections a minute).
-  // `pnpm test:e2e --project acceptance --no-deps` runs it alone.
+  // so one test at a time after the rest (realtime.spec.ts among them). A single pass
+  // stays inside the gateway's per-IP limits (16 open sockets, 60 connections a
+  // minute); `--repeat-each` in one run can exceed the connection limit (429). Run it
+  // alone with `pnpm test:e2e --project acceptance --no-deps`, and to repeat it, run
+  // that again a minute apart rather than with `--repeat-each`.
   {
     name: 'acceptance',
     use: { ...devices['Desktop Chrome'] },

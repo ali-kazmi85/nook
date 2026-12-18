@@ -5,10 +5,15 @@ name: Production smoke
 #
 # Vercel reports deploys here only as commit statuses (context `Vercel`), not as GitHub
 # Deployments, and previews use the same context. What tells production apart is the
-# branch: production deploys `main`, so a status counts only when `main` is among the
-# branches whose head is that commit. A `status` workflow always runs from the default
-# branch's copy of this file, and a fork's commit is never main's head, so fork code
-# never runs here. `workflow_dispatch` (on main) runs it by hand.
+# branch: production deploys `main`'s head. The event's `branches` lists branches that
+# merely contain the commit, so the job's filter (`main` among them) only narrows it
+# down; the gate step then goes ahead only if the commit is main's current head, and
+# otherwise skips cleanly (`scripts/smoke-gate.sh`). A preview of a branch pointed at
+# main's head can still start a second run for the same commit; the concurrency group
+# runs it after the first, against the same production, so it's harmless. A `status`
+# workflow always runs from the default branch's copy of this file, and a fork's
+# commit is never main's head, so fork code never runs here. `workflow_dispatch` (on
+# main) runs it by hand for main's head, with no gate.
 on:
   status:
   workflow_dispatch:
@@ -37,24 +42,41 @@ jobs:
       # Keeps the smoke's boards unguessable (an owner-set repository secret).
       SMOKE_BOARD_SUFFIX: ${{ secrets.SMOKE_BOARD_SUFFIX }}
     steps:
+      # The default branch's copy, for the gate; the deployed commit is checked out below.
+      - uses: actions/checkout@v4
+      - name: Go ahead only for main's head
+        id: gate
+        if: github.event_name == 'status'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/smoke-gate.sh "${{ github.repository }}" "${{ github.event.sha }}"
       - name: Require the board suffix secret
+        id: go
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.run == 'true'
         run: |
           if [ -z "$SMOKE_BOARD_SUFFIX" ]; then
             echo "::error::Set the repository secret SMOKE_BOARD_SUFFIX (16-49 lowercase letters or digits, e.g. from: openssl rand -hex 16) so the smoke's production boards can't be guessed."
             exit 1
           fi
           echo "::add-mask::$SMOKE_BOARD_SUFFIX"
+          echo "run=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: steps.go.outputs.run == 'true'
         with:
           ref: ${{ env.SMOKE_EXPECT_VERSION }}
       - uses: pnpm/action-setup@v4
+        if: steps.go.outputs.run == 'true'
       - uses: actions/setup-node@v4
+        if: steps.go.outputs.run == 'true'
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - if: steps.go.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile
       - name: Install Chromium
+        if: steps.go.outputs.run == 'true'
         run: pnpm --filter @nook/web exec playwright install --with-deps chromium
       # Reports only to this log (the failing step and assertion), where the suffix is
       # masked. No report or trace is uploaded: they hold the board names in the clear.
-      - run: pnpm smoke:prod
+      - if: steps.go.outputs.run == 'true'
+        run: pnpm smoke:prod
