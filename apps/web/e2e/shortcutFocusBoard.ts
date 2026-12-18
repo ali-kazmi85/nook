@@ -32,6 +32,17 @@ export async function twoNotesFirstSelected(page: Page) {
   return ids;
 }
 
+/**
+ * Runs `press` (a Backspace) and checks the page doesn't go back. Going back is
+ * asynchronous, so this waits a second for a navigation that must not come.
+ */
+async function expectPageKept(page: Page, press: () => Promise<void>) {
+  const url = page.url();
+  const left = page.waitForURL((now) => now.href !== url, { timeout: 1000 });
+  await press();
+  await expect(left).rejects.toThrow();
+}
+
 /** Presses keys and checks the board and the selection are just as they were. */
 export async function expectKeysLeaveSelection(page: Page, keys: readonly string[]) {
   const before = await objects(page);
@@ -50,10 +61,8 @@ export async function expectRailKeepsItsKeys(page: Page) {
   const select = railButton(page, 'Select');
   await select.focus();
   // Backspace on a control never goes back a page (it would in Playwright's WebKit).
-  const url = page.url();
-  await page.keyboard.press('Backspace');
+  await expectPageKept(page, () => page.keyboard.press('Backspace'));
   await expect(select).toBeFocused();
-  expect(page.url()).toBe(url);
   await expectKeysLeaveSelection(page, SELECTION_KEYS);
   await expect(select).toBeFocused();
 
@@ -397,21 +406,17 @@ export async function expectJoinCardKeepsPage(page: Page) {
   const card = page.getByRole('dialog', { name: /You’re joining/ });
   const name = page.getByRole('textbox', { name: 'Your name' });
   await expect(card).toBeVisible();
-  const url = page.url();
 
   await page.mouse.click(10, 400);
-  await page.keyboard.press('Backspace');
+  await expectPageKept(page, () => page.keyboard.press('Backspace'));
   await expect(card).toBeVisible();
-  expect(page.url()).toBe(url);
 
   const enter = page.getByRole('button', { name: 'Enter the nook' });
   await enter.focus();
-  await page.keyboard.press('Backspace');
+  await expectPageKept(page, () => page.keyboard.press('Backspace'));
   await expect(enter).toBeFocused();
-  expect(page.url()).toBe(url);
 
   await name.fill('Sara');
-  await name.press('Backspace');
+  await expectPageKept(page, () => name.press('Backspace'));
   await expect(name).toHaveValue('Sar');
-  expect(page.url()).toBe(url);
 }
