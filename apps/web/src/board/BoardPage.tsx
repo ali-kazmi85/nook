@@ -1,10 +1,14 @@
 import { Lock } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { useToast } from '@/components/toaster';
 import { BoardCanvas } from '@/canvas/BoardCanvas';
 import type { StopEditingReason } from '@/canvas/TextEditor';
-import { requestFailureMessage, syncRejectionNotice } from '@/messages';
+import {
+  OFFLINE_CACHE_UNAVAILABLE_MESSAGE,
+  requestFailureMessage,
+  syncRejectionNotice,
+} from '@/messages';
 import { loadSessionDisplayName, saveDisplayName } from '@/session/displayName';
 import { usePresence } from '@/presence/usePresence';
 import { participantId } from '@/session/participantId';
@@ -30,7 +34,7 @@ export function BoardPage({ slug }: { slug: string }) {
   const [displayName, setDisplayName] = useState(loadSessionDisplayName);
   const [selfId] = useState(() => participantId());
   const { state, retry, create } = useBoardInfo(slug);
-  const board = useBoardDoc(slug);
+  const { board, cacheUnavailable } = useBoardDoc(slug);
   const { doc, awareness } = board;
   const canvas = useRef<HTMLElement>(null);
   const [tool, setTool] = useState<ToolId>(DEFAULT_TOOL);
@@ -52,6 +56,11 @@ export function BoardPage({ slug }: { slug: string }) {
   );
 
   const open = joined && state.status === 'ready';
+  // Once the cache is gone (it never comes back on this page): the board still works and
+  // syncs, but offline edits won't survive a reload.
+  useEffect(() => {
+    if (open && cacheUnavailable) toast.show(OFFLINE_CACHE_UNAVAILABLE_MESSAGE, { duration: 8000 });
+  }, [open, cacheUnavailable, toast]);
   // Editing needs a board that can still take changes; looking around doesn't.
   const interactive = open && !readOnly;
   const status = useBoardSync(slug, board, state.status === 'ready', syncRejected);

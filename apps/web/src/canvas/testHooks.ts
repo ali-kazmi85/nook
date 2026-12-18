@@ -7,9 +7,9 @@ import {
   type NewBoardObject,
 } from '@nook/shared';
 import { addNotes } from '@nook/shared/test-fixtures';
-import type { IndexeddbPersistence } from 'y-indexeddb';
 import { applyAwarenessUpdate, type Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
+import type { BoardCache } from '@/board/boardCache';
 import type { BoardDoc } from '@/board/boardDocSession';
 import type { Camera } from './camera';
 
@@ -56,14 +56,14 @@ let doc: Y.Doc | null = null;
 let awareness: Awareness | null = null;
 let camera: Camera | null = null;
 let selection: readonly string[] = [];
-let persistence: IndexeddbPersistence | null = null;
+let cache: BoardCache | null = null;
 
 /** IndexedDB runs read-write transactions on a store in order, so an empty one ends last. */
-async function flush(target: IndexeddbPersistence): Promise<void> {
-  await target.whenSynced;
+async function flush(target: BoardCache): Promise<void> {
+  await target.loaded;
+  if (target.detached) throw new Error('The board cache is closed');
   await new Promise<void>((resolve, reject) => {
-    const transaction = target.db?.transaction('updates', 'readwrite');
-    if (!transaction) throw new Error('The board cache is closed');
+    const transaction = target.db.transaction('updates', 'readwrite');
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB error'));
   });
@@ -91,8 +91,8 @@ function install(): void {
       return selection;
     },
     persisted() {
-      if (!persistence) return Promise.reject(new Error('No board is open'));
-      return flush(persistence);
+      if (!cache) return Promise.reject(new Error('No board is open'));
+      return flush(cache);
     },
     presence() {
       if (!awareness) throw new Error('No board is open');
@@ -149,9 +149,9 @@ export function exposeCameraForTests(current: Camera): void {
   install();
 }
 
-export function exposePersistenceForTests(current: IndexeddbPersistence): void {
+export function exposeCacheForTests(current: BoardCache): void {
   if (!enabled) return;
-  persistence = current;
+  cache = current;
   install();
 }
 

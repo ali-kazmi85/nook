@@ -6,8 +6,8 @@ import { boardCacheName } from '../src/board/cacheName';
 /**
  * A participant's board as their page holds it. Builds made for e2e expose the doc
  * through `window.__nookTest`. A deployed build has no test hooks (#67), so there the
- * doc is read back from the board's IndexedDB cache, where y-indexeddb stores every
- * change the doc gets, local or remote, as it happens.
+ * doc is read back from the board's IndexedDB cache (`boardCache.ts`, y-indexeddb's
+ * format), which stores every change the doc gets, local or remote, as it happens.
  */
 
 interface TestHooks {
@@ -28,7 +28,7 @@ export async function boardObjects(page: Page): Promise<BoardObject[]> {
   const found = await page.evaluate(async (name) => {
     const hooks = (window as unknown as HookedWindow).__nookTest;
     if (hooks) return { objects: hooks.objects() };
-    // Never create the cache: y-indexeddb would then find it without its stores.
+    // Never create the cache: the board would then find it without its stores.
     if (!(await indexedDB.databases()).some((db) => db.name === name)) return { updates: [] };
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(name);
