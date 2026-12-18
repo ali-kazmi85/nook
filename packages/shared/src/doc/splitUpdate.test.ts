@@ -145,16 +145,17 @@ describe('splitStateAsUpdate', () => {
     const server = new Y.Doc();
     const note = createObject(server, sticky('a'.repeat(MAX_TEXT_LENGTH - 10)));
     const client = copyOf(server);
-    for (let i = 0; i < 4; i++) createObject(client, penStroke(i));
+    for (let i = 0; i < 2; i++) createObject(client, penStroke(i));
     const text = getObjectText(client, note);
     text?.delete(0, 5_000);
     text?.insert(0, 'b'.repeat(5_000));
+    for (let i = 2; i < 5; i++) createObject(client, penStroke(i));
 
     const pieces = splitStateAsUpdate(client, Y.encodeStateVector(server), {
-      pieceBytes: 50_000,
+      pieceBytes: 20_000,
     });
 
-    expect(pieces.length).toBeGreaterThanOrEqual(3);
+    expect(pieces.length).toBeGreaterThanOrEqual(5);
     applyAll(server, pieces);
     expectSame(server, client);
   });
