@@ -327,6 +327,80 @@ describe('BoardCache', () => {
       for (let i = 0; i < PREFERRED_TRIM_SIZE; i++) type(doc, 'x');
     }
 
+    describe('with two tabs on one database', () => {
+      /** Each tab types into a text of its own, so a reopen shows whose edits survived. */
+      const typeAs = (doc: Y.Doc, tab: string, text: string) => doc.getText(tab).insert(0, text);
+      const fillAs = (doc: Y.Doc, tab: string) => {
+        for (let i = 0; i < PREFERRED_TRIM_SIZE; i++) typeAs(doc, tab, tab);
+      };
+
+      /** What a new session finds of each tab's text. */
+      async function reopenedTabs(name: string) {
+        const { cache, doc } = await openCache(name);
+        cache.destroy();
+        return { a: doc.getText('a').toString(), b: doc.getText('b').toString() };
+      }
+
+      async function twoTabs() {
+        const name = freshName();
+        const a = await openCache(name);
+        const b = await openCache(name);
+        return { name, a, b };
+      }
+
+      it('keeps what the other tab wrote before the merge started', async () => {
+        const { name, a, b } = await twoTabs();
+        typeAs(b.doc, 'b', 'from b');
+        await settled(name);
+        fillAs(a.doc, 'a');
+        await vi.advanceTimersByTimeAsync(1000);
+        await vi.waitFor(() => expect(a.cache._dbsize).toBeLessThan(3));
+        a.cache.destroy();
+        b.cache.destroy();
+        expect(await reopenedTabs(name)).toEqual({
+          a: 'a'.repeat(PREFERRED_TRIM_SIZE),
+          b: 'from b',
+        });
+      });
+
+      it('keeps what the other tab writes while the merge is under way', async () => {
+        const { name, a, b } = await twoTabs();
+        fillAs(a.doc, 'a');
+        await settled(name);
+        const transactions = countTransactions();
+        await vi.advanceTimersByTimeAsync(1000);
+        // The merge's transaction is open; the other tab's write queues behind it.
+        expect(transactions).toHaveBeenCalledOnce();
+        typeAs(b.doc, 'b', 'during the merge');
+        await vi.waitFor(() => expect(a.cache._dbsize).toBeLessThan(3));
+        await settled(name);
+        a.cache.destroy();
+        b.cache.destroy();
+        expect(await reopenedTabs(name)).toEqual({
+          a: 'a'.repeat(PREFERRED_TRIM_SIZE),
+          b: 'during the merge',
+        });
+      });
+
+      it('keeps both tabs’ edits when both merge at once', async () => {
+        const { name, a, b } = await twoTabs();
+        fillAs(a.doc, 'a');
+        fillAs(b.doc, 'b');
+        await vi.advanceTimersByTimeAsync(1000);
+        await vi.waitFor(() => {
+          expect(a.cache._dbsize).toBeLessThan(5);
+          expect(b.cache._dbsize).toBeLessThan(5);
+        });
+        await settled(name);
+        a.cache.destroy();
+        b.cache.destroy();
+        expect(await reopenedTabs(name)).toEqual({
+          a: 'a'.repeat(PREFERRED_TRIM_SIZE),
+          b: 'b'.repeat(PREFERRED_TRIM_SIZE),
+        });
+      });
+    });
+
     it('merges them into one after many edits, losing nothing', async () => {
       const name = freshName();
       const { cache, doc } = await openCache(name);
