@@ -93,17 +93,14 @@ async function join(browser: Browser, slug: string, failAtLoad?: Failure) {
       return request;
     };
 
-    const realAdd = IDBObjectStore.prototype.add;
-    IDBObjectStore.prototype.add = function add(this: IDBObjectStore, ...args) {
-      if (probe.__failCache !== 'quota') return realAdd.apply(this, args);
-      // How Chromium reports a full quota: the write's transaction aborts with it.
-      const request = realAdd.apply(this, args);
-      const transaction = this.transaction;
-      Object.defineProperty(transaction, 'error', {
+    const realCommit = IDBTransaction.prototype.commit;
+    IDBTransaction.prototype.commit = function commit(this: IDBTransaction) {
+      if (probe.__failCache !== 'quota') return realCommit.call(this);
+      // How Chromium reports a full quota: the write's transaction aborts with it at commit.
+      Object.defineProperty(this, 'error', {
         get: () => new DOMException('The quota has been exceeded.', 'QuotaExceededError'),
       });
-      transaction.abort();
-      return request;
+      this.abort();
     };
 
     const realTransaction = IDBDatabase.prototype.transaction;
