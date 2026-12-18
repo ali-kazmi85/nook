@@ -1,0 +1,74 @@
+import { expect, test, type Page } from '@playwright/test';
+import { board, click, objectById, onBoard, selection } from './selectionBoard';
+import {
+  expectCanvasTakesKeysBack,
+  expectKeysLeaveSelection,
+  expectRailKeepsItsKeys,
+  SELECTION_KEYS,
+  twoNotesFirstSelected,
+} from './shortcutFocusBoard';
+
+/** Selection shortcuts act only while focus is on the board, not on a control (#78). */
+
+const zoomGroup = (page: Page) => page.getByRole('group', { name: 'Zoom' });
+const toolbar = (page: Page) => page.getByRole('toolbar', { name: 'Selection' });
+
+test('a focused rail button keeps the selection shortcuts off the selection', async ({ page }) => {
+  await expectRailKeepsItsKeys(page);
+});
+
+test('a focused zoom control keeps the selection shortcuts off the selection', async ({ page }) => {
+  await twoNotesFirstSelected(page);
+  const zoomIn = zoomGroup(page).getByRole('button', { name: 'Zoom in' });
+  await zoomIn.focus();
+  await expectKeysLeaveSelection(page, SELECTION_KEYS);
+  await expect(zoomIn).toBeFocused();
+  const percent = zoomGroup(page).getByRole('button', { name: /reset to 100%/ });
+  await expect(percent).toHaveText('100%');
+  await page.keyboard.press('Enter');
+  await expect(percent).not.toHaveText('100%');
+});
+
+test('a focused selection-toolbar button keeps Delete and Backspace off the selection', async ({
+  page,
+}) => {
+  const [a] = await twoNotesFirstSelected(page);
+  const bar = toolbar(page);
+  await bar.getByRole('button', { name: 'Butter' }).focus();
+  await expectKeysLeaveSelection(page, ['Delete', 'Backspace', 'ArrowUp', 'ArrowDown']);
+  await page.keyboard.press('ArrowRight');
+  await expect(bar.getByRole('button', { name: 'Peach' })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(bar.getByRole('button', { name: 'Butter' })).toBeFocused();
+  expect(await objectById(page, a ?? '')).toMatchObject({ x: 100, y: 100 });
+
+  await page.keyboard.press('End');
+  await expect(bar.getByRole('button', { name: 'Delete' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => selection(page)).toEqual([]);
+  await expect(board(page)).toBeFocused();
+});
+
+test('clicking the canvas after a rail button gives the shortcuts back', async ({ page }) => {
+  await expectCanvasTakesKeysBack(page);
+});
+
+test('typing in a note still edits the text, then Escape hands keys back to the board', async ({
+  page,
+}) => {
+  const [a] = await twoNotesFirstSelected(page);
+  const at = await onBoard(page, 200, 200);
+  await page.mouse.dblclick(at.x, at.y);
+  await expect(page.getByRole('textbox', { name: 'Note text' })).toBeFocused();
+  await page.keyboard.type('Hey');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Escape');
+  await expect(board(page)).toBeFocused();
+  expect(await objectById(page, a ?? '')).toMatchObject({ x: 100, y: 100, text: 'H' });
+
+  await click(page, 200, 200);
+  await page.keyboard.press('ArrowRight');
+  expect(await objectById(page, a ?? '')).toMatchObject({ x: 101, y: 100 });
+});

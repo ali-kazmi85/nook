@@ -201,3 +201,28 @@ test('on a phone (390×844) the top bar counts who is here, and the count drops 
   await expect(count(alice)).toHaveAccessibleName('Just you so far', { timeout: 35_000 });
   await alice.context().close();
 });
+
+test('a nudge with the arrows from the canvas reaches the other participant (#78)', async ({
+  browser,
+}) => {
+  const slug = await createBoard();
+  const alice = await joinLive(browser, slug, 'Alice');
+  const bob = await joinLive(browser, slug, 'Bob');
+  await addNote(alice, 300, 300, 'Nudge me');
+  await expect.poll(async () => (await texts(bob)).includes('Nudge me')).toBe(true);
+  const [placed] = await objects(alice);
+  if (!placed) throw new Error('no note');
+
+  // The rail's Sticky note button had focus; clicking the note hands keys to the board.
+  const box = await board(alice).boundingBox();
+  if (!box) throw new Error('board not visible');
+  await alice.mouse.click(box.x + placed.x + 20, box.y + placed.y + 20);
+  await expect(board(alice)).toBeFocused();
+  await alice.keyboard.press('ArrowRight');
+  await alice.keyboard.press('Shift+ArrowDown');
+
+  await expect
+    .poll(async () => (await objects(bob)).map(({ x, y }) => ({ x, y })))
+    .toEqual([{ x: placed.x + 1, y: placed.y + 10 }]);
+  await Promise.all([alice, bob].map((page) => page.context().close()));
+});
