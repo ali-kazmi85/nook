@@ -265,6 +265,7 @@ describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
   });
 
   it('frees the slots of an instance that died once they expire', async () => {
+    fakeRenewTicks();
     const prefix = `test-${randomUUID()}`;
     const survivor = (await instance(prefix)).slots;
     const dying = await instance(prefix, { ttlMs: TTL, renewWithinMs: RENEW_WITHIN });
@@ -344,7 +345,7 @@ describe.skipIf(!redisUrl)('redis socket slots (local REDIS_URL)', () => {
 
   it('waits for a connection that is still being set up instead of falling back', async () => {
     const prefix = `test-${randomUUID()}`;
-    const { slots, redis } = connectingInstance(prefix);
+    const { slots, redis } = connectingInstance(prefix, { readyTimeoutMs: 10_000 });
     expect(redis.status).not.toBe('ready');
 
     expect(await slots.claim(ip)).not.toBeNull();
