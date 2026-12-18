@@ -225,9 +225,12 @@ export function createRedisBusFromClients(
     resubscribing = true;
   });
   /**
-   * Channels whose SUBSCRIBE timed out with no handler left. Redis may still run it,
-   * also after a reconnect resends it, so they are unsubscribed again on every
-   * 'ready' until an UNSUBSCRIBE goes through or someone subscribes to them (#128).
+   * Channels Redis may hold a subscription to with no handler: their SUBSCRIBE timed
+   * out (#128), or the UNSUBSCRIBE that dropped their last handler failed (#137). A
+   * SUBSCRIBE a drop interrupted may still run, as ioredis resends it on 'ready', while
+   * an UNSUBSCRIBE flushed from its offline queue never does. So the channels without
+   * a handler are unsubscribed again on every 'ready', until an UNSUBSCRIBE goes
+   * through or a SUBSCRIBE with a handler succeeds.
    */
   const abandoned = new Set<string>();
 
@@ -270,7 +273,7 @@ export function createRedisBusFromClients(
 
   // ioredis emits 'ready' after it has resent the commands a drop interrupted.
   subscriber.on('ready', () => {
-    for (const channel of abandoned) forget(channel);
+    for (const channel of abandoned) if (!handlers.has(channel)) forget(channel);
     if (resubscribing) resubscribe(connection);
   });
 
@@ -295,11 +298,11 @@ export function createRedisBusFromClients(
         const fresh = new Map<BusHandler, (() => void) | undefined>();
         set = fresh;
         handlers.set(channel, fresh);
-        abandoned.delete(channel);
         const subscribed = whenReady().then(() => subscriber.subscribe(channel));
         subscribing.set(channel, subscribed);
         try {
           await subscribed;
+          abandoned.delete(channel);
         } catch (error) {
           // Forget the channel, so the next subscriber tries SUBSCRIBE again.
           if (handlers.get(channel) === fresh) {
@@ -323,7 +326,12 @@ export function createRedisBusFromClients(
         const current = handlers.get(channel);
         if (!current?.delete(handler) || current.size > 0) return;
         handlers.delete(channel);
-        await subscriber.unsubscribe(channel);
+        try {
+          await subscriber.unsubscribe(channel);
+        } catch (error) {
+          abandoned.add(channel);
+          throw error;
+        }
       };
     },
     async publish(channel, message) {
