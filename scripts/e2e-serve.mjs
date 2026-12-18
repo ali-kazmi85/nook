@@ -90,7 +90,8 @@ async function main() {
   console.log(`e2e-serve: ${name} starting on port ${port}`);
   /** @type {Promise<number>} */
   const exited = new Promise((resolve) => {
-    server.once('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+    // Killed by a signal (no exit code): a failure.
+    server.once('exit', (code) => resolve(code ?? 1));
   });
   let serverExited = false;
   void exited.then(() => (serverExited = true));
@@ -103,7 +104,11 @@ async function main() {
   if (serverExited) return exited;
 
   const foreign = await foreignListeners(port, process.pid);
-  if (foreign?.length) {
+  if (foreign === undefined) {
+    console.error(
+      `e2e-serve: lsof or ps is missing, so whether every server on ${port} is this run's own is unchecked`,
+    );
+  } else if (foreign.length) {
     console.error(foreignServerMessage({ name, port, listeners: foreign }));
     await stopAll(await ownDescendants());
     return 1;

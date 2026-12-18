@@ -5,8 +5,9 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { listeningHosts, readyLine } from './e2e-guard.mjs';
+import { stopChild } from './stop-child.mjs';
 
 const SERVE = fileURLToPath(new URL('./e2e-serve.mjs', import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'nook-e2e-serve-'));
@@ -23,7 +24,8 @@ const close = (server: Server | undefined) =>
     for (const socket of sockets.get(server) ?? []) socket.destroy();
   });
 afterEach(async () => {
-  for (const guard of guards.splice(0)) if (guard.exitCode === null) guard.kill('SIGKILL');
+  // SIGTERM first, so a guard still running stops its own server too.
+  await Promise.all(guards.splice(0).map((guard) => stopChild(guard, { timeoutMs: 8000 })));
   await Promise.all(servers.splice(0).map(close));
 });
 
@@ -91,6 +93,11 @@ function serve(port: number, command: string) {
   return { guard, output, exited, printed };
 }
 
+/** The guard's exit code, or 'running' if it hasn't exited after `ms`. */
+function exitedWithin(run: { exited: Promise<number | null> }, ms: number) {
+  return Promise.race([run.exited, new Promise((done) => setTimeout(() => done('running'), ms))]);
+}
+
 describe('e2e-serve: a local run only tests a server it started (#167)', () => {
   const held: [label: string, host: string | undefined][] = [
     ['127.0.0.1', '127.0.0.1'],
@@ -104,7 +111,7 @@ describe('e2e-serve: a local run only tests a server it started (#167)', () => {
       const marker = join(scratch, `started-${port}`);
       const run = serve(port, `touch '${marker}'`);
 
-      expect(await run.exited).toBe(1);
+      expect(await exitedWithin(run, 3000)).toBe(1);
       expect(run.output.stderr).toContain(`the web port ${port} is already in use`);
       expect(run.output.stderr).toContain(`pid ${process.pid}:`);
       expect(run.output.stderr).toContain(`kill ${process.pid}`);
@@ -117,15 +124,14 @@ describe('e2e-serve: a local run only tests a server it started (#167)', () => {
     const port = await freePort();
     const run = serve(port, httpServer(port, 1));
     await run.printed('starting on port');
-    // Another process takes the port after the check. On macOS, ours can still bind all
-    // interfaces beside it and `localhost` may reach either; on Linux, ours can't bind.
+    // Another process takes the port after the check, on 127.0.0.1. On macOS ours could
+    // still bind all interfaces beside it, and `localhost` might reach either.
     await foreign('127.0.0.1', port);
 
-    expect(await run.exited).not.toBe(0);
+    // It answers first, so the guard sees it before its own server is up.
+    expect(await exitedWithin(run, 3000)).toBe(1);
     expect(run.output.stdout).not.toContain(readyLine('web'));
-    if (process.platform === 'darwin') {
-      expect(run.output.stderr).toContain(`pid ${process.pid}:`);
-    }
+    expect(run.output.stderr).toContain(`pid ${process.pid}:`);
     // With the foreign server gone nothing answers: the guard stopped its own as well.
     await close(servers.pop());
     expect(await listeningHosts(port)).toEqual([]);
@@ -138,7 +144,7 @@ describe('e2e-serve: a local run only tests a server it started (#167)', () => {
     expect(await listeningHosts(port)).not.toEqual([]);
 
     run.guard.kill('SIGTERM');
-    await run.exited;
+    expect(await exitedWithin(run, 3000)).not.toBe('running');
     expect(await listeningHosts(port)).toEqual([]);
   });
 
@@ -154,6 +160,10 @@ describe('pnpm test:e2e with a foreign server on its port (#167)', () => {
     const webPort = await freePort();
     const apiPort = await foreign();
     const outDir = join(tmpdir(), `nook-e2e-guard-test-${process.pid}`);
+    onTestFinished(() => {
+      for (const dir of [outDir, `${outDir}-results`])
+        rmSync(dir, { recursive: true, force: true });
+    });
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       E2E_WEB_PORT: String(webPort),
@@ -171,9 +181,13 @@ describe('pnpm test:e2e with a foreign server on its port (#167)', () => {
     let output = '';
     run.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
     run.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
-    const [code] = (await once(run, 'exit')) as [number | null];
+    // It refuses within seconds; a run that started testing would take minutes.
+    const code = await exitedWithin(
+      { exited: once(run, 'exit').then(([c]) => c as number) },
+      40_000,
+    );
 
-    expect(code).not.toBe(0);
+    expect(code).toBe(1);
     expect(output).toContain(`the API port ${apiPort} is already in use`);
     expect(output).toContain(`kill ${process.pid}`);
     // The web server, started after the API, never built.
