@@ -24,10 +24,14 @@ export interface Comment {
 }
 export interface Repo {
   issues: Issue[];
-  /** Comments per issue. New ones get the next id, made `id` seconds after `clock`. */
+  /** Comments per issue. New ones get the next id, made at `at(id)`. */
   comments?: Record<number, Comment[]>;
   /** Text served instead of that issue's comments. */
   rawComments?: Record<number, string>;
+  /** Serves that issue's comments in pages of this many, as `--paginate` prints them. */
+  pages?: Record<number, number>;
+  /** Hides that comment id from the first read of its issue's comments (a lagging replica). */
+  hideOnce?: Record<number, number>;
   /** Label events per issue, for label times. */
   events?: Record<number, { event: string; label: { name: string }; created_at: string }[]>;
   /** The factory:proposals issue list (none when absent). */
@@ -48,13 +52,12 @@ export interface State extends Repo {
   issues: Required<Issue>[];
   comments: Record<number, Comment[]>;
   nextId: number;
-  clock: string;
   /** Every call's arguments, in order. */
   calls: string[][];
 }
 
-export const CLOCK = '2026-12-18T10:00:00Z';
-/** An ISO time `seconds` after the fake's clock, as GitHub writes it. */
+const CLOCK = '2026-12-18T10:00:00Z';
+/** An ISO time `seconds` after a fixed moment, as GitHub writes it. */
 export const at = (seconds: number) =>
   new Date(Date.parse(CLOCK) + seconds * 1000).toISOString().replace('.000Z', 'Z');
 
@@ -63,8 +66,11 @@ out=$(printf '%s\\0' "$@" | curl -sS --data-binary @- "$FAKE_GH_URL") || exit 99
 code=\${out%%$'\\n'*}
 rest=\${out#*$'\\n'}
 [[ "$rest" == "$out" ]] && rest=
-if [[ -n "$rest" ]]; then printf '%s\\n' "$rest"; fi
-if [[ "$code" != 0 ]]; then echo "HTTP 502" >&2; fi
+if [[ "$code" == 0 ]]; then
+  if [[ -n "$rest" ]]; then printf '%s\\n' "$rest"; fi
+else
+  echo "\${rest:-HTTP 502}" >&2
+fi
 exit "$code"
 `;
 
@@ -135,7 +141,19 @@ function handle(s: State, args: string[]): Answer | 'list-open' {
     const kind = api[2] ?? '';
     if (failing(kind, n)) return { code: 1 };
     if (kind === 'events') return { code: 0, out: s.events?.[n] ?? [] };
-    return { code: 0, out: s.rawComments?.[n] ?? s.comments[n] ?? [] };
+    const raw = s.rawComments?.[n];
+    if (raw !== undefined) return { code: 0, out: raw };
+    const hidden = s.hideOnce?.[n];
+    // Spent: no comment has id -1.
+    if (s.hideOnce && hidden !== undefined) s.hideOnce[n] = -1;
+    const comments = (s.comments[n] ?? []).filter((c) => c.id !== hidden);
+    const size = s.pages?.[n];
+    if (size === undefined) return { code: 0, out: comments };
+    const pages: string[] = [];
+    for (let i = 0; i < comments.length; i += size) {
+      pages.push(JSON.stringify(comments.slice(i, i + size)));
+    }
+    return { code: 0, out: pages.join('') || '[]' };
   }
   return { code: 2, out: `fake gh: unexpected call ${JSON.stringify(args)}` };
 }
@@ -161,7 +179,7 @@ export async function startFakeGh() {
   const repos = new Map<string, State>();
   const waiting = new Map<string, (() => void)[]>();
   const server = createServer((req, res) => {
-    void body(req).then(async (raw) => {
+    const serve = async (raw: string): Promise<Answer> => {
       const id = (req.url ?? '/').slice(1);
       const s = only(repos.get(id), `repo ${id}`);
       let answer = handle(s, raw.split('\0').slice(0, -1));
@@ -177,14 +195,21 @@ export async function startFakeGh() {
         }
         answer = openList(s);
       }
-      const out =
-        answer.out === undefined
-          ? ''
-          : typeof answer.out === 'string'
-            ? answer.out
-            : JSON.stringify(answer.out);
-      res.end(`${answer.code}\n${out}`);
-    });
+      return answer;
+    };
+    // Any error in the fake still answers, so the shim fails at once instead of hanging.
+    void body(req)
+      .then(serve)
+      .catch((error: unknown): Answer => ({ code: 3, out: `fake gh: ${String(error)}` }))
+      .then((answer) => {
+        const out =
+          answer.out === undefined
+            ? ''
+            : typeof answer.out === 'string'
+              ? answer.out
+              : JSON.stringify(answer.out);
+        res.end(`${answer.code}\n${out}`);
+      });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -215,7 +240,6 @@ export async function startFakeGh() {
         ],
         comments: structuredClone(r.comments ?? {}),
         nextId: 1000,
-        clock: CLOCK,
         calls: [],
       });
       return id;

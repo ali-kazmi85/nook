@@ -1,5 +1,5 @@
 # The lane picker: sourced by factory/next.sh for `--lanes N` with N from 2 to 9, after the
-# preflight and once $open_json, $closed, $here and label_times are set. Prints one JSON line:
+# preflight and once $open_json, $closed, $here, $settle and label_times are set. Prints one JSON line:
 #   {"status":"empty"} or {"status":"blocked","open":[…]}, as next.sh; or
 #   {"status":"lanes","lanes":[…],"overlapping":[…],"lost":[…]}
 #   lanes       - up to N issues to work on at once. First each factory:in-progress issue,
@@ -12,12 +12,17 @@
 #   lost        - ready issues picked but given up: another picker claimed the same issue
 #                 first, or an overlapping one at the same time, or a claim step failed
 #                 (stderr says which)
-# Two pickers can run at once (two sessions). Labels alone can't tell which of them added
-# factory:in-progress, so each claim also posts a comment, whose id GitHub assigns in
-# order: the lowest unreleased claim wins, and the loser releases its own. After claiming,
-# the picker re-reads the in-progress issues and gives up any pick that overlaps an issue
-# claimed meanwhile; when two pickers race on overlapping issues, both may give up, so the
-# next run picks again: never two overlapping lanes.
+# Claims guard the moment of claiming only. Only one coordinator session may run the
+# factory in a checkout (scripts/run-lock.mjs enforces it), since a second one would resume
+# the first one's in-progress issues. Pickers can still race: a session on another machine,
+# or a picker run by hand. Labels alone can't tell which of them added factory:in-progress,
+# so each claim also posts a comment, whose id GitHub assigns in order: the lowest
+# unreleased claim wins, and the loser releases its own. A claim is checked twice,
+# $FACTORY_CLAIM_SETTLE seconds apart (default 3), and wins only if both reads agree, so a
+# read that lags behind an earlier claim can't make two winners. After claiming, the picker
+# re-reads the in-progress issues and gives up any pick that overlaps an issue claimed
+# meanwhile; when two pickers race on overlapping issues, both may give up, so the next run
+# picks again: never two overlapping lanes.
 
 lanes_warn() { echo "next.sh: $*" >&2; }
 
@@ -28,10 +33,27 @@ Released by \`next.sh --lanes $want\`: $2." >/dev/null ||
     lanes_warn "couldn't post the release of #$1; its claim lapses in 2 minutes"
 }
 
-# Claims issue $1 for lane $2: the label, then a claim comment. Fails if another picker's
-# claim stands, or a step fails.
+# Whether our claim (comment id $2) on issue $1 stands, by its comments as GitHub serves
+# them now. Gives the issue up, with a warning, if it doesn't or can't be read.
+claim_stands() {
+  local n=$1 id=$2 comments won
+  if ! comments=$(gh api "repos/{owner}/{repo}/issues/$n/comments?per_page=100" --paginate) ||
+    ! won=$(jq -L "$here" -rs --argjson mine "$id" 'include "lanes"; add // [] | winner($mine)' <<<"$comments" 2>/dev/null); then
+    lanes_warn "couldn't read the claims on #$n; not picking it"
+    release_claim "$n" "its claim couldn't be checked"
+    return 1
+  fi
+  if [[ "$won" != "$id" ]]; then
+    lanes_warn "another picker claimed #$n first; not picking it"
+    release_claim "$n" "another picker claimed it first"
+    return 1
+  fi
+}
+
+# Claims issue $1 for lane $2: the label, then a claim comment, whose id it prints. Fails
+# if a step fails, or if another picker's claim already stands.
 claim() {
-  local n=$1 url id comments won
+  local n=$1 url id
   if ! gh issue edit "$n" --add-label factory:in-progress >/dev/null; then
     lanes_warn "couldn't label #$n factory:in-progress; not picking it"
     return 1
@@ -47,22 +69,13 @@ Claimed for lane $2 of $want by \`next.sh --lanes $want\`."); then
     release_claim "$n" "its claim couldn't be checked"
     return 1
   fi
-  if ! comments=$(gh api "repos/{owner}/{repo}/issues/$n/comments?per_page=100" --paginate) ||
-    ! won=$(jq -L "$here" -rs --argjson mine "$id" 'include "lanes"; add // [] | winner($mine)' <<<"$comments" 2>/dev/null); then
-    lanes_warn "couldn't read the claims on #$n; not picking it"
-    release_claim "$n" "its claim couldn't be checked"
-    return 1
-  fi
-  if [[ "$won" != "$id" ]]; then
-    lanes_warn "another picker claimed #$n first; not picking it"
-    release_claim "$n" "another picker claimed it first"
-    return 1
-  fi
+  claim_stands "$n" "$id" || return 1
+  echo "$id"
 }
 
 pick_lanes() {
   want=$1
-  local state eff times kept=() lost=() n k=0 now give_up
+  local state eff times claimed=() ids=() kept=() lost=() n i id k=0 now give_up
   state=$(jq -L "$here" -c --argjson closed "$closed" --argjson want "$want" \
     'include "lanes"; start($closed; $want)' <<<"$open_json")
   if jq -e 'has("result")' <<<"$state" >/dev/null; then
@@ -83,8 +96,20 @@ pick_lanes() {
   token="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM$RANDOM"
   for n in $(jq -r '.lanes[] | select(.status == "ready") | .number' <<<"$state"); do
     k=$(jq --argjson n "$n" '.lanes | map(.number) | index($n) + 1' <<<"$state")
-    if claim "$n" "$k"; then kept+=("$n"); else lost+=("$n"); fi
+    if id=$(claim "$n" "$k"); then
+      claimed+=("$n")
+      ids+=("$id")
+    else
+      lost+=("$n")
+    fi
   done
+  # The second read: a claim stands only if it still wins a moment later.
+  if ((${#claimed[@]} > 0)); then
+    sleep "$settle"
+    for ((i = 0; i < ${#claimed[@]}; i++)); do
+      if claim_stands "${claimed[$i]}" "${ids[$i]}"; then kept+=("${claimed[$i]}"); else lost+=("${claimed[$i]}"); fi
+    done
+  fi
 
   if ((${#kept[@]} > 0)); then
     if ! now=$(gh issue list --label factory:in-progress --state open --limit 300 --json number,labels) ||

@@ -36,6 +36,12 @@ if (($# > 0)); then
   fi
   lanes=$2
 fi
+# Seconds between the two reads that confirm a lane's claim (factory/lanes.sh).
+settle=${FACTORY_CLAIM_SETTLE-3}
+if ((lanes > 1)) && [[ ! "$settle" =~ ^[0-9]$ ]]; then
+  echo "next.sh: FACTORY_CLAIM_SETTLE must be a whole number of seconds from 0 to 9" >&2
+  exit 2
+fi
 
 # Preflight: never pick a task while the proposals tracker has rows awaiting filing (#173).
 # No open tracker issue means nothing to file, so picking carries on. A tracker that can't be

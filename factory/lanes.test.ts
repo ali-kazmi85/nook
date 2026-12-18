@@ -38,14 +38,27 @@ interface Run {
   stderr: string;
 }
 
-/** Runs next.sh with `args` against the repo `id`. */
-function pick(id: string, args: string[]): Promise<Run> {
+/**
+ * Runs next.sh with `args` against the repo `id`. Claims are confirmed with no pause
+ * (FACTORY_CLAIM_SETTLE=0) unless `env` says otherwise; an undefined value unsets it.
+ */
+function pick(
+  id: string,
+  args: string[],
+  env: Record<string, string | undefined> = {},
+): Promise<Run> {
+  const vars: Record<string, string | undefined> = {
+    PATH: `${gh.bin}:${process.env.PATH}`,
+    ...gh.env(id),
+    FACTORY_CLAIM_SETTLE: '0',
+    ...env,
+  };
   return new Promise((resolve) => {
     execFile(
       'bash',
       [nextSh, ...args],
       {
-        env: { PATH: `${gh.bin}:${process.env.PATH}`, ...gh.env(id) },
+        env: Object.fromEntries(Object.entries(vars).filter(([, v]) => v !== undefined)),
         timeout: 30_000,
       },
       (error, stdout, stderr) =>
@@ -55,7 +68,12 @@ function pick(id: string, args: string[]): Promise<Run> {
 }
 
 async function lanes(id: string, n: number): Promise<Lanes> {
-  const run = await pick(id, ['--lanes', String(n)]);
+  return lanes2(id, {}, n);
+}
+
+/** Two lanes (or `n`) with these environment variables. */
+async function lanes2(id: string, env: Record<string, string | undefined>, n = 2): Promise<Lanes> {
+  const run = await pick(id, ['--lanes', String(n)], env);
   expect(run.code, run.stderr).toBe(0);
   return JSON.parse(run.stdout);
 }
@@ -536,6 +554,12 @@ describe.concurrent('next.sh --lanes: claims', { timeout: 60_000 }, () => {
     expect(releasesOn(readState(dir), 3)).toHaveLength(1);
   });
 
+  it('an error inside the fake answers at once (a failed call), instead of hanging', async () => {
+    const run = await pick(repo({ issues: two(), alsoLabel: { 3: [404] } }), ['--lanes', '2']);
+    expect(JSON.parse(run.stdout)).toMatchObject({ lanes: [{ number: 5 }], lost: [3] });
+    expect(run.stderr).toContain('fake gh: Error: fake gh: no issue #404');
+  });
+
   it('gives up a pick when an overlapping issue was claimed meanwhile, and keeps the rest', async () => {
     const dir = repo({
       issues: [
@@ -559,6 +583,66 @@ describe.concurrent('next.sh --lanes: claims', { timeout: 60_000 }, () => {
     expect(labelsOf(s, 5)).toContain(ip);
     expect(releasesOn(s, 5)).toEqual([]);
   });
+
+  it('a claim the first read missed (a lagging replica) loses on the second read', async () => {
+    const dir = repo({
+      issues: two(),
+      comments: { 3: [recent(995, '<!-- factory-claim:other-1 -->')] },
+      hideOnce: { 3: 995 },
+    });
+    const run = await pick(dir, ['--lanes', '2']);
+    expect(JSON.parse(run.stdout)).toMatchObject({ lanes: [{ number: 5 }], lost: [3] });
+    expect(run.stderr).toContain('another picker claimed #3 first');
+    expect(releasesOn(readState(dir), 3)).toHaveLength(1);
+  });
+
+  it.each([
+    ['exactly 120 s before ours counts', 880, [5], [3]],
+    ['121 s before ours is ignored', 879, [3, 5], []],
+  ])('the window: an older claim %s', async (_name, seconds, kept, lost) => {
+    const claim = { id: 500, created_at: at(seconds), body: '<!-- factory-claim:other-1 -->' };
+    const got = await lanes(repo({ issues: two(), comments: { 3: [claim] } }), 2);
+    expect(got.lanes.map((l) => l.number)).toEqual(kept);
+    expect(got.lost).toEqual(lost);
+  });
+
+  it.each([
+    ['ours alone on page 2', [], [3, 5], []],
+    ['an earlier claim on page 1', [recent(990, '<!-- factory-claim:other-1 -->')], [5], [3]],
+  ])('reads every page of comments: %s', async (_name, claims, kept, lost) => {
+    const notes = [981, 982, 983].map((id) => recent(id, 'a note'));
+    const dir = repo({ issues: two(), comments: { 3: [...claims, ...notes] }, pages: { 3: 2 } });
+    const got = await lanes(dir, 2);
+    expect(got.lanes.map((l) => l.number)).toEqual(kept);
+    expect(got.lost).toEqual(lost);
+  });
+
+  it('waits FACTORY_CLAIM_SETTLE seconds (3 unset) between the two reads', async () => {
+    for (const [settle, seconds] of [
+      ['1', 1],
+      [undefined, 3],
+    ] as const) {
+      const started = Date.now();
+      const got = await lanes2(repo({ issues: two() }), { FACTORY_CLAIM_SETTLE: settle });
+      expect(got.lanes.map((l) => l.number)).toEqual([3, 5]);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(seconds * 1000);
+    }
+  });
+
+  it.each([[''], ['x'], ['10'], ['-1'], [' 3'], ['3 '], ['1.5'], ['$(echo 1)'], ['1;true']])(
+    'refuses FACTORY_CLAIM_SETTLE=%j before calling gh, for lanes only',
+    async (settle) => {
+      const dir = repo({ issues: two() });
+      const run = await pick(dir, ['--lanes', '2'], { FACTORY_CLAIM_SETTLE: settle });
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain(
+        'FACTORY_CLAIM_SETTLE must be a whole number of seconds from 0 to 9',
+      );
+      expect(readState(dir).calls).toEqual([]);
+      const single = await pick(dir, [], { FACTORY_CLAIM_SETTLE: settle });
+      expect(single.stdout).toBe('{"status":"ready","number":3,"title":"t3","criteria":false}\n');
+    },
+  );
 
   it('fails loudly when it cannot re-read the in-progress issues after claiming', async () => {
     const dir = repo({ issues: two(), fail: { wip: true } });
