@@ -11,7 +11,10 @@ export interface BoardState {
   update: Uint8Array;
   /** Highest update seq included in `update` (0 for a fresh board). */
   seq: number;
-  /** Updates after the snapshot, i.e. not compacted yet (ADR-004). */
+  /**
+   * Updates after the snapshot, i.e. not compacted yet (ADR-004); after its previous
+   * generation when `corruptSnapshot` is set.
+   */
   tail: number;
   /** Total bytes of those updates. */
   tailBytes: number;
@@ -120,16 +123,8 @@ function previousUpto(snapshot: SnapshotRow): number | null {
   return snapshot.previousForSeq === snapshot.uptoSeq ? snapshot.previousUptoSeq : null;
 }
 
-async function rowsAfter(db: Db, boardId: string, since: number) {
-  return db
-    .select({ seq: boardUpdates.seq, update: boardUpdates.update })
-    .from(boardUpdates)
-    .where(and(eq(boardUpdates.boardId, boardId), gt(boardUpdates.seq, since)))
-    .orderBy(asc(boardUpdates.seq));
-}
-
-/** Rows in (`after`, `upto`], by seq. */
-async function rowsBetween(db: Db, boardId: string, after: number, upto: number) {
+/** The board's rows after `after`, up to `upto` if given, by seq. */
+async function rowsAfter(db: Db, boardId: string, after: number, upto?: number) {
   return db
     .select({ seq: boardUpdates.seq, update: boardUpdates.update })
     .from(boardUpdates)
@@ -137,7 +132,7 @@ async function rowsBetween(db: Db, boardId: string, after: number, upto: number)
       and(
         eq(boardUpdates.boardId, boardId),
         gt(boardUpdates.seq, after),
-        lte(boardUpdates.seq, upto),
+        ...(upto === undefined ? [] : [lte(boardUpdates.seq, upto)]),
       ),
     )
     .orderBy(asc(boardUpdates.seq));
@@ -204,7 +199,7 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
   // A compaction with no tail deletes nothing, so it needs no check.
   if (read && (upto === null || !compacting || tail.length === 0)) return result(read);
   if (upto === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
-  const between = await rowsBetween(db, boardId, upto, snapshot.uptoSeq);
+  const between = await rowsAfter(db, boardId, upto, snapshot.uptoSeq);
   const previous = await parsedPreviousState(db, boardId);
   if (read) {
     const keep = between.filter((r) => !parses(r.update)).map((r) => r.seq);

@@ -58,8 +58,8 @@ export function mergeSkippingCorrupt(
 
 /**
  * Whether `later` holds every client's clock range that `earlier` holds (both must
- * parse). A snapshot always covers the generation it was merged from, so one that
- * doesn't has lost content, even if its bytes parse (#143).
+ * parse). A snapshot always covers what it was merged from (its previous generation and
+ * the rows between them), so one that doesn't has lost content, even if it parses (#143).
  */
 export function covers(later: Uint8Array, earlier: Uint8Array): boolean {
   const has = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(later));
