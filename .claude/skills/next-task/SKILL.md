@@ -20,7 +20,8 @@ Throughout the run, keep a short **friction log**: each event that cost a round,
   - Write the body back once (`gh issue edit <tracker> --body-file …`), and list the filed issues in the run report.
 
 ## 1. Pick the task
-Run `./factory/next.sh` and act on `status`. For `resume` and `ready`, also note `criteria`: `false` means the picker found no acceptance-criteria section in the issue body. It's a hint for the builder, which makes the final call (step 2).
+Run `./factory/next.sh` and act on `status`. If it exits non-zero (it couldn't read the proposals tracker), stop and report its message. For `resume` and `ready`, also note `criteria`: `false` means the picker found no acceptance-criteria section in the issue body. It's a hint for the builder, which makes the final call (step 2).
+- `preflight` → the tracker has ticked or struck-through `rows` awaiting step 0. Run step 0's **File approved proposals**, then run `./factory/next.sh` again. If it still returns `preflight` for the same rows, go to **Blocked** with the tracker issue.
 - `resume` → find the existing branch `t/<n>-*` (`git branch -a --list '*t/<n>-*'`) and check it out, or create one if none exists. Read the issue comments for progress notes to pass to the builder.
 - `ready` → `gh issue edit <n> --add-label factory:in-progress`, then `git checkout -b t/<n>-<short-slug>`.
 - `empty` → report "Backlog complete". If under `/loop`, **end the loop**. Stop.
