@@ -9,7 +9,7 @@ import { MemoryStore } from '../test/memory-store';
 import { connect, serveGateway, settle, type TestClient, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { createMemoryBus, type Bus, type BusMessage } from './bus';
-import { createSyncGateway, type GatewayOptions } from './gateway';
+import { createSyncGateway, WELCOME_INTERVAL_MS, type GatewayOptions } from './gateway';
 import { BusControl, decodeControlFrame, HELLO_FRAME, welcomeFrame } from './peers';
 import {
   awarenessFrame,
@@ -19,7 +19,10 @@ import {
   syncStep1Frame,
   type AwarenessEntry,
 } from './protocol';
-import { boardChannel } from './room';
+import { boardChannel, Room } from './room';
+import { BUS_SUBSCRIBE_RETRY } from './bus-link';
+import { removeAwarenessStates } from 'y-protocols/awareness';
+import type WebSocket from 'ws';
 
 const quiet = () => undefined;
 const ada = { participantId: 'p-ada', name: 'Ada', color: '#4D7958', cursor: { x: 10, y: 20 } };
@@ -556,3 +559,70 @@ function rawWelcome(to: string, awareness: Uint8Array): Uint8Array {
   encoding.writeVarUint8Array(encoder, awareness);
   return encoding.toUint8Array(encoder);
 }
+
+describe('Room presence timeouts (#98)', () => {
+  /** Enough of a socket for a room: open, never backed up, recording what it gets. */
+  function fakeSocket() {
+    const received: Uint8Array[] = [];
+    const socket = {
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount: 0,
+      send: (data: Uint8Array) => void received.push(data),
+      close: () => undefined,
+    };
+    return { socket: socket as unknown as WebSocket, received };
+  }
+
+  it("hands a held claim over when the owner's state times out (30 s without a renewal)", async () => {
+    const store = new MemoryStore();
+    const ref = store.addBoard('room');
+    const bus = createMemoryBus();
+    const frames: Uint8Array[] = [];
+    const room = new Room({
+      board: ref,
+      store,
+      bus: capture(bus, frames),
+      instanceId: 'here',
+      log: quiet,
+      maxBufferedBytes: 1024 * 1024,
+      compactAfter: 100,
+      compactAfterBytes: 1024 * 1024,
+      reloadIntervalMs: 0,
+      waitUntil: () => undefined,
+      peerReplyTimeoutMs: 100,
+      aloneProbeMs: 60_000,
+      awarenessPublishMs: 0,
+      recoverRetryMs: 5_000,
+      maxCatchUpBytes: 1024 * 1024,
+      busRetry: BUS_SUBSCRIBE_RETRY,
+      welcomeIntervalMs: WELCOME_INTERVAL_MS,
+    });
+    await room.subscription;
+    const watcher = fakeSocket();
+    const fresh = fakeSocket();
+    await room.join(watcher.socket);
+    await room.join(fresh.socket);
+    // Another instance's participant, whose connection then went silent.
+    await bus.publish(boardChannel(ref.id), {
+      origin: 'gone',
+      data: presence(entry(4242, 5, { name: 'Ada' })),
+    });
+    room.receive(fresh.socket, presence(entry(4242, 5, { name: 'Ada', cursor: { x: 7, y: 7 } })));
+    const cursorSent = (data: Uint8Array) => {
+      const frame = decodeFrame(data);
+      return (
+        frame?.type === 'awareness' &&
+        (decodeAwarenessUpdate(frame.update) ?? []).some((e) => e.json.includes('"x":7'))
+      );
+    };
+    expect(watcher.received.some(cursorSent)).toBe(false);
+
+    // What y-protocols does once a state has had no renewal for 30 s.
+    removeAwarenessStates(room['awareness'], [4242], 'timeout');
+
+    expect(watcher.received.some(cursorSent)).toBe(true);
+    expect(frames.some(cursorSent)).toBe(true);
+    await room.close();
+  });
+});
