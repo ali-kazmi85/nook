@@ -162,6 +162,14 @@ tracker '### Process' "$pending" '### Code health' '- [x] **R7** · code-health 
 check "### sub-headings stay inside Pending → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
 tracker '- [ ] **R18** · process · Evidence below' '```' '# a shell comment, not a heading' '```' '- [x] **R7** · process · Lanes'
 check "a # line in a code fence stays inside Pending → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker '- [ ] **R18** · process · Evidence below' '````md' '```' '# not a heading' '```' '````' '- [x] **R7** · process · Lanes'
+check "a \`\`\` line inside a \`\`\`\` fence doesn't close it → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker '- [ ] **R18** · process · Evidence below' '```' '~~~' '# not a heading' '```js' '```' '- [x] **R7** · process · Lanes'
+check "only a bare run of the fence's character closes it → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker '- [ ] **R18** · process · Evidence below' '  ``` x ```' '- [x] **R7** · process · Lanes'
+check "a \`\`\` line that closes itself is inline code → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker '- [x] ~~**R7** · process · Lanes~~'
+check "a row both ticked and struck is flagged" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
 tracker "$pending" '- [x] **R7** · process · Lanes' '- [ ] **R20** · process · S3 · suggested p3 · ~~Title~~'
 jq '.[0].body |= gsub("\n"; "\r\n")' "$tmp/tracker.json" > "$tmp/t.json"; mv "$tmp/t.json" "$tmp/tracker.json"
 check "a CRLF tracker → preflight" '{"status":"preflight","rows":["R7","R20"]}' '[]' "$(issue 3 '')"
@@ -178,6 +186,8 @@ echo '<html>rate limited</html>' > "$tmp/tracker.json"
 fails_loudly "a non-JSON tracker response fails loudly" "(not a JSON list of issues)"
 tracker_body "$tracker_header" '## Proposals' '' '- [x] **R7** · process · Lanes'
 fails_loudly "a tracker without a Pending heading fails loudly" 'no "## Pending" heading in issue #99'
+tracker '- [ ] **R18** · process · Evidence below' '  - #68: an unclosed' '    ```' '    code' '- [x] **R7** · process · Lanes'
+fails_loudly "an unclosed code fence fails loudly" 'unclosed code fence in issue #99'
 tracker_body ''
 fails_loudly "an empty tracker body fails loudly" 'no "## Pending" heading in issue #99'
 

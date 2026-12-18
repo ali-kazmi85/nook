@@ -37,23 +37,34 @@ jq -e 'type == "array"' <<<"$tracker" >/dev/null 2>&1 || fail_tracker "not a JSO
 # Rows needing action, exactly as step 0 of the /next-task skill defines them: top-level `-`, `*`
 # or `+` items under the "## Pending" heading (up to the next #/## heading; code fences skipped)
 # that are ticked ("[x] **R<id>**", "[X]" too), or unticked with the whole row struck
-# ("[ ] ~~**R<id>** …") or the title struck ("… · ~~title~~", optionally then "→ p<n>").
+# ("[ ] ~~**R<id>** …") or the title struck ("… · ~~title~~", optionally then "→ p<n>"). A row
+# both ticked and struck is ticked: step 0 files it.
 # The header's "~~title~~" instruction, ~~ inside a title or another field, and sub-bullets
-# don't count. An open tracker without a Pending heading has drifted from that format: fail.
+# don't count. An open tracker without a Pending heading, or with a code fence left open (which
+# would hide every later row), has drifted from that format: fail.
 scan=$(jq -c '
   def row: "^[-*+] \\[(?:[xX]\\] (?:~~)?| \\] ~~| \\] (?=\\*\\*R[0-9]+\\*\\*.*~~[^~]+~~(?:[ \t]*→[ \t]*p[1-3])?[ \t]*$))\\*\\*R[0-9]+\\*\\*";
-  map((.body // "") | gsub("\r"; "") | split("\n")
-      | reduce .[] as $l ({in: false, fence: false, seen: false, rows: []};
-          if ($l | test("^[ \t]*(```|~~~)")) then .fence |= not
-          elif .fence then .
-          elif ($l | test("^#{1,2}[ \t]")) then .in = ($l | test("^##[ \t]+Pending\\b"; "i")) | .seen = (.seen or .in)
-          elif .in and ($l | test(row)) then .rows += [$l | capture("\\*\\*(?<id>R[0-9]+)\\*\\*").id]
-          else . end))
-  | {rows: map(.rows[]), unparsed: (map(.seen) | index(false))}
+  # A fence opens on a run of 3+ backticks or tildes (a backtick run followed by another
+  # backtick on the same line is inline code) and closes only on a line holding just a run of
+  # the same character at least as long.
+  def fence_run: capture("^[ \t]*(?<run>`{3,}|~{3,})(?<rest>.*)$");
+  map(. as $issue | (.body // "") | gsub("\r"; "") | split("\n")
+      | reduce .[] as $l ({in: false, fence: null, seen: false, rows: []};
+          ([$l | fence_run] | first) as $f
+          | if .fence then
+              (if $f and ($f.run[0:1] == .fence[0:1]) and ($f.run | length) >= (.fence | length)
+                  and ($f.rest | test("^[ \t]*$")) then .fence = null else . end)
+            elif $f and (($f.run[0:1] == "~") or ($f.rest | test("`") | not)) then .fence = $f.run
+            elif ($l | test("^#{1,2}[ \t]")) then .in = ($l | test("^##[ \t]+Pending\\b"; "i")) | .seen = (.seen or .in)
+            elif .in and ($l | test(row)) then .rows += [$l | capture("\\*\\*(?<id>R[0-9]+)\\*\\*").id]
+            else . end)
+      | . + {number: $issue.number})
+  | {rows: map(.rows[]),
+     problem: ((map(select(.fence) | "unclosed code fence in issue #\(.number)")
+              + map(select(.seen | not) | "no \"## Pending\" heading in issue #\(.number)")) | first)}
 ' <<<"$tracker")
-if ! jq -e '.unparsed == null' <<<"$scan" >/dev/null; then
-  fail_tracker "no \"## Pending\" heading in issue #$(jq -r --argjson s "$scan" '.[$s.unparsed].number' <<<"$tracker")"
-fi
+problem=$(jq -r '.problem // empty' <<<"$scan")
+if [[ -n "$problem" ]]; then fail_tracker "$problem"; fi
 rows=$(jq -c '.rows' <<<"$scan")
 if [[ "$rows" != "[]" ]]; then
   jq -cn --argjson rows "$rows" '{status: "preflight", rows: $rows}'
