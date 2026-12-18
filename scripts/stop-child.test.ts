@@ -1,7 +1,13 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { stopChild } from './stop-child.mjs';
+
+const children: ChildProcess[] = [];
+// Even when a test fails, no child outlives it (one ignoring SIGTERM would hang the run).
+afterEach(() => {
+  for (const proc of children.splice(0)) if (proc.exitCode === null) proc.kill('SIGKILL');
+});
 
 /** A node child that prints `ready` once its SIGTERM handler is in place. */
 async function child(onSigterm: string) {
@@ -13,6 +19,7 @@ async function child(onSigterm: string) {
     ],
     { stdio: ['ignore', 'pipe', 'inherit'] },
   );
+  children.push(proc);
   await once(proc.stdout, 'data');
   return proc;
 }
