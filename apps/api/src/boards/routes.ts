@@ -12,6 +12,7 @@ import {
   type CreateBoardResponse,
 } from '@nook/shared';
 import { apiError, rateLimited } from '../http/errors';
+import { rateLimitKey } from '../http/rate-limit-key';
 import { BOARD_CREATIONS_PER_IP, REST_REQUESTS_PER_IP, type RateLimiter } from '../rate-limit';
 import type { BoardDirectory, BoardRecord } from './directory';
 
@@ -24,6 +25,7 @@ export interface BoardsDeps {
   requestLimiter: RateLimiter;
   /** ADR-007 creation limit, per client IP, spent only when a board is actually created. */
   creationLimiter: RateLimiter;
+  /** The client address; limits count it under `rateLimitKey` (an IPv6 /64, #56). */
   clientIp: (c: Context) => string;
 }
 
@@ -52,17 +54,19 @@ function log(event: string, fields: Record<string, unknown> = {}) {
  * when there's no database, and every route then answers 503.
  */
 export function boardsRoutes(deps: () => BoardsDeps | null) {
-  const app = new Hono<{ Variables: { deps: BoardsDeps } }>();
+  const app = new Hono<{ Variables: { deps: BoardsDeps; clientKey: string } }>();
 
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     const d = deps();
     if (!d) return apiError(c, 503, 'unavailable', 'Boards are unavailable.');
-    if (!(await d.requestLimiter.hit(d.clientIp(c)))) {
+    const clientKey = rateLimitKey(d.clientIp(c));
+    if (!(await d.requestLimiter.hit(clientKey))) {
       log('rest_rate_limited');
       return rateLimited(c, REST_REQUESTS_PER_IP);
     }
     c.set('deps', d);
+    c.set('clientKey', clientKey);
     await next();
   });
 
@@ -89,12 +93,12 @@ export function boardsRoutes(deps: () => BoardsDeps | null) {
       const name = normalizeBoardName(request.data.name);
       if (!name.ok) return apiError(c, 400, 'invalid_board_name', NAME_ERRORS[name.reason]);
 
-      const { directory, creationLimiter, clientIp } = c.get('deps');
+      const { directory, creationLimiter } = c.get('deps');
       const existing = await directory.find(name.slug);
       if (existing) {
         return c.json({ ...toBoardInfo(existing), created: false } satisfies CreateBoardResponse);
       }
-      if (!(await creationLimiter.hit(clientIp(c)))) {
+      if (!(await creationLimiter.hit(c.get('clientKey')))) {
         log('board_create_rate_limited');
         return rateLimited(c, BOARD_CREATIONS_PER_IP);
       }

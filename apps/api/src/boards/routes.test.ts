@@ -6,6 +6,7 @@ import {
 } from '@nook/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app';
+import { nodeClientIp } from '../http/client-ip';
 import { createMemoryRateLimiter, type RateLimiter } from '../rate-limit';
 import { MemoryDirectory } from '../test/memory-directory';
 import type { BoardsDeps } from './routes';
@@ -285,5 +286,35 @@ describe('boards API limits and headers', () => {
     const { get } = setup();
 
     expect((await get('missing')).headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('boards API limits for IPv6 clients (#56)', () => {
+  /** The real client-address lookup behind a trusted proxy, as on Vercel. */
+  const from = (ip: string) => ({ 'x-forwarded-for': `${ip}, 10.0.0.1` });
+
+  it('counts every address in one /64 against one REST limit, and other /64s apart', async () => {
+    const { get } = setup({ clientIp: nodeClientIp(true) });
+
+    for (let i = 0; i < 60; i++)
+      expect((await get('missing', from('2001:db8::1'))).status).toBe(404);
+    for (let i = 0; i < 60; i++) {
+      expect((await get('missing', from('2001:0DB8:0:0:ffff::2'))).status).toBe(404);
+    }
+
+    await expectError(await get('missing', from('2001:db8::abcd:1')), 429, 'rate_limited');
+    expect((await get('missing', from('2001:db8:0:1::1'))).status).toBe(404);
+  });
+
+  it('counts every address in one /64 against one creation limit, and other /64s apart', async () => {
+    const { post } = setup({ clientIp: nodeClientIp(true) });
+
+    for (let i = 1; i <= 20; i++) {
+      const ip = i % 2 === 0 ? '2001:db8::1' : '2001:db8::ffff:ffff:ffff:2';
+      expect((await post({ name: `board ${i}` }, from(ip))).status).toBe(201);
+    }
+
+    await expectError(await post({ name: 'board 21' }, from('2001:db8::3')), 429, 'rate_limited');
+    expect((await post({ name: 'board 21' }, from('2001:db8:0:1::3'))).status).toBe(201);
   });
 });
