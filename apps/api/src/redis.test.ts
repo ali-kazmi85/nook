@@ -18,13 +18,19 @@ describe('Redis connection timeouts (#128)', () => {
   it('applies to the command connection and both bus connections', async () => {
     for (const redis of [
       createCommandRedis('redis://127.0.0.1:1'),
-      createBusRedis('redis://127.0.0.1:1'),
+      createBusRedis('redis://127.0.0.1:1', () => undefined),
     ]) {
       redis.on('error', () => undefined);
       expect(redis.options).toMatchObject(REDIS_TIMEOUTS);
       redis.disconnect();
     }
     expect(REDIS_COMMAND_TIMEOUT_MS).toBeLessThan(REDIS_SOCKET_TIMEOUT_MS);
+  });
+
+  it('leaves resubscribing after a reconnect to the bus itself (#116)', () => {
+    const redis = createBusRedis('redis://127.0.0.1:1', () => undefined);
+    expect(redis.options.autoResubscribe).toBe(false);
+    redis.disconnect();
   });
 
   it('tells a command timeout from other errors', () => {
