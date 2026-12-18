@@ -32,10 +32,13 @@ describe('an ordinary board stays well inside the limits', () => {
     const client = new Y.Doc();
     const live = new Y.Doc();
     let largestUpdate = 0;
+    // An upper bound on the board's size, kept the way the gateway's room keeps it (the
+    // sum of the updates), so validating each update doesn't re-encode the whole board.
+    let stateBytes = 0;
     client.on('update', (update: Uint8Array) => {
       largestUpdate = Math.max(largestUpdate, update.byteLength);
-      const stateBytes = Y.encodeStateAsUpdate(live).byteLength;
       expect(applyValidatedUpdate(live, update, { stateBytes })).toEqual({ ok: true });
+      stateBytes += update.byteLength;
     });
     const ids: string[] = [];
     for (let i = 0; i < 300; i++) {
