@@ -5,7 +5,7 @@ import { MemoryStore } from '../test/memory-store';
 import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import type { BoardState } from '../db/repository';
-import { createSyncGateway, type GatewayOptions } from './gateway';
+import { createSyncGateway, WELCOME_INTERVAL_MS, type GatewayOptions } from './gateway';
 import { decodeFrame } from './protocol';
 import { BUS_SUBSCRIBE_RETRY } from './bus-link';
 import { Room } from './room';
@@ -248,6 +248,7 @@ describe('gateway recovering what its bus subscription missed (#90)', () => {
       recoverRetryMs: 5_000,
       maxCatchUpBytes: 1024 * 1024,
       busRetry: BUS_SUBSCRIBE_RETRY,
+      welcomeIntervalMs: WELCOME_INTERVAL_MS,
     });
     await room.subscription;
 

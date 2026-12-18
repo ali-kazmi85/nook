@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import * as encoding from 'lib0/encoding';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { addNote, noteTexts } from '../test/board';
 import { awarenessFrame, updateFrame } from './protocol';
@@ -6,6 +7,8 @@ import {
   BoardPeers,
   decodeControlFrame,
   HELLO_FRAME,
+  HelloReplies,
+  instanceIdSchema,
   MissedUpdates,
   RELOAD_FRAME,
   welcomeFrame,
@@ -24,6 +27,45 @@ describe('bus control frames', () => {
     });
     const welcome = decodeControlFrame(welcomeFrame('inst-2', Uint8Array.of(1, 2, 3)));
     expect(welcome?.type === 'welcome' && [...(welcome.awareness ?? [])]).toEqual([1, 2, 3]);
+  });
+
+  /** A welcome as any client of Redis could publish it, with any addressee. */
+  function rawWelcome(to: string, awareness = new Uint8Array()): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0x71);
+    encoding.writeVarString(encoder, to);
+    encoding.writeVarUint8Array(encoder, awareness);
+    return encoding.toUint8Array(encoder);
+  }
+
+  it('accepts only instance ids as a welcome addressee (#98)', () => {
+    for (const to of ['a', 'inst-2', 'f3dca0f1', 'host.local:1', 'x'.repeat(64)]) {
+      expect(instanceIdSchema.safeParse(to).success, to).toBe(true);
+      expect(decodeControlFrame(rawWelcome(to))).toEqual({ type: 'welcome', to, awareness: null });
+    }
+    for (const to of [
+      '',
+      ' ',
+      '   ',
+      'x'.repeat(65),
+      'a b',
+      'ünï',
+      'a;rm',
+      '$(x)',
+      'a\nb',
+      '`a`',
+      "a'b",
+    ]) {
+      expect(instanceIdSchema.safeParse(to).success, to).toBe(false);
+      expect(decodeControlFrame(rawWelcome(to)), to).toBeNull();
+    }
+  });
+
+  it('refuses a truncated welcome', () => {
+    const whole = rawWelcome('inst-2', Uint8Array.of(1, 2, 3));
+    for (let length = 1; length < whole.length; length += 1) {
+      expect(decodeControlFrame(whole.subarray(0, length)), `${length} bytes`).toBeNull();
+    }
   });
 
   it('does not mistake client frames or garbage for control frames', () => {
@@ -107,10 +149,10 @@ describe('BoardPeers', () => {
     const announced = peers.announce(async () => 3, LONG).then(() => (done = true));
     await Promise.resolve();
 
-    peers.welcomed();
+    peers.welcomed('b');
     await Promise.resolve();
     expect(done).toBe(false);
-    peers.welcomed();
+    peers.welcomed('c');
     await announced;
 
     expect(peers.alone).toBe(false);
@@ -120,7 +162,7 @@ describe('BoardPeers', () => {
     const peers = new BoardPeers(LONG);
 
     await peers.announce(async () => {
-      peers.welcomed();
+      peers.welcomed('b');
       return 2;
     }, LONG);
 
@@ -148,6 +190,99 @@ describe('BoardPeers', () => {
     reply(2);
 
     await announced;
+  });
+});
+
+describe('BoardPeers welcomes (#98)', () => {
+  it('counts a repeated welcome from one instance once', async () => {
+    const peers = new BoardPeers(LONG);
+    let done = false;
+    const announced = peers.announce(async () => 3, LONG).then(() => (done = true));
+    await Promise.resolve();
+
+    peers.welcomed('b');
+    peers.welcomed('b');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(done).toBe(false);
+    peers.welcomed('c');
+    await announced;
+  });
+
+  it('counts a repeat that arrived before the hello PUBLISH resolved once too', async () => {
+    const peers = new BoardPeers(LONG);
+    let done = false;
+    const announced = peers
+      .announce(async () => {
+        peers.welcomed('b');
+        peers.welcomed('b');
+        return 3;
+      }, LONG)
+      .then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(done).toBe(false);
+    peers.welcomed('c');
+    await announced;
+  });
+});
+
+describe('HelloReplies (#98)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('answers each newcomer at once, then at most once per interval with one trailing reply', () => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const replies = new HelloReplies(250, (to) => sent.push(to));
+
+    replies.hello('x');
+    replies.hello('y');
+    expect(sent).toEqual(['x', 'y']);
+    for (let n = 0; n < 50; n += 1) replies.hello('x');
+    expect(sent).toEqual(['x', 'y']);
+    vi.advanceTimersByTime(249);
+    expect(sent).toEqual(['x', 'y']);
+    vi.advanceTimersByTime(1);
+    expect(sent).toEqual(['x', 'y', 'x']);
+    vi.advanceTimersByTime(1_000);
+    expect(sent).toEqual(['x', 'y', 'x']);
+    replies.hello('x');
+    expect(sent).toEqual(['x', 'y', 'x', 'x']);
+  });
+
+  it('bounds a sustained burst of hellos to about one welcome per interval', () => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const replies = new HelloReplies(250, (to) => sent.push(to));
+    for (let ms = 0; ms < 10_000; ms += 10) {
+      replies.hello('churn');
+      vi.advanceTimersByTime(10);
+    }
+    expect(sent.length).toBeLessThanOrEqual(10_000 / 250 + 1);
+    expect(sent.length).toBeGreaterThanOrEqual(10_000 / 250 - 1);
+  });
+
+  it('answers no hello once closed, and schedules nothing', () => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const replies = new HelloReplies(250, (to) => sent.push(to));
+    replies.hello('x');
+    replies.close();
+    replies.hello('y');
+    replies.hello('x');
+    vi.advanceTimersByTime(1_000);
+    expect(sent).toEqual(['x']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('sends no trailing welcome once closed', () => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const replies = new HelloReplies(250, (to) => sent.push(to));
+    replies.hello('x');
+    replies.hello('x');
+    replies.close();
+    vi.advanceTimersByTime(1_000);
+    expect(sent).toEqual(['x']);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

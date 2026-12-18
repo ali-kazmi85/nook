@@ -792,7 +792,7 @@ describe('sync gateway', () => {
 
   it('keeps local presence ownership when another instance relays a removal for that id', async () => {
     const store = new MemoryStore();
-    store.addBoard('room');
+    const board = store.addBoard('room');
     const bus = createMemoryBus();
     const first = await instance(store, { bus });
     const second = await instance(store, { bus });
@@ -800,17 +800,26 @@ describe('sync gateway', () => {
     const watcher = await joined(`${first.url}/api/sync/room`);
     ada.awareness.setLocalState({ name: 'Ada' });
     await watcher.until(() => watcher.awareness.getStates().has(ada.doc.clientID));
-    const remote = await connect(`${second.url}/api/sync/room`);
     const id = ada.doc.clientID;
 
-    remote.ws.send(presenceFrame(id, 1_000, JSON.stringify({ name: 'Remote' })));
-    remote.ws.send(presenceFrame(id, 1_001, 'null'));
-    await watcher.until(() => !watcher.awareness.getStates().has(id));
+    // Another instance (one that never heard Ada) relays a state and a removal for her id.
+    const channel = `board:${board.id}`;
+    await bus.publish(channel, {
+      origin: 'other',
+      data: presenceFrame(id, 1_000, '{"name":"Remote"}'),
+    });
+    await bus.publish(channel, { origin: 'other', data: presenceFrame(id, 1_001, 'null') });
+    // And a socket on the second instance, which did hear her, tries the same.
+    const remote = await connect(`${second.url}/api/sync/room`);
+    remote.ws.send(presenceFrame(id, 2_000, JSON.stringify({ name: 'Remote' })));
+    remote.ws.send(presenceFrame(id, 2_001, 'null'));
     const impostor = await connect(`${first.url}/api/sync/room`);
-    impostor.ws.send(presenceFrame(id, 2_000, JSON.stringify({ name: 'Mallory' })));
+    impostor.ws.send(presenceFrame(id, 3_000, JSON.stringify({ name: 'Mallory' })));
     await settle();
 
-    expect(watcher.awareness.getStates().has(id)).toBe(false);
+    expect(watcher.awareness.getStates().get(id)).toEqual({ name: 'Ada' });
+    ada.awareness.setLocalState({ name: 'Ada', cursor: { x: 1, y: 1 } });
+    await watcher.until(() => watcher.awareness.getStates().get(id)?.cursor !== undefined);
   });
 
   it('persists a note created and moved before the first sync, without re-syncing', async () => {
