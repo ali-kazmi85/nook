@@ -48,11 +48,13 @@ export async function expectRailKeepsItsKeys(page: Page) {
   await twoNotesFirstSelected(page);
   const select = railButton(page, 'Select');
   await select.focus();
+  // Backspace on a control never goes back a page (it would in Playwright's WebKit).
   const url = page.url();
+  await page.keyboard.press('Backspace');
+  await expect(select).toBeFocused();
+  expect(page.url()).toBe(url);
   await expectKeysLeaveSelection(page, SELECTION_KEYS);
   await expect(select).toBeFocused();
-  // Backspace on a control never goes back a page.
-  expect(page.url()).toBe(url);
 
   await page.keyboard.press('ArrowDown');
   await expect(railButton(page, 'Hand')).toBeFocused();
