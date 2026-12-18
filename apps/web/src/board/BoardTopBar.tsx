@@ -22,6 +22,8 @@ export interface BoardTopBarProps {
   doc: Y.Doc;
   /** Whether the board is open, so it can be exported. */
   exportable: boolean;
+  /** Hands keyboard focus to the board (a press outside the Export menu, #78). */
+  onFocusBoard?: () => void;
 }
 
 /** The board's top bar (02-board-active.png): brand, title, sharing, presence, export. */
@@ -32,6 +34,7 @@ export function BoardTopBar({
   participants,
   doc,
   exportable,
+  onFocusBoard,
 }: BoardTopBarProps) {
   const copyLink = useCopyBoardLink(slug);
 
@@ -66,7 +69,13 @@ export function BoardTopBar({
       <div className={styles.end}>
         {status && <StatusPill status={status} />}
         {participants.length > 0 && <AvatarStack participants={participants} />}
-        <ExportMenu doc={doc} slug={slug} disabled={!exportable} className={styles.export} />
+        <ExportMenu
+          doc={doc}
+          slug={slug}
+          disabled={!exportable}
+          className={styles.export}
+          onFocusBoard={onFocusBoard}
+        />
       </div>
     </header>
   );

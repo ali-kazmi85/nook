@@ -26,6 +26,8 @@ export interface ExportMenuProps {
   /** The board isn't open (yet): no exporting. */
   disabled: boolean;
   className?: string | undefined;
+  /** Hands focus to the board when a press outside closes the menu (#78). */
+  onFocusBoard?: (() => void) | undefined;
 }
 
 /**
@@ -33,7 +35,7 @@ export interface ExportMenuProps {
  * whether the PNG leaves the paper background out. On an empty board the two formats
  * are disabled, with a note saying why. The export code loads on first use.
  */
-export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) {
+export function ExportMenu({ doc, slug, disabled, className, onFocusBoard }: ExportMenuProps) {
   const [open, setOpen] = useState(false);
   const [transparent, setTransparent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -56,13 +58,16 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   useEffect(() => {
     if (!open) return;
     items()[0]?.focus();
-    // A press anywhere outside closes the menu.
+    // A press anywhere outside closes the menu and gives the keys to the board, not
+    // back to the trigger: the press may land on a button that doesn't take focus.
     const onPointerDown = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) close(true);
+      if (root.current?.contains(event.target as Node)) return;
+      setOpen(false);
+      onFocusBoard?.();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [open]);
+  }, [open, onFocusBoard]);
 
   /** Opens the menu, noting where focus was: the trigger from the keyboard, the board after a click. */
   function openMenu() {

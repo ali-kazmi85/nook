@@ -2,14 +2,19 @@ import { describe, expect, it, vi } from 'vitest';
 import { attachBoardFocus } from './useBoardFocus';
 
 /** A stand-in board element: an event target with focus and attributes. */
-function fakeBoard() {
+function fakeBoard(doc: { activeElement: unknown }) {
   const attributes = new Set<string>();
-  return Object.assign(new EventTarget(), {
-    focus: vi.fn(),
+  const board = Object.assign(new EventTarget(), {
+    focus: vi.fn(() => {
+      if (doc.activeElement === board) return;
+      doc.activeElement = board;
+      board.dispatchEvent(new Event('focus'));
+    }),
     setAttribute: (name: string) => void attributes.add(name),
     removeAttribute: (name: string) => void attributes.delete(name),
     attributes,
   });
+  return board;
 }
 
 /** A stand-in element: a tag, and whether it sits in a field or a button. */
@@ -34,16 +39,21 @@ function event(type: string, fields: Record<string, unknown>) {
 }
 
 function setUp(activeElement: object | null = null) {
-  const board = fakeBoard();
+  const doc = { activeElement: activeElement as Element | null };
+  const board = fakeBoard(doc);
   const shell = new EventTarget();
   const win = new EventTarget();
-  const detach = attachBoardFocus({
-    board,
-    shell,
-    window: win,
-    document: { activeElement: activeElement as Element | null },
-  });
-  return { board, shell, win, detach };
+  const detach = attachBoardFocus({ board, shell, window: win, document: doc });
+  /** A press on `target` inside the board. */
+  const press = (target: object) => board.dispatchEvent(event('pointerdown', { target }));
+  /** Focus reaching the board from a key (Tab). */
+  const tabToBoard = () => board.focus();
+  const blur = () => {
+    doc.activeElement = null;
+    board.dispatchEvent(new Event('blur'));
+  };
+  const marked = () => board.attributes.has('data-pointer-focus');
+  return { board, shell, win, doc, detach, press, tabToBoard, blur, marked };
 }
 
 describe('attachBoardFocus', () => {
@@ -96,12 +106,33 @@ describe('attachBoardFocus', () => {
     expect(idle.board.focus).not.toHaveBeenCalled();
   });
 
-  it('hides the ring after a press on the board until it loses focus', () => {
-    const { board } = setUp();
-    board.dispatchEvent(event('pointerdown', { target: element('CANVAS') }));
-    expect(board.attributes.has('data-pointer-focus')).toBe(true);
-    board.dispatchEvent(new Event('blur'));
-    expect(board.attributes.has('data-pointer-focus')).toBe(false);
+  it('marks focus from a canvas press, and not focus from a key after any presses', () => {
+    const { press, tabToBoard, blur, marked } = setUp();
+    press(element('CANVAS'));
+    expect(marked()).toBe(true);
+    blur();
+    expect(marked()).toBe(false);
+    tabToBoard();
+    expect(marked()).toBe(false);
+  });
+
+  it('leaves no mark for a press on a control while the board is not focused', () => {
+    const { press, tabToBoard, marked } = setUp(element('BUTTON'));
+    press(element('svg', 'button'));
+    expect(marked()).toBe(false);
+    tabToBoard();
+    expect(marked()).toBe(false);
+  });
+
+  it('marks a press on a control while the board has focus, until a key brings it back', () => {
+    const { board, win, press, tabToBoard, blur, marked } = setUp();
+    tabToBoard();
+    press(element('svg', 'button'));
+    expect(marked()).toBe(true);
+    blur();
+    win.dispatchEvent(event('keydown', { key: 'Escape', target: element('BUTTON') }));
+    expect(board.focus).toHaveBeenCalledTimes(2);
+    expect(marked()).toBe(false);
   });
 
   it('removes its listeners and the pointer mark when detached', () => {

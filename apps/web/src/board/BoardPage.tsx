@@ -87,6 +87,8 @@ export function BoardPage({ slug }: { slug: string }) {
     if (reason === 'escape') canvas.current?.focus();
   }, []);
 
+  const focusBoard = useCallback(() => canvas.current?.focus({ preventScroll: true }), []);
+
   function join(name: string) {
     saveDisplayName(name);
     setDisplayName(name);
@@ -107,6 +109,7 @@ export function BoardPage({ slug }: { slug: string }) {
           participants={participants}
           doc={doc}
           exportable={open}
+          onFocusBoard={focusBoard}
         />
         <main
           ref={canvas}

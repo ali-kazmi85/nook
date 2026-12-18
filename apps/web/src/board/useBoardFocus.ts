@@ -34,9 +34,9 @@ const onButton = (target: EventTarget | null) => {
  * - Escape on a board control hands the keyboard back to the board, unless the control
  *   used it (closing a menu or the sizes popover prevents the default first).
  * - Backspace outside a field never goes back a page.
- * - A press on the board hides the keyboard focus ring until focus leaves it
- *   (`data-pointer-focus`): browsers keep `:focus-visible` on an element that was
- *   already focused from the keyboard when it is then clicked.
+ * - The focus ring (`:focus-visible`) shows when focus reached the board by a key
+ *   (Tab, Shift+Tab, Escape). Browsers keep it when the board is then pressed, so a
+ *   press while the board has focus hides it until focus leaves (`data-pointer-focus`).
  * Returns a function that removes the listeners.
  */
 export function attachBoardFocus({ board, shell, window, document }: BoardFocusParts): () => void {
@@ -49,10 +49,13 @@ export function attachBoardFocus({ board, shell, window, document }: BoardFocusP
     }
   };
   const onBoardPointerDown = (event: PointerEvent) => {
-    board.setAttribute('data-pointer-focus', '');
     if (onCanvas(event.target) && !isTypingTarget(document.activeElement)) {
       board.focus({ preventScroll: true });
     }
+    // A press while the board has focus (on the canvas or a control over it) hides the
+    // ring until focus leaves. Presses elsewhere leave no mark, so focus that later
+    // arrives by a key still shows it.
+    if (Object.is(document.activeElement, board)) board.setAttribute('data-pointer-focus', '');
   };
   const onBlur = () => board.removeAttribute('data-pointer-focus');
   const onMouseDown = (event: MouseEvent) => {

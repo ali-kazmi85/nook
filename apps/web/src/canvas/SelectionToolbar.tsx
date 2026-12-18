@@ -205,6 +205,8 @@ export function SelectionToolbar({
   }
 
   // Sizes opened with a click leave focus on the board: Escape there closes them too.
+  // A press outside closes them, and gives the keys to the board if the toolbar had
+  // them: the press may land on a button that doesn't take focus.
   useEffect(() => {
     if (!sizesOpen) return;
     function onKeyDown(event: globalThis.KeyboardEvent) {
@@ -213,9 +215,20 @@ export function SelectionToolbar({
       event.preventDefault();
       setSizesOpen(false);
     }
+    function onPointerDown(event: PointerEvent) {
+      if (!element || element.contains(event.target as Node)) return;
+      setSizesOpen(false);
+      if (element.contains(document.activeElement)) {
+        element.closest('main')?.focus({ preventScroll: true });
+      }
+    }
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sizesOpen]);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [sizesOpen, element]);
 
   /** Each toolbar change is its own undo step. */
   function run(change: () => void) {
