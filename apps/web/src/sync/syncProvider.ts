@@ -89,6 +89,20 @@ function fitsInFrame(update: Uint8Array): boolean {
   return encoding.length(encoder) + update.byteLength <= MAX_MESSAGE_BYTES;
 }
 
+/**
+ * The pieces `split` cuts `update` into. If it throws (a bug in the splitter), the
+ * update goes whole, as before ADR-011: the gateway refuses it with 1009 and the
+ * participant is told, instead of the error escaping into whoever changed the doc.
+ */
+function piecesOf(update: Uint8Array, split: () => Uint8Array[]): Uint8Array[] {
+  try {
+    return split();
+  } catch (error) {
+    console.error('Could not split a change too large for one frame', error);
+    return [update];
+  }
+}
+
 /** y-protocols' sync step 2, for an update already encoded. */
 function writeSyncStep2(encoder: encoding.Encoder, update: Uint8Array): void {
   encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep2);
@@ -364,13 +378,18 @@ export class SyncProvider {
     const { doc } = this.options;
     const update = Y.encodeStateAsUpdate(doc, stateVector);
     if (fitsInFrame(update)) this.uploads?.push(update, true);
-    else for (const piece of splitStateAsUpdate(doc, stateVector)) this.uploads?.push(piece);
+    else {
+      const pieces = piecesOf(update, () => splitStateAsUpdate(doc, stateVector));
+      for (const piece of pieces) this.uploads?.push(piece);
+    }
   }
 
   /** Changes made while no socket is open are not lost: the next handshake sends them. */
   private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
     if (origin === this || this.receiveOnly || !this.openSocket()) return;
-    const pieces = fitsInFrame(update) ? [update] : splitDocUpdate(this.options.doc, update);
+    const pieces = fitsInFrame(update)
+      ? [update]
+      : piecesOf(update, () => splitDocUpdate(this.options.doc, update));
     for (const piece of pieces) this.uploads?.push(piece);
   };
 
