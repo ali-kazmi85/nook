@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, onTestFinished } from 'vitest';
-import { listeningHosts, readyLine } from './e2e-guard.mjs';
+import { listeningHosts, portListeners, readyLine } from './e2e-guard.mjs';
 import { stopChild } from './stop-child.mjs';
 
 const SERVE = fileURLToPath(new URL('./e2e-serve.mjs', import.meta.url));
@@ -119,7 +119,10 @@ async function slowHealth(ms: number): Promise<string> {
   return `http://127.0.0.1:${address.port}/api/health`;
 }
 
-/** Stops a detached child's whole process group: SIGTERM, then SIGKILL if still alive. */
+/**
+ * Stops a detached child's whole process group as Ctrl-C would (SIGINT, on which
+ * Playwright stops the servers it started), then SIGKILL if it is still alive.
+ */
 async function stopGroup(child: ChildProcess) {
   const group = child.pid;
   if (group === undefined) return;
@@ -131,7 +134,7 @@ async function stopGroup(child: ChildProcess) {
       return false;
     }
   };
-  if (!signal('SIGTERM')) return;
+  if (!signal('SIGINT')) return;
   for (let waited = 0; waited < 8000 && signal(0); waited += 100) {
     await new Promise((done) => setTimeout(done, 100));
   }
@@ -258,7 +261,16 @@ describe('pnpm test:e2e with a foreign server on its port (#167)', () => {
       // Its own process group, so cleanup reaches Playwright and any server it started.
       detached: true,
     });
-    onTestFinished(() => stopGroup(run));
+    onTestFinished(async () => {
+      await stopGroup(run);
+      // Playwright stopped during its server setup can leave a server behind, in its own
+      // process group; anything but this test still listening on the run's ports is one.
+      for (const port of [webPort, apiPort]) {
+        for (const { pid } of (await portListeners(port)) ?? []) {
+          if (pid !== process.pid) process.kill(pid, 'SIGKILL');
+        }
+      }
+    });
     let output = '';
     run.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
     run.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
