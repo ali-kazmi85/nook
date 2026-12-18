@@ -33,9 +33,12 @@ labeled() { # number label time: issue <number> got <label> at <time>, for the n
   jq -c --arg l "$2" --arg t "$3" '. + [{event:"labeled", label:{name:$l}, created_at:$t}]' "$f" > "$f.new"
   mv "$f.new" "$f"
 }
-tracker() { # pending-section-lines…: the open proposals tracker (#99's format) for the next check only
-  local body; body=$(printf '%s\n' "$tracker_header" '## Pending' '' "$@" '' '## Rejected' '' '- R1 · An old idea')
+tracker_body() { # body-lines…: the open proposals tracker #99 with this body, for the next check only
+  local body; body=$(printf '%s\n' "$@")
   jq -n --arg b "$body" '[{number: 99, body: $b}]' > "$tmp/tracker.json"
+}
+tracker() { # pending-section-lines…: a tracker in #99's format with these rows under "## Pending"
+  tracker_body "$tracker_header" '## Pending' '' "$@" '' '## Rejected' '' '- R1 · An old idea'
 }
 tracker_header='Improvements the factory proposes.
 
@@ -144,16 +147,39 @@ tracker '- [x] **R7** · process · Lanes'
 check "preflight comes before resume" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 12 factory:in-progress)"
 tracker "$pending"
 check "resume still wins once the tracker is clear" '"status":"resume","number":12' '[]' "$(issue 12 factory:in-progress)"
-echo "[$(issue 3 '')]" > "$tmp/open.json"
-out=$(FAKE_TRACKER_FAIL=1 run '[]' 2>"$tmp/err")
-if [[ "$out" == "next.sh exited 1" ]] && grep -q "couldn't read the factory:proposals tracker" "$tmp/err"; then
-  echo "ok   an unreadable tracker fails loudly"
-else echo "FAIL unreadable tracker: stdout $out, stderr $(cat "$tmp/err")"; fails=$((fails+1)); fi
+# Row forms the picker and step 0 must agree on, and format drift that must not pass silently.
+tracker '- [ ] **R20** · process · S3 · value low · effort S · suggested p3 · seen 1× · Parse `~~title~~` strictly'
+check "~~ inside a code-span title → picks a task" '"status":"ready","number":3' '[]' "$(issue 3 '')"
+tracker '- [ ] **R20** · process · S3 · value low · effort S · suggested ~~p2~~ p1 · seen 1× · Title'
+check "a struck field other than the title → picks a task" '"status":"ready","number":3' '[]' "$(issue 3 '')"
+tracker '- [ ] **R20** · process · S3 · value low · effort S · suggested p2 · seen 1× · ~~Title~~ → p1'
+check "a struck title before a priority override → preflight" '{"status":"preflight","rows":["R20"]}' '[]' "$(issue 3 '')"
+tracker '* [x] **R7** · process · Lanes' '+ [x] **R8** · process · Other'
+check "* and + bullets → preflight" '{"status":"preflight","rows":["R7","R8"]}' '[]' "$(issue 3 '')"
+tracker_body "$tracker_header" '## Pending (2)' '' '- [x] **R7** · process · Lanes'
+check "a Pending heading with a count → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker '### Process' "$pending" '### Code health' '- [x] **R7** · code-health · Lanes'
+check "### sub-headings stay inside Pending → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker '- [ ] **R18** · process · Evidence below' '```' '# a shell comment, not a heading' '```' '- [x] **R7** · process · Lanes'
+check "a # line in a code fence stays inside Pending → preflight" '{"status":"preflight","rows":["R7"]}' '[]' "$(issue 3 '')"
+tracker "$pending" '- [x] **R7** · process · Lanes' '- [ ] **R20** · process · S3 · suggested p3 · ~~Title~~'
+jq '.[0].body |= gsub("\n"; "\r\n")' "$tmp/tracker.json" > "$tmp/t.json"; mv "$tmp/t.json" "$tmp/tracker.json"
+check "a CRLF tracker → preflight" '{"status":"preflight","rows":["R7","R20"]}' '[]' "$(issue 3 '')"
+
+fails_loudly() { # name expected-stderr [env…]: next.sh on issue #3 exits 1 with that message
+  local name=$1 want=$2; shift 2
+  echo "[$(issue 3 '')]" > "$tmp/open.json"
+  local out; out=$(if (($#)); then export "$@"; fi; run '[]' 2>"$tmp/err")
+  if [[ "$out" == "next.sh exited 1" ]] && grep -qF "$want" "$tmp/err"; then echo "ok   $name"
+  else echo "FAIL $name: stdout $out, stderr $(cat "$tmp/err")"; fails=$((fails+1)); fi
+}
+fails_loudly "an unreadable tracker fails loudly" "couldn't read the factory:proposals tracker (gh failed)" FAKE_TRACKER_FAIL=1
 echo '<html>rate limited</html>' > "$tmp/tracker.json"
-out=$(run '[]' 2>"$tmp/err")
-if [[ "$out" == "next.sh exited 1" ]] && grep -q "couldn't read the factory:proposals tracker" "$tmp/err"; then
-  echo "ok   a non-JSON tracker response fails loudly"
-else echo "FAIL non-JSON tracker: stdout $out, stderr $(cat "$tmp/err")"; fails=$((fails+1)); fi
+fails_loudly "a non-JSON tracker response fails loudly" "(not a JSON list of issues)"
+tracker_body "$tracker_header" '## Proposals' '' '- [x] **R7** · process · Lanes'
+fails_loudly "a tracker without a Pending heading fails loudly" 'no "## Pending" heading in issue #99'
+tracker_body ''
+fails_loudly "an empty tracker body fails loudly" 'no "## Pending" heading in issue #99'
 
 echo '[]' > "$tmp/open.json"
 out=$(run '[]')
