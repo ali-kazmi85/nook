@@ -155,7 +155,7 @@ Only when the run was started with `--lanes N` (N from 2 to 9; start with 2). Wi
 ### L1. Pick
 Run step 0. Then run `./factory/next.sh --lanes N` instead of step 1's `./factory/next.sh`:
 - Non-zero exit, `preflight`, `empty` or `blocked`: as step 1.
-- `lanes`: log the `run` line with its `lanes`, `overlapping` and `lost`. The picker has already labelled each `ready` entry `factory:in-progress` and posted its claim comment, so don't add the label again. `lost` means another picker (a session on another machine, or one run by hand) claimed it or an overlapping issue at the same moment: leave those alone. If `lanes` is empty, report that and stop (under `/loop`, the next run picks again). Otherwise open a lane for each entry (L2).
+- `lanes`: log the `run` line with its `lanes`, `overlapping` and `lost`. The picker has already labelled each `ready` entry `factory:in-progress` and posted its claim comment, so don't add the label again. `lost` means another picker (a session on another machine, or one run by hand) claimed it or an overlapping issue at the same moment: leave those alone. Unlabelled, `area:factory` and `area:infra` issues run alone (#191): the picker never starts one beside an issue in progress or already picked, nor starts another issue beside one. If `lanes` is empty, report that and stop (under `/loop`, the next run picks again). Otherwise open a lane for each entry (L2).
 
 ### L2. Open a lane
 For issue `<n>`, from the main checkout:
