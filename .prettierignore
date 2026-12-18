@@ -1,8 +1,10 @@
 pnpm-lock.yaml
 dist/
+dist-*/
 .vercel/
 playwright-report/
 test-results/
+*-results/
 context/
 docs/
 factory/

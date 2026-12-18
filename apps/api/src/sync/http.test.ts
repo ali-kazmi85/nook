@@ -69,4 +69,18 @@ describe('WebSocket gateway function server', () => {
     await expect(connect(`ws://${base}/api/sync/no-such-board`, ip)).rejects.toThrow('429');
     await expect(connect(`ws://${base}/api/sync/no-such-board`)).rejects.toThrow('404');
   });
+
+  it.skipIf(!databaseUrl)('ignores the local server’s test limits (#96)', async () => {
+    const base = await listen({
+      DATABASE_URL: databaseUrl,
+      E2E_WS_CONNECTIONS_PER_MINUTE: '1000',
+      E2E_WS_SOCKETS_PER_IP: '1000',
+    });
+    const ip = { 'x-forwarded-for': `203.0.113.${Math.floor(Math.random() * 250)}` };
+
+    for (let i = 0; i < 60; i++) {
+      await expect(connect(`ws://${base}/api/sync/no-such-board`, ip)).rejects.toThrow('404');
+    }
+    await expect(connect(`ws://${base}/api/sync/no-such-board`, ip)).rejects.toThrow('429');
+  });
 });

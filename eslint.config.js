@@ -8,10 +8,12 @@ export default tseslint.config(
   {
     ignores: [
       '**/dist/',
+      '**/dist-*/',
       '**/node_modules/',
       '.vercel/',
       '**/playwright-report/',
       '**/test-results/',
+      '**/*-results/',
       // Verifier agents' worktrees: their own checkouts, never this tree's code.
       '.claude/worktrees/',
     ],

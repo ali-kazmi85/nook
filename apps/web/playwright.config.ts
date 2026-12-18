@@ -1,4 +1,5 @@
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
+import { e2eLocalRun, webServerCommand } from '../../scripts/e2e-local.mjs';
 import { localUrl } from './e2e/localUrl';
 import { browserHeaders, deployedBaseUrl, remoteBaseUrl, smokeBaseUrl } from './e2e/remote';
 
@@ -11,8 +12,9 @@ const deployableSpecs = /(^|\/)acceptance\/ac-0[1234578]-[\w-]+\.spec\.ts$/;
 /** The ones the production smoke runs: creation, joining, live drawing and presence. */
 const smokeSpecs = /(^|\/)acceptance\/ac-0[1245]-[\w-]+\.spec\.ts$/;
 
-const apiPort = 8788;
-const webPort = 4173;
+/** This run's ports and folders: `E2E_WEB_PORT`, `E2E_API_PORT`, `E2E_OUT_DIR` (#80). */
+const local = e2eLocalRun(process.env);
+const { apiPort, webPort } = local;
 
 /** A local build: the API and the web preview, started here unless already running. */
 const localServers: PlaywrightTestConfig['webServer'] = [
@@ -31,7 +33,7 @@ const localServers: PlaywrightTestConfig['webServer'] = [
     reuseExistingServer: !isCI,
   },
   {
-    command: `pnpm build && pnpm preview --port ${webPort} --strictPort`,
+    command: webServerCommand(local),
     url: `http://localhost:${webPort}`,
     env: {
       API_URL: `http://localhost:${apiPort}`,
@@ -55,9 +57,9 @@ const localProjects: PlaywrightTestConfig['projects'] = [
   // The acceptance suite: several participants a test, all sockets from this machine,
   // so one test at a time after the rest (realtime.spec.ts among them). A single pass
   // stays inside the gateway's per-IP limits (16 open sockets, 60 connections a
-  // minute); `--repeat-each` in one run can exceed the connection limit (429). Run it
-  // alone with `pnpm test:e2e --project acceptance --no-deps`, and to repeat it, run
-  // that again a minute apart rather than with `--repeat-each`.
+  // minute); `--repeat-each` in one run can exceed them (429). Run it alone with
+  // `pnpm test:e2e --project acceptance --no-deps`; to repeat it, raise the local API's
+  // limits for the run (`E2E_WS_SOCKETS_PER_IP`, `E2E_WS_CONNECTIONS_PER_MINUTE`, #96).
   {
     name: 'acceptance',
     use: { ...devices['Desktop Chrome'] },
@@ -123,6 +125,7 @@ const deployedProjects = smokeBaseUrl ? smokeProjects : remoteProjects;
 
 export default defineConfig({
   testDir: './e2e',
+  outputDir: local.resultsDir,
   fullyParallel: true,
   forbidOnly: isCI,
   retries: isCI ? 1 : 0,
