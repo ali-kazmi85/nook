@@ -191,6 +191,12 @@ export function createRedisBusFromClients(
 ): Bus {
   /** The wait for a connection attempt in progress, shared by every SUBSCRIBE during it. */
   let connecting: Promise<void> | null = null;
+  /**
+   * Set by `close()`. A closed bus sends no command, also while its subscriber stays
+   * up after a QUIT that failed (#137, #204): no UNSUBSCRIBE of an abandoned channel,
+   * SUBSCRIBE or PUBLISH. Resubscribes need no check, as `close()` drops every handler.
+   */
+  let closed = false;
 
   /**
    * Resolves once the subscriber is ready. Rejects at once when it isn't connecting
@@ -236,6 +242,7 @@ export function createRedisBusFromClients(
 
   /** Unsubscribes an abandoned channel. Queued behind its SUBSCRIBE on the connection. */
   function forget(channel: string) {
+    if (closed) return;
     subscriber.unsubscribe(channel).then(
       () => abandoned.delete(channel),
       () => undefined,
@@ -298,7 +305,10 @@ export function createRedisBusFromClients(
         const fresh = new Map<BusHandler, (() => void) | undefined>();
         set = fresh;
         handlers.set(channel, fresh);
-        const subscribed = whenReady().then(() => subscriber.subscribe(channel));
+        const subscribed = whenReady().then(() => {
+          if (closed) throw new BusUnavailableError('closed');
+          return subscriber.subscribe(channel);
+        });
         subscribing.set(channel, subscribed);
         try {
           await subscribed;
@@ -335,6 +345,7 @@ export function createRedisBusFromClients(
       };
     },
     async publish(channel, message) {
+      if (closed) throw new Error('bus is closed');
       const receivers = await publisher.publish(channel, encodeBusMessage(message));
       // While this bus's own subscriber reconnects, Redis doesn't count it. Count it
       // anyway, or a single peer would read as nobody else listening (#36).
@@ -343,6 +354,7 @@ export function createRedisBusFromClients(
       return reconnecting ? receivers + 1 : receivers;
     },
     async close() {
+      closed = true;
       handlers.clear();
       await Promise.allSettled([publisher.quit(), subscriber.quit()]);
     },

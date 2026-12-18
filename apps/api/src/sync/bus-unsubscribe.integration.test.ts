@@ -15,14 +15,19 @@ type Interrupted = 'resent subscribe' | 'none';
 /** When the room closes: on a live connection that carries no bytes, or while reconnecting. */
 type When = 'frozen' | 'offline';
 /**
- * How the reconnect goes: quickly, or only after the retries run out, which flushes the
- * offline queue. While Redis refuses connections, ioredis flushes the commands a drop
- * interrupted along with it. While connections are accepted and then closed at once,
- * it keeps them, and resends them once a connection is ready.
+ * How the reconnect goes. The retries run out (ioredis flushes its offline queue) while
+ * Redis refuses connections, when ioredis flushes the commands a drop interrupted along
+ * with it, or while connections are accepted and closed at once, when it keeps them and
+ * resends them on 'ready'. Or the UNSUBSCRIBE times out in the offline queue, which still
+ * sends it on 'ready'. Or Redis is back before anything gives up.
  */
-type Reconnect = 'refused' | 'accepted, then closed' | 'quick';
-/** Whether a room opens the channel again, and when. */
-type Fresh = 'none' | 'while reconnecting' | 'while connecting' | 'after ready';
+type Reconnect =
+  'refused, flushed' | 'accepted then closed, flushed' | 'timed out offline' | 'quick';
+/**
+ * Whether a room opens the channel again, and when. `in flight` sends its SUBSCRIBE on
+ * the frozen connection after the UNSUBSCRIBE timed out; the drop interrupts it.
+ */
+type Fresh = 'none' | 'while reconnecting' | 'while connecting' | 'after ready' | 'in flight';
 
 interface Scenario {
   interrupted: Interrupted;
@@ -31,19 +36,30 @@ interface Scenario {
   fresh: Fresh;
 }
 
+const RECONNECTS: Reconnect[] = [
+  'refused, flushed',
+  'accepted then closed, flushed',
+  'timed out offline',
+  'quick',
+];
 const scenarios: Scenario[] = [];
 for (const interrupted of ['resent subscribe', 'none'] as const)
   for (const when of ['frozen', 'offline'] as const)
-    for (const reconnect of ['refused', 'accepted, then closed', 'quick'] as const)
+    for (const reconnect of RECONNECTS)
       for (const fresh of [
         'none',
         'while reconnecting',
         'while connecting',
         'after ready',
+        'in flight',
       ] as const)
-        scenarios.push({ interrupted, when, reconnect, fresh });
+        if (fresh !== 'in flight' || when === 'frozen')
+          scenarios.push({ interrupted, when, reconnect, fresh });
 
 const label = (s: Scenario) => `${s.interrupted}, ${s.when}, ${s.reconnect}, fresh: ${s.fresh}`;
+
+/** Long enough that no command times out while the test waits for something else. */
+const NO_TIMEOUT_MS = 5_000;
 
 /**
  * #137: a room-close UNSUBSCRIBE that doesn't go through, around a reconnect. Whenever it
@@ -58,8 +74,6 @@ describe.skipIf(!redisUrl)('redis bus room-close UNSUBSCRIBE around a reconnect 
   /** Commands MONITOR has shown, as `command channel`, and ECHO markers. */
   const commands: string[] = [];
   const echoed = new Set<string>();
-  /** How each room-close UNSUBSCRIBE ended, by how the reconnect went. */
-  const closedOutcomes: string[] = [];
 
   beforeAll(async () => {
     direct = new Redis(redisUrl ?? '');
@@ -135,9 +149,17 @@ describe.skipIf(!redisUrl)('redis bus room-close UNSUBSCRIBE around a reconnect 
     await until(() => subscriber.status === 'ready', 'ready');
   }
 
+  /** Counts 'reconnecting' events from now: the third one comes after the retries ran out. */
+  function reconnects(subscriber: Redis) {
+    let count = 0;
+    subscriber.on('reconnecting', () => (count += 1));
+    return () => count;
+  }
+
   async function run(scenario: Scenario): Promise<void> {
     const { proxy, subscriber, bus } = await setup();
     const name = label(scenario);
+    const { when, reconnect } = scenario;
     try {
       const channel = `board:${randomUUID()}`;
       let oldReceived = 0;
@@ -145,50 +167,64 @@ describe.skipIf(!redisUrl)('redis bus room-close UNSUBSCRIBE around a reconnect 
 
       if (scenario.interrupted === 'resent subscribe')
         await interruptResubscribe(proxy, subscriber);
-      else if (scenario.when === 'frozen') proxy.freeze();
+      else if (when === 'frozen') proxy.freeze();
 
-      // The retries run out within a few quick attempts, before the commands' timeout.
-      if (scenario.reconnect !== 'quick') subscriber.options.retryStrategy = () => 5;
-      let closed: Promise<string>;
-      if (scenario.when === 'frozen') {
-        closed = outcome(unsubscribe());
-        // The UNSUBSCRIBE is written but never answered: it times out.
-        expect(await closed, name).toBe('Command timed out');
-        await drop(proxy, subscriber);
-      } else {
-        await drop(proxy, subscriber);
-        closed = outcome(unsubscribe());
-      }
-      if (scenario.reconnect === 'accepted, then closed') {
-        await proxy.stop();
-        await proxy.start({ closeAtOnce: true });
-      }
-      if (scenario.reconnect !== 'quick') {
-        // Flushed from the offline queue, or else timed out there first.
-        expect(await closed, name).not.toBe('ok');
-        await proxy.stop();
-        await until(() => subscriber.status === 'reconnecting', 'reconnecting');
-      }
+      // Quick attempts run out of retries; slow ones let a queued command time out first.
+      if (reconnect === 'timed out offline') subscriber.options.retryStrategy = () => 200;
+      else if (reconnect !== 'quick') subscriber.options.retryStrategy = () => 5;
+      const attempts = reconnects(subscriber);
 
       let fresh: Promise<string> | null = null;
       let freshReceived = 0;
-      const openAgain = () => bus.subscribe(channel, () => (freshReceived += 1));
+      const openAgain = () => outcome(bus.subscribe(channel, () => (freshReceived += 1)));
+
+      let closed: Promise<string>;
+      if (when === 'frozen') {
+        closed = outcome(unsubscribe());
+        // The UNSUBSCRIBE is written but never answered: it times out.
+        expect(await closed, name).toBe('Command timed out');
+        subscriber.options.commandTimeout = NO_TIMEOUT_MS;
+        if (scenario.fresh === 'in flight') fresh = openAgain();
+        await drop(proxy, subscriber);
+      } else {
+        await drop(proxy, subscriber);
+        if (reconnect !== 'timed out offline') subscriber.options.commandTimeout = NO_TIMEOUT_MS;
+        closed = outcome(unsubscribe());
+      }
+      if (reconnect === 'accepted then closed, flushed') {
+        await proxy.stop();
+        await proxy.start({ closeAtOnce: true });
+      }
+      if (reconnect.endsWith('flushed')) {
+        await until(() => attempts() >= 3, 'retries run out');
+        if (when === 'offline') expect(await closed, name).toContain('max retries per request');
+        await proxy.stop();
+      }
+      if (reconnect === 'timed out offline' && when === 'offline') {
+        expect(await closed, name).toBe('Command timed out');
+      }
+      await until(() => subscriber.status === 'reconnecting', 'reconnecting');
+
       if (scenario.fresh === 'while reconnecting') {
-        fresh = outcome(openAgain());
+        fresh = openAgain();
         expect(await fresh, name).toBe('redis subscriber is reconnecting');
       }
       if (scenario.fresh === 'while connecting') {
         // 'connect' comes before the ready check's reply, so the SUBSCRIBE waits for 'ready'.
-        fresh = new Promise((resolve) =>
-          subscriber.once('connect', () => resolve(outcome(openAgain()))),
-        );
+        fresh = new Promise((resolve) => subscriber.once('connect', () => resolve(openAgain())));
       }
       await proxy.start();
       await until(() => subscriber.status === 'ready', 'ready');
-      closedOutcomes.push(`${scenario.reconnect}: ${await closed}`);
+      if (when === 'offline' && reconnect !== 'quick') expect(await closed, name).not.toBe('ok');
+      if (when === 'offline' && reconnect === 'quick') expect(await closed, name).toBe('ok');
       if (scenario.fresh === 'while connecting') expect(await fresh, name).toBe('ok');
+      // Only refused connections flush the SUBSCRIBE in flight; otherwise ioredis resends it.
+      if (scenario.fresh === 'in flight') {
+        const expected = reconnect === 'refused, flushed' ? 'max retries' : 'ok';
+        expect(await fresh, name).toContain(expected);
+      }
       if (scenario.fresh === 'after ready') {
-        fresh = outcome(openAgain());
+        fresh = openAgain();
         expect(await fresh, name).toBe('ok');
       }
 
@@ -208,6 +244,7 @@ describe.skipIf(!redisUrl)('redis bus room-close UNSUBSCRIBE around a reconnect 
       expect(freshReceived, name).toBe(held ? 1 : 0);
     } finally {
       await bus.close();
+      subscriber.disconnect();
       await proxy.close();
     }
   }
@@ -220,46 +257,64 @@ describe.skipIf(!redisUrl)('redis bus room-close UNSUBSCRIBE around a reconnect 
         await Promise.all(scenarios.slice(i, i + 4).map(run));
       }
       expect(stderr).not.toHaveBeenCalled();
-      // The UNSUBSCRIBE was flushed from the offline queue at least once.
-      expect(
-        closedOutcomes.some((o) => o.startsWith('accepted') && o.includes('max retries')),
-        closedOutcomes.join('\n'),
-      ).toBe(true);
     } finally {
       stderr.mockRestore();
     }
   }, 60_000);
 
-  it('sends nothing for the channel after close() follows a failed room-close UNSUBSCRIBE', async () => {
-    const { proxy, subscriber, bus } = await setup();
-    try {
-      const channel = `board:${randomUUID()}`;
-      const unsubscribe = await bus.subscribe(channel, () => undefined);
-      await interruptResubscribe(proxy, subscriber);
-      subscriber.options.retryStrategy = () => 5;
-      await drop(proxy, subscriber);
-      const closed = outcome(unsubscribe());
-      await proxy.stop();
-      await proxy.start({ closeAtOnce: true });
-      expect(await closed).not.toBe('ok');
-      // Retrying every 5 ms, the retries run out again well within this: the offline
-      // queue is empty, so close() doesn't wait for a reconnect (#204).
-      await sleep(100);
+  /**
+   * AC5. Two ways the room-close UNSUBSCRIBE fails before close(): flushed after the
+   * retries ran out, so close() finds an empty offline queue and disconnects; or timed
+   * out while it still waits in the offline queue, so ioredis queues the QUIT behind it,
+   * flushes both, and the subscriber reconnects after close() (#204).
+   */
+  it.each(['flushed', 'timed out in the offline queue'] as const)(
+    'sends nothing for the channel after close() follows a room-close UNSUBSCRIBE %s',
+    async (failure) => {
+      const { proxy, subscriber, bus } = await setup();
+      try {
+        const channel = `board:${randomUUID()}`;
+        const unsubscribe = await bus.subscribe(channel, () => undefined);
+        if (failure === 'flushed') {
+          await interruptResubscribe(proxy, subscriber);
+          subscriber.options.retryStrategy = () => 5;
+          const attempts = reconnects(subscriber);
+          await drop(proxy, subscriber);
+          subscriber.options.commandTimeout = NO_TIMEOUT_MS;
+          const closed = outcome(unsubscribe());
+          await proxy.stop();
+          await proxy.start({ closeAtOnce: true });
+          expect(await closed).toContain('max retries per request');
+          await until(() => attempts() >= 3, 'retries run out');
+        } else {
+          subscriber.options.retryStrategy = () => 200;
+          await drop(proxy, subscriber);
+          expect(await outcome(unsubscribe())).toBe('Command timed out');
+        }
 
-      await bus.close();
-      await monitored();
-      const before = commands.length;
-      await proxy.stop();
-      await proxy.start();
-      await sleep(300);
-      await monitored();
+        await bus.close();
+        await monitored();
+        const before = commands.length;
+        await proxy.stop();
+        await proxy.start();
+        if (failure === 'flushed') {
+          await sleep(300);
+          expect(subscriber.status).toBe('end');
+        } else {
+          // The QUIT went with the flush: ioredis reconnects anyway (#204).
+          await until(() => subscriber.status === 'ready', 'ready');
+          await sleep(50);
+          await subscriber.ping();
+        }
+        await monitored();
 
-      expect(subscriber.status).toBe('end');
-      expect(commands.slice(before).filter((c) => c.endsWith(channel))).toEqual([]);
-      expect(await numsub(channel)).toBe(0);
-    } finally {
-      await bus.close();
-      await proxy.close();
-    }
-  });
+        expect(commands.slice(before).filter((c) => c.endsWith(channel))).toEqual([]);
+        expect(await numsub(channel)).toBe(0);
+      } finally {
+        await bus.close();
+        subscriber.disconnect();
+        await proxy.close();
+      }
+    },
+  );
 });

@@ -34,7 +34,13 @@ describe('redis bus room-close UNSUBSCRIBE that fails (#137)', () => {
       },
       quit: async () => 'OK' as const,
     });
-    const publisher = { publish: async () => 0, quit: async () => 'OK' as const };
+    const publisher = {
+      async publish(channel: string) {
+        calls.push(`publish ${channel}`);
+        return 0;
+      },
+      quit: async () => 'OK' as const,
+    };
     const bus = createRedisBusFromClients(publisher as never, subscriber as never);
     /** Emits 'ready' and returns what the bus sent on it. */
     const ready = async () => {
@@ -44,7 +50,7 @@ describe('redis bus room-close UNSUBSCRIBE that fails (#137)', () => {
       return [...calls];
     };
     const settle = (error?: Error) => waiting.splice(0).forEach((done) => done(error));
-    return { bus, calls, next, ready, settle };
+    return { bus, calls, next, ready, settle, subscriber };
   }
 
   /** Subscribes `board:1`, then closes it with an UNSUBSCRIBE that fails with `error`. */
@@ -116,10 +122,137 @@ describe('redis bus room-close UNSUBSCRIBE that fails (#137)', () => {
     expect(await ready()).toEqual(['unsubscribe board:1']);
   });
 
+  it('keeps the channel abandoned when its UNSUBSCRIBE fails while an overtaking SUBSCRIBE that then fails holds it', async () => {
+    // E.g. a reconnect attempt that is accepted, then closed: the close flushes the
+    // UNSUBSCRIBE while a new room waits for 'ready', then fails that wait. A SUBSCRIBE
+    // a drop interrupted may still be resent on the next 'ready'.
+    const { bus, next, ready, settle } = fakes();
+    const unsubscribe = await bus.subscribe('board:1', () => undefined);
+    next.unsubscribe = 'pending';
+    next.subscribe = 'pending';
+    const closing = unsubscribe();
+    const again = bus.subscribe('board:1', () => undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    settle(new Error('Connection is closed.'));
+    await expect(closing).rejects.toThrow('Connection is closed.');
+    await expect(again).rejects.toThrow('Connection is closed.');
+    next.unsubscribe = 'ok';
+    expect(await ready()).toEqual(['unsubscribe board:1']);
+  });
+
   it('leaves alone channels whose UNSUBSCRIBE went through', async () => {
     const { bus, ready } = fakes();
     const unsubscribe = await bus.subscribe('board:1', () => undefined);
     await unsubscribe();
     expect(await ready()).toEqual([]);
+  });
+});
+
+/** #137 AC5: a closed bus sends nothing, whatever ioredis does after its QUIT. */
+describe('redis bus after close (#137)', () => {
+  function fakes() {
+    const calls: string[] = [];
+    let unsubscribeFails = false;
+    let subscribeTimesOut = false;
+    const pending: (() => void)[] = [];
+    const subscriber = Object.assign(new EventEmitter(), {
+      status: 'ready',
+      subscribe(...channels: string[]) {
+        calls.push(`subscribe ${channels.join(' ')}`);
+        if (!subscribeTimesOut) return Promise.resolve(channels.length);
+        return new Promise<number>((_resolve, reject) =>
+          pending.push(() => reject(new Error('Command timed out'))),
+        );
+      },
+      async unsubscribe(channel: string) {
+        calls.push(`unsubscribe ${channel}`);
+        if (unsubscribeFails) throw new Error('Command timed out');
+        return 0;
+      },
+      quit: async () => 'OK' as const,
+    });
+    const publisher = {
+      async publish(channel: string) {
+        calls.push(`publish ${channel}`);
+        return 0;
+      },
+      quit: async () => 'OK' as const,
+    };
+    const bus = createRedisBusFromClients(publisher as never, subscriber as never);
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    return {
+      bus,
+      calls,
+      subscriber,
+      flush,
+      failUnsubscribe: () => (unsubscribeFails = true),
+      timeOutSubscribe: () => (subscribeTimesOut = true),
+      timeOut: () => pending.splice(0).forEach((reject) => reject()),
+    };
+  }
+
+  it('neither unsubscribes an abandoned channel nor resubscribes on a later ready', async () => {
+    const { bus, calls, subscriber, flush, failUnsubscribe } = fakes();
+    await bus.subscribe('board:held', () => undefined);
+    const unsubscribe = await bus.subscribe('board:gone', () => undefined);
+    failUnsubscribe();
+    await expect(unsubscribe()).rejects.toThrow('Command timed out');
+    subscriber.emit('close');
+    await bus.close();
+    calls.length = 0;
+    subscriber.emit('ready');
+    await flush();
+    expect(calls).toEqual([]);
+  });
+
+  it('stops retrying a resubscribe that timed out', async () => {
+    const { bus, calls, subscriber, flush, timeOutSubscribe, timeOut } = fakes();
+    await bus.subscribe('board:1', () => undefined);
+    timeOutSubscribe();
+    subscriber.emit('close');
+    subscriber.emit('ready');
+    await flush();
+    await bus.close();
+    calls.length = 0;
+    timeOut();
+    await flush();
+    expect(calls).toEqual([]);
+  });
+
+  it('does not undo a SUBSCRIBE that times out after close', async () => {
+    const { bus, calls, flush, timeOutSubscribe, timeOut } = fakes();
+    timeOutSubscribe();
+    const subscribed = bus.subscribe('board:1', () => undefined);
+    await flush();
+    await bus.close();
+    calls.length = 0;
+    timeOut();
+    await expect(subscribed).rejects.toThrow('Command timed out');
+    await flush();
+    expect(calls).toEqual([]);
+  });
+
+  it('sends no SUBSCRIBE for a room waiting on the connection when the bus closes', async () => {
+    const { bus, calls, subscriber, flush } = fakes();
+    subscriber.status = 'connecting';
+    const subscribed = bus.subscribe('board:1', () => undefined);
+    await bus.close();
+    subscriber.status = 'ready';
+    subscriber.emit('ready');
+    await expect(subscribed).rejects.toThrow('closed');
+    await flush();
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses SUBSCRIBE and PUBLISH once closed', async () => {
+    const { bus, calls } = fakes();
+    await bus.close();
+    await expect(bus.subscribe('board:1', () => undefined)).rejects.toThrow(
+      'redis subscriber is closed',
+    );
+    await expect(bus.publish('board:1', { origin: 'a', data: new Uint8Array() })).rejects.toThrow(
+      'bus is closed',
+    );
+    expect(calls).toEqual([]);
   });
 });
