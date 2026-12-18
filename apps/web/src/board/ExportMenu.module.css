@@ -6,6 +6,8 @@
 .trigger {
   height: 46px;
   font-size: 16px;
+  /* Snaps from disabled to ready when the board opens, rather than fading through grey. */
+  transition: filter 120ms ease;
 }
 
 .trigger:disabled {
