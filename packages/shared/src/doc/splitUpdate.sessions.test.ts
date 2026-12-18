@@ -205,6 +205,25 @@ describe('deletions that overflow a piece', () => {
   });
 });
 
+describe('deletions that overflow a piece, of what the piece replaces', () => {
+  it('go after the piece’s inserts, so the object keeps its prop', () => {
+    const server = new Y.Doc();
+    const [note = ''] = addNotes(server, [MAX_TEXT_LENGTH]);
+    const client = copyOf(server);
+    client.transact(() => {
+      const text = getObjectText(client, note);
+      for (let i = MAX_TEXT_LENGTH - 2; i >= 0; i -= 2) text?.delete(i, 1);
+      updateObject(client, note, { color: 'peach', x: 40 });
+    });
+
+    const pieces = splitStateAsUpdate(client, Y.encodeStateVector(server), { maxBytes: 8_192 });
+
+    expect(pieces.length).toBeGreaterThan(2);
+    applyAll(server, pieces);
+    expectSame(server, client);
+  });
+});
+
 describe('cost', () => {
   it('splits a 15 MB backlog from three sessions in well under the time it takes to send', () => {
     const server = new Y.Doc();
