@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { Redis } from 'ioredis';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { localRedisUrl } from '../test/redis';
 import { redisProxy, type TcpProxy } from '../test/tcp-proxy';
 import {
@@ -190,9 +190,40 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const frame = Buffer.concat([Buffer.from([1]), Buffer.from('x'), Buffer.from([7])]);
 
-  async function numsub(redis: Redis, channel: string): Promise<number> {
-    const [, count] = (await redis.call('pubsub', 'numsub', channel)) as [string, number];
+  let direct: Redis;
+  let monitor: Redis;
+  /** Channel → how many SUBSCRIBEs for it reached Redis, across every run. */
+  const subscribes = new Map<string, number>();
+  /** ECHO markers MONITOR has shown. */
+  const echoed = new Set<string>();
+
+  beforeAll(async () => {
+    direct = new Redis(redisUrl ?? '');
+    monitor = await new Redis(redisUrl ?? '').monitor();
+    monitor.on('monitor', (_time: string, args: string[]) => {
+      const command = args[0]?.toLowerCase();
+      if (command === 'echo') echoed.add(args[1] ?? '');
+      if (command !== 'subscribe') return;
+      for (const channel of args.slice(1))
+        subscribes.set(channel, (subscribes.get(channel) ?? 0) + 1);
+    });
+  });
+
+  afterAll(() => {
+    direct.disconnect();
+    monitor.disconnect();
+  });
+
+  async function numsub(channel: string): Promise<number> {
+    const [, count] = (await direct.call('pubsub', 'numsub', channel)) as [string, number];
     return count;
+  }
+
+  /** Waits until MONITOR has shown every command Redis ran before this call. */
+  async function monitored() {
+    const marker = randomUUID();
+    await direct.echo(marker);
+    while (!echoed.has(marker)) await sleep(5);
   }
 
   /**
@@ -201,7 +232,7 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
    * command timeout nearly always ends it before the retries run out; `retryMs` makes the
    * attempts that quick, so the retries run out first.
    */
-  async function run(direct: Redis, delayMs: number, retryMs?: number): Promise<string> {
+  async function run(delayMs: number, retryMs?: number): Promise<string> {
     const proxy = await redisProxy(redisUrl ?? '');
     const subscriber = createBusRedis(proxy.url, () => undefined);
     if (retryMs !== undefined) subscriber.options.retryStrategy = () => retryMs;
@@ -233,16 +264,23 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
       // A resent SUBSCRIBE, or the UNSUBSCRIBE behind a timed-out one, went out on
       // 'ready', so it has run once a PING sent after it is answered.
       await subscriber.ping();
+      await monitored();
 
-      expect(await numsub(direct, old), `old channel, ${result}`).toBe(1);
+      expect(await numsub(old), `old channel, ${result}`).toBe(1);
+      // The frozen first SUBSCRIBE never reached Redis: the drop destroyed it. So what
+      // reached Redis is ioredis's resend, plus the reconnect's resubscribe if it didn't
+      // leave the channel to that SUBSCRIBE (Redis would hide the second one in NUMSUB).
+      const sent = subscribes.get(fresh) ?? 0;
       if (result === 'subscribed') {
-        expect(await numsub(direct, fresh)).toBe(1);
+        expect(sent, 'SUBSCRIBEs that reached Redis').toBe(1);
+        expect(await numsub(fresh)).toBe(1);
         await direct.publish(fresh, frame);
         const deadline = Date.now() + 2_000;
         while (received === 0 && Date.now() < deadline) await sleep(10);
         expect(received).toBe(1);
       } else {
-        expect(await numsub(direct, fresh), result).toBe(0);
+        expect(sent, `SUBSCRIBEs that reached Redis, ${result}`).toBeLessThanOrEqual(1);
+        expect(await numsub(fresh), result).toBe(0);
       }
       return result;
     } finally {
@@ -253,7 +291,6 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
 
   it('ends subscribed and delivering, or not subscribed, for drops of 0 to 600 ms', async () => {
     const stderr = vi.spyOn(console, 'error');
-    const direct = new Redis(redisUrl ?? '');
     try {
       /** Outcomes of every delay, `RUNS_PER_DELAY` runs each, with these retries. */
       const outcomes = async (retryMs?: number) => {
@@ -261,7 +298,7 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
         // The runs of one delay together, the delays one after another: many runs at
         // once delay ioredis's reconnect timers against its command timeouts.
         for (const delay of DELAYS_MS) {
-          const runs = Array.from({ length: RUNS_PER_DELAY }, () => run(direct, delay, retryMs));
+          const runs = Array.from({ length: RUNS_PER_DELAY }, () => run(delay, retryMs));
           all.push(...(await Promise.all(runs)));
         }
         return all;
@@ -281,7 +318,6 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
       ).toBe(true);
       expect(stderr).not.toHaveBeenCalled();
     } finally {
-      direct.disconnect();
       stderr.mockRestore();
     }
   }, 20_000);
