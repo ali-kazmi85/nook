@@ -116,6 +116,9 @@ describe.skipIf(!databaseUrl || !redisUrl)('presence across instances on Redis (
   it('a joiner on a cold instance has the presence of participants on another before going Live', async () => {
     const { slug } = await board();
     const first = await instance();
+    // A third instance on the board keeps the first from being alone, so no catch-up
+    // carries its presence: only its welcome does.
+    await joined(await instance(), slug);
     const a = await joined(first, slug, ada);
     const bo = await joined(first, slug, {
       ...ada,

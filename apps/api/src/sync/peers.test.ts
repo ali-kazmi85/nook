@@ -202,7 +202,7 @@ describe('BoardPeers welcomes (#98)', () => {
 
     peers.welcomed('b');
     peers.welcomed('b');
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(done).toBe(false);
     peers.welcomed('c');
     await announced;
@@ -218,8 +218,7 @@ describe('BoardPeers welcomes (#98)', () => {
         return 3;
       }, LONG)
       .then(() => (done = true));
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(done).toBe(false);
     peers.welcomed('c');
     await announced;

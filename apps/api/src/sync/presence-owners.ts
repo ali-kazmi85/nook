@@ -134,11 +134,6 @@ export class PresenceOwners<S extends object> {
     return [...this.owners].filter(([, owner]) => isLocal(owner.source)).map(([id]) => id);
   }
 
-  clear(): void {
-    this.owners.clear();
-    this.held.clear();
-  }
-
   /** The claim held for `id`, unless it is older than `holdMs` (then it is dropped). */
   private heldClaim(id: number): (HeldClaim<S> & { at: number }) | null {
     const claim = this.held.get(id);

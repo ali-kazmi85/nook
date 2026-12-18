@@ -246,7 +246,6 @@ export class Room {
     this.replies.close();
     this.closed = true;
     this.peers.close();
-    this.presence.clear();
     clearTimeout(this.catchUpRetry);
     this.catchUpRetry = undefined;
     clearTimeout(this.recoverRetry);

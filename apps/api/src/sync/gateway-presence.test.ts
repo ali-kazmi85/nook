@@ -117,28 +117,36 @@ describe('presence across gateway instances (#98)', () => {
   }
 
   describe('a joiner on a cold instance', () => {
-    it("gets the other instance's presence before sync step 2, so before it goes Live", async () => {
-      const { store } = board();
-      const bus = createMemoryBus();
-      const first = await instance(store, { bus });
-      const second = await instance(store, { bus, peerReplyTimeoutMs: 5_000 });
-      const a = await joined(first.url, ada);
+    for (const busy of [false, true]) {
+      const peer = busy
+        ? 'a peer already publishing (welcome only)'
+        : 'a lone peer (welcome and catch-up)';
+      it(`gets ${peer}'s presence before sync step 2, so before it goes Live`, async () => {
+        const { store } = board();
+        const bus = createMemoryBus();
+        const first = await instance(store, { bus });
+        // With another instance on the board, the first one isn't alone, so only its
+        // welcome carries its presence to the newcomer: no catch-up does.
+        if (busy) await joined((await instance(store, { bus })).url);
+        const a = await joined(first.url, ada);
+        const second = await instance(store, { bus, peerReplyTimeoutMs: 5_000 });
 
-      const started = performance.now();
-      const joiner = await raw(second.url);
-      joiner.ws.send(syncStep1Frame(Y.encodeStateVector(new Y.Doc())));
-      await joiner.waitFor(1);
-      while (indexOf(joiner, isStep2) < 0) await joiner.waitFor(joiner.received.length + 1);
+        const started = performance.now();
+        const joiner = await raw(second.url);
+        joiner.ws.send(syncStep1Frame(Y.encodeStateVector(new Y.Doc())));
+        await joiner.waitFor(1);
+        while (indexOf(joiner, isStep2) < 0) await joiner.waitFor(joiner.received.length + 1);
 
-      const presenceAt = indexOf(joiner, carries(a.doc.clientID));
-      expect(presenceAt).toBeGreaterThanOrEqual(0);
-      expect(presenceAt).toBeLessThan(indexOf(joiner, isStep2));
-      // No wait for the reply timeout: the peer answered.
-      expect(performance.now() - started).toBeLessThan(1_000);
+        const presenceAt = indexOf(joiner, carries(a.doc.clientID));
+        expect(presenceAt).toBeGreaterThanOrEqual(0);
+        expect(presenceAt).toBeLessThan(indexOf(joiner, isStep2));
+        // No wait for the reply timeout: the peers answered.
+        expect(performance.now() - started).toBeLessThan(1_000);
 
-      const viaClient = await joined(second.url);
-      expect(viaClient.awareness.getStates().get(a.doc.clientID)).toEqual(ada);
-    });
+        const viaClient = await joined(second.url);
+        expect(viaClient.awareness.getStates().get(a.doc.clientID)).toEqual(ada);
+      });
+    }
 
     it('waits for no reply when no other instance serves the board', async () => {
       const { store } = board();
@@ -167,9 +175,13 @@ describe('presence across gateway instances (#98)', () => {
     it("waits for every instance's welcome even when one welcomes it twice", async () => {
       const { store, channel } = board();
       const hub = busHub();
-      // The real peer's welcome takes 300 ms to reach the newcomer.
+      // The real peer's presence (its welcome, and any catch-up) takes 300 ms to arrive.
       hub.link('second', {
-        delayMs: (data) => (decodeControlFrame(data)?.type === 'welcome' ? 300 : 0),
+        delayMs: (data) => {
+          const control = decodeControlFrame(data);
+          if (control?.type === 'welcome') return control.awareness ? 300 : 0;
+          return decodeFrame(data)?.type === 'awareness' ? 300 : 0;
+        },
       });
       const first = await instance(store, { bus: hub.view('first') });
       const a = await joined(first.url, ada);

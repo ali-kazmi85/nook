@@ -208,16 +208,6 @@ describe('PresenceOwners (#98)', () => {
     expect(h.owners.ownedRemotely(9)).toBe(false);
   });
 
-  it('forgets everything on clear', () => {
-    const h = new Harness();
-    h.admit(a, [entry(1, 1, state('Ada'))]);
-    h.admit('x', [entry(2, 1, state('X'))]);
-    h.owners.clear();
-    expect(h.owners.localIds()).toEqual([]);
-    expect(h.owners.ownedRemotely(2)).toBe(false);
-    expect(h.owners.release(1)).toBeNull();
-  });
-
   describe('validates every state, whoever sent it', () => {
     const cases: [string, string][] = [
       ['not JSON', '{name:'],
