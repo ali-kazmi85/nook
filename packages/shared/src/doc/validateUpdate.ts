@@ -7,6 +7,7 @@ import {
   MAX_TEXT_LENGTH,
 } from './limits';
 import { getObjectsMap, META_KEY, OBJECTS_KEY, parseObjectMap } from './read';
+import { hasSameInk, strokeInkBefore, type StrokeInk } from './strokeInk';
 
 export type DocUpdateError =
   | 'too-large'
@@ -60,8 +61,11 @@ export interface ApplyValidatedUpdateOptions {
 /**
  * Applies an inbound Yjs update to `doc` and checks the result (ADR-007): message
  * size, root types, the shape of every object the update touches, object count and
- * board size. The gateway calls this on its cached live doc per board, so it never
- * rebuilds the board for each message.
+ * board size. It also refuses, as `invalid-object`, any change to the points or
+ * pressure of a stroke that was in `doc` before the update (ADR-002), however the
+ * update makes it: a set of the prop, or the stroke's map replaced under its id.
+ * The gateway calls this on its cached live doc per board, so it never rebuilds the
+ * board for each message.
  *
  * **If the result is not ok, `doc` may already contain the rejected update and must
  * be discarded.** An update that depends on state `doc` doesn't have is rejected as
@@ -78,10 +82,16 @@ export function applyValidatedUpdate(
   const meta = doc.getMap<unknown>(META_KEY);
   const countBefore = objects.size;
   const touched = new Set<string>();
-  const observer = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+  // Only the strokes this update touches are read, never the whole board.
+  const strokesBefore = new Map<string, StrokeInk>();
+  const observer = (events: Y.YEvent<Y.AbstractType<unknown>>[], transaction: Y.Transaction) => {
     for (const event of events) {
       if (event.target === objects) event.changes.keys.forEach((_, id) => touched.add(id));
       else touched.add(String(event.path[0]));
+    }
+    for (const id of touched) {
+      const ink = strokeInkBefore(objects, id, transaction);
+      if (ink !== null) strokesBefore.set(id, ink);
     }
   };
   objects.observeDeep(observer);
@@ -108,6 +118,10 @@ export function applyValidatedUpdate(
     if (map !== undefined && !parseObjectMap(id, map)) {
       return { ok: false, reason: objectError(map) };
     }
+  }
+  for (const [id, ink] of strokesBefore) {
+    const map = objects.get(id);
+    if (map !== undefined && !hasSameInk(ink, map)) return { ok: false, reason: 'invalid-object' };
   }
   if (![...meta.values()].every(isMetaValue)) return { ok: false, reason: 'invalid-meta' };
 
