@@ -71,12 +71,17 @@ describe('local API server: test gateway limits (#96)', () => {
     [{ E2E_WS_CONNECTIONS_PER_MINUTE: '0' }, 'E2E_WS_CONNECTIONS_PER_MINUTE must be an integer'],
     [{ E2E_WS_SOCKETS_PER_IP: '64', VERCEL: '1' }, 'must not be set on Vercel'],
   ])('refuses to start on %j', async (env, message) => {
-    server = startServer(env);
-    const [code] = (await once(server, 'exit')) as [number | null];
+    const started = startServer(env);
+    server = started;
+    const outcome = await Promise.race([
+      once(started, 'close').then(() => 'exited'),
+      listeningPort(started).then(() => 'listening'),
+    ]);
 
-    expect(code).not.toBe(0);
-    expect(server.output()).toContain(message);
-    expect(server.output()).not.toContain('api_listening');
+    expect(outcome).toBe('exited');
+    expect(started.exitCode).not.toBe(0);
+    expect(started.output()).toContain(message);
+    expect(started.output()).not.toContain('api_listening');
   });
 
   /** One IP past the production limits, and still held to the raised ones. */
