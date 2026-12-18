@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coversAny, parseUnicodeRange } from './fontFaces';
+import { coversAny, parseUnicodeRange, resolveFontUrl } from './fontFaces';
 
 describe('parseUnicodeRange', () => {
   it('reads single code points, ranges and wildcards', () => {
@@ -28,5 +28,35 @@ describe('coversAny', () => {
 
   it('reads astral characters as one code point', () => {
     expect(coversAny([[0x1f600, 0x1f600]], '😀')).toBe(true);
+  });
+});
+
+describe('resolveFontUrl', () => {
+  const page = 'https://nook.example/b/design-sync';
+
+  it('resolves a relative url() against its stylesheet', () => {
+    expect(resolveFontUrl('./files/inter.woff2', 'https://nook.example/assets/x.css', page)).toBe(
+      'https://nook.example/assets/files/inter.woff2',
+    );
+    expect(resolveFontUrl('inter.woff2', 'https://nook.example/assets/x.css', page)).toBe(
+      'https://nook.example/assets/inter.woff2',
+    );
+  });
+
+  it('resolves an inline sheet’s relative url() against the page', () => {
+    expect(resolveFontUrl('inter.woff2', null, page)).toBe('https://nook.example/b/inter.woff2');
+  });
+
+  it('leaves absolute and data: URLs as they are', () => {
+    const sheet = 'https://nook.example/assets/x.css';
+    expect(resolveFontUrl('/assets/inter-abc.woff2', sheet, page)).toBe(
+      'https://nook.example/assets/inter-abc.woff2',
+    );
+    expect(resolveFontUrl('https://cdn.example/inter.woff2', sheet, page)).toBe(
+      'https://cdn.example/inter.woff2',
+    );
+    expect(resolveFontUrl('data:font/woff2;base64,AAAA', sheet, page)).toBe(
+      'data:font/woff2;base64,AAAA',
+    );
   });
 });

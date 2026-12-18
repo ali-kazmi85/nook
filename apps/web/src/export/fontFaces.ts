@@ -30,8 +30,17 @@ export function coversAny(ranges: readonly [number, number][], text: string): bo
 }
 
 interface FaceSource {
+  /** The font file's URL, absolute or `data:`. */
   url: string;
   unicodeRange: string;
+}
+
+/**
+ * A `url()` from a stylesheet, as CSS resolves it: against the stylesheet's own URL,
+ * or the document's for an inline sheet (no `href`).
+ */
+export function resolveFontUrl(url: string, sheetHref: string | null, baseURI: string): string {
+  return new URL(url, sheetHref ?? baseURI).href;
 }
 
 function unquote(value: string): string {
@@ -53,7 +62,10 @@ function pageFaces(): FaceSource[] {
       if (unquote(rule.style.getPropertyValue('font-family')) !== EMBEDDED_FAMILY) continue;
       const url = /url\((["']?)(.+?)\1\)/.exec(rule.style.getPropertyValue('src'))?.[2];
       if (!url) continue;
-      faces.push({ url, unicodeRange: rule.style.getPropertyValue('unicode-range') });
+      faces.push({
+        url: resolveFontUrl(url, sheet.href, document.baseURI),
+        unicodeRange: rule.style.getPropertyValue('unicode-range'),
+      });
     }
   }
   return faces;
@@ -70,7 +82,7 @@ function base64(bytes: Uint8Array): string {
 /** The font file as a `data:` URL. One already inlined by the build is used as it is. */
 async function dataUrl(url: string): Promise<string> {
   if (url.startsWith('data:')) return url;
-  const response = await fetch(new URL(url, document.baseURI));
+  const response = await fetch(url);
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
   return `data:font/woff2;base64,${base64(new Uint8Array(await response.arrayBuffer()))}`;
 }

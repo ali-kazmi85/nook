@@ -4,7 +4,8 @@ import { arrowheadPoints } from '@/canvas/arrowhead';
 import { inkHex } from '@/canvas/inkHex';
 import type { TextStyle } from '@/canvas/objectStyle';
 import { strokeOutline } from '@/canvas/strokeOutline';
-import { boardSvg, escapeXml, type TextLayout } from './svg';
+import { boardSvg, escapeXml, NOTE_SHADOW_MARGIN, type TextLayout } from './svg';
+import { NOTE_SHADOW } from '@/canvas/objectStyle';
 
 const base = { z: 'a0', rotation: 0 } as const;
 const frame = { x: -100, y: -50, width: 800, height: 600 };
@@ -151,7 +152,9 @@ describe('boardSvg', () => {
   it('uses the canvas colors, corners and dashes', () => {
     const svg = svgOf(every);
     expect(svg).toContain(`fill="${noteColors.peach}"`);
-    expect(svg).toContain(`rx="2" fill="${noteColors.peach}" filter="url(#nook-note-shadow)"`);
+    expect(svg).toContain(
+      `rx="2" fill="${noteColors.peach}" filter="url(#nook-note-shadow-200x200)"`,
+    );
     expect(svg).toMatch(
       new RegExp(
         `<rect width="210" height="76" rx="12" fill="${coreColors.surface}" stroke="${coreColors.ink}" stroke-width="2"/>`,
@@ -225,9 +228,38 @@ describe('boardSvg', () => {
       "@font-face{font-family:'Inter Variable';src:url(data:font/woff2;base64,AAAA)}",
     );
     expect(svg).toContain(
-      `<defs><style>@font-face{font-family:'Inter Variable';src:url(data:font/woff2;base64,AAAA)}</style><filter id="nook-note-shadow"`,
+      `<defs><style>@font-face{font-family:'Inter Variable';src:url(data:font/woff2;base64,AAAA)}</style><filter id="nook-note-shadow-200x200"`,
     );
     expect(svgOf(every.slice(1))).not.toContain('<defs>');
+  });
+
+  it('never clips a note’s shadow, whatever the note’s size', () => {
+    // The shadow reaches its offset plus 3σ (σ = blur / 2) past the note.
+    const reach = Math.abs(NOTE_SHADOW.offsetY) + (3 * NOTE_SHADOW.blur) / 2;
+    expect(NOTE_SHADOW_MARGIN).toBeGreaterThanOrEqual(reach);
+    const sizes: [number, number][] = [
+      [1, 1],
+      [200, 200],
+      [40, 3000],
+      [90_000, 30],
+      [120.5, 80.25],
+    ];
+    const svg = svgOf(sizes.map(([w, h], i) => note('', { id: `n${i}`, w, h })));
+    for (const [w, h] of sizes) {
+      const id = `nook-note-shadow-${w}x${h}`.replace(/\./g, '_');
+      expect(svg).toContain(`filter="url(#${id})"`);
+      const region = new RegExp(
+        `<filter id="${id}" filterUnits="userSpaceOnUse" x="([-\\d.]+)" y="([-\\d.]+)" width="([\\d.]+)" height="([\\d.]+)">`,
+      ).exec(svg);
+      const [x, y, width, height] = (region?.slice(1) ?? []).map(Number);
+      expect(x).toBeLessThanOrEqual(-reach);
+      expect(y).toBeLessThanOrEqual(-reach);
+      expect((x ?? 0) + (width ?? 0)).toBeGreaterThanOrEqual(w + reach);
+      expect((y ?? 0) + (height ?? 0)).toBeGreaterThanOrEqual(h + reach);
+    }
+    // Notes of one size share a filter.
+    const twins = svgOf([note('', { id: 'a' }), note('', { id: 'b', x: 400 })]);
+    expect(twins.match(/<filter /g)).toHaveLength(1);
   });
 
   it('leaves out empty text', () => {

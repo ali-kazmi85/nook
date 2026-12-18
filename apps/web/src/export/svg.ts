@@ -44,7 +44,18 @@ export interface SvgOptions {
   fontFaces: string;
 }
 
-const SHADOW_ID = 'nook-note-shadow';
+/** Konva's shadow blur is about twice an SVG blur's standard deviation. */
+const SHADOW_DEVIATION = NOTE_SHADOW.blur / 2;
+/** How far a note's shadow can reach past it on any side: its offset plus 3σ of blur. */
+export const NOTE_SHADOW_MARGIN = Math.ceil(Math.abs(NOTE_SHADOW.offsetY) + 3 * SHADOW_DEVIATION);
+
+/**
+ * One shadow filter per note size, its region the note plus the shadow's reach in the
+ * note's own units, so no note's shadow is clipped however small, tall or wide it is.
+ */
+function shadowId(object: BoardObjectOf<'sticky'>): string {
+  return `nook-note-shadow-${num(object.w)}x${num(object.h)}`.replace(/\./g, '_');
+}
 
 // XML 1.0 can't hold these at all, escaped or not: C0 controls other than tab, newline
 // and carriage return, unpaired surrogates, and U+FFFE/U+FFFF.
@@ -119,7 +130,7 @@ function sticky(object: BoardObjectOf<'sticky'>, options: SvgOptions): string {
     height: object.h,
     rx: NOTE_RADIUS,
     fill: noteColors[object.color],
-    filter: `url(#${SHADOW_ID})`,
+    filter: `url(#${shadowId(object)})`,
   });
   return `<rect${note}/>${text(noteText(object), options)}`;
 }
@@ -185,19 +196,29 @@ function objectSvg(object: BoardObject, options: SvgOptions): string {
 function defs(objects: readonly BoardObject[], fontFaces: string): string {
   const parts: string[] = [];
   if (fontFaces !== '') parts.push(`<style>${escapeXml(fontFaces)}</style>`);
-  if (objects.some((object) => object.type === 'sticky')) {
-    // Konva's shadow blur is about twice an SVG blur's standard deviation.
-    const shadow = attrs({
-      dx: 0,
-      dy: NOTE_SHADOW.offsetY,
-      stdDeviation: NOTE_SHADOW.blur / 2,
-      'flood-color': NOTE_SHADOW.color,
-      'flood-opacity': NOTE_SHADOW.opacity,
+  const shadow = attrs({
+    dx: 0,
+    dy: NOTE_SHADOW.offsetY,
+    stdDeviation: SHADOW_DEVIATION,
+    'flood-color': NOTE_SHADOW.color,
+    'flood-opacity': NOTE_SHADOW.opacity,
+  });
+  const filters = new Map<string, string>();
+  for (const object of objects) {
+    if (object.type !== 'sticky') continue;
+    const id = shadowId(object);
+    if (filters.has(id)) continue;
+    const region = attrs({
+      id,
+      filterUnits: 'userSpaceOnUse',
+      x: -NOTE_SHADOW_MARGIN,
+      y: -NOTE_SHADOW_MARGIN,
+      width: object.w + 2 * NOTE_SHADOW_MARGIN,
+      height: object.h + 2 * NOTE_SHADOW_MARGIN,
     });
-    parts.push(
-      `<filter id="${SHADOW_ID}" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow${shadow}/></filter>`,
-    );
+    filters.set(id, `<filter${region}><feDropShadow${shadow}/></filter>`);
   }
+  parts.push(...filters.values());
   return parts.length > 0 ? `<defs>${parts.join('')}</defs>` : '';
 }
 

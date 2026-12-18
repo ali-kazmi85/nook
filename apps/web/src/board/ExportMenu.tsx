@@ -10,6 +10,15 @@ import styles from './ExportMenu.module.css';
 
 const ICON = { size: 16, strokeWidth: 1.75 } as const;
 const EMPTY_NOTE = 'Nothing to export yet: the board is empty.';
+/** Waits for the next paint, or 100 ms where there is none (a hidden tab draws no frames). */
+const PAINT_TIMEOUT_MS = 100;
+
+function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve));
+    setTimeout(resolve, PAINT_TIMEOUT_MS);
+  });
+}
 
 export interface ExportMenuProps {
   doc: Y.Doc;
@@ -28,6 +37,8 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   const [open, setOpen] = useState(false);
   const [transparent, setTransparent] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Set at once, unlike `busy`, so a second click in the same frame can't start another.
+  const running = useRef(false);
   const empty = useBoardIsEmpty(doc);
   const toast = useToast();
   const root = useRef<HTMLDivElement>(null);
@@ -76,16 +87,19 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
   }
 
   function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key !== 'ArrowDown' || disabled) return;
+    if (event.key !== 'ArrowDown' || disabled || busy) return;
     event.preventDefault();
     setOpen(true);
   }
 
   async function choose(format: ExportFormat) {
-    if (unavailable) return;
+    if (empty || running.current) return;
+    running.current = true;
     close(true);
     setBusy(true);
     try {
+      // Drawing a big board holds the main thread: show "Exporting…" before it starts.
+      await nextPaint();
       const { exportBoard } = await import('@/export/exportBoard');
       const done = await exportBoard(doc, slug, format, {
         transparent: format === 'png' && transparent,
@@ -96,6 +110,7 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
         tone: 'error',
       });
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
@@ -112,10 +127,13 @@ export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) 
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-busy={busy || undefined}
-        onClick={() => setOpen((was) => !was)}
+        aria-disabled={busy || undefined}
+        onClick={() => {
+          if (!busy) setOpen((was) => !was);
+        }}
         onKeyDown={onTriggerKeyDown}
       >
-        Export
+        {busy ? 'Exporting…' : 'Export'}
       </Button>
       {open && (
         <div className={styles.popup}>

@@ -107,6 +107,38 @@ test('the Export menu offers the whole board as PNG or SVG, by pointer and keybo
   expect(downloads).toEqual([]);
 });
 
+test('while an export runs, the button says so and starts no second one', async ({ page }) => {
+  await openBoard(page, 'export-busy');
+  await seed(page, [rect(100, 100, 200, 100)]);
+  // Hold the export code back, so the export stays in progress until released.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/assets/exportBoard-*.js', async (route) => {
+    await held;
+    await route.continue();
+  });
+  const downloads: string[] = [];
+  page.on('download', (download) => downloads.push(download.suggestedFilename()));
+
+  await exportButton(page).click();
+  await exportItem(page, 'PNG').click();
+  await expect(exportButton(page)).toHaveText('Exporting…');
+  await expect(exportButton(page)).toHaveAttribute('aria-busy', 'true');
+  await expect(exportButton(page)).toHaveAttribute('aria-disabled', 'true');
+  // A second go can't even open the menu until the first is done.
+  await exportButton(page).click({ force: true });
+  await expect(exportMenu(page)).toHaveCount(0);
+  await exportButton(page).press('ArrowDown');
+  await expect(exportMenu(page)).toHaveCount(0);
+
+  const download = page.waitForEvent('download');
+  release();
+  await download;
+  await expect(exportButton(page)).toHaveText('Export');
+  await expect(exportButton(page)).not.toHaveAttribute('aria-busy');
+  expect(downloads).toEqual([await todaysName(page, 'export-busy', 'png')]);
+});
+
 test('PNG: the content bounds plus 32 px of paper, at 2×, named after the board and today', async ({
   page,
 }) => {
@@ -131,15 +163,15 @@ test('PNG: every object, at negative coordinates and off-screen, wherever the vi
   page,
 }) => {
   await openBoard(page, 'export-everything');
-  await seed(page, [note(-700, -500, { color: 'sky' }), note(2600, 1800)]);
+  await seed(page, [note(-700, -500, { color: 'sky' }), note(1400, 900)]);
   await page.getByRole('button', { name: 'Zoom in' }).click();
   await page.getByRole('button', { name: 'Zoom in' }).click();
 
-  // Bounds -700..2800 × -500..2000; the frame starts at (-732, -532).
+  // Bounds -700..1600 × -500..1100; the frame starts at (-732, -532).
   const png = await exportAs(page, 'PNG');
-  expect(pngDimensions(png.data)).toEqual({ width: (3500 + 64) * 2, height: (2500 + 64) * 2 });
+  expect(pngDimensions(png.data)).toEqual({ width: (2300 + 64) * 2, height: (1600 + 64) * 2 });
   const px = (x: number, y: number): [number, number] => [(x + 732) * 2, (y + 532) * 2];
-  const { points } = await readPng(page, png.data, [px(-600, -400), px(2700, 1900), [1, 1]]);
+  const { points } = await readPng(page, png.data, [px(-600, -400), px(1500, 1000), [1, 1]]);
   expect(points).toEqual([noteColors.sky, noteColors.butter, PAPER]);
 });
 
@@ -152,12 +184,32 @@ test('PNG: a board wider than 8k pixels at 2× is scaled down evenly to 8192 px'
   // The frame is 10064 × 2064 units: 2× would be 20128 px wide.
   const png = await exportAs(page, 'PNG');
   const scale = 8192 / 10_064;
-  expect(pngDimensions(png.data)).toEqual({ width: 8192, height: Math.round(2064 * scale) });
+  expect(pngDimensions(png.data)).toEqual({ width: 8192, height: Math.floor(2064 * scale) });
   const px = (x: number, y: number): [number, number] => [
     Math.round((x + 32) * scale),
     Math.round((y + 32) * scale),
   ];
   const { points } = await readPng(page, png.data, [px(100, 1000), px(9900, 1000), [8190, 5]]);
+  expect(points).toEqual([SURFACE, SURFACE, PAPER]);
+});
+
+test('PNG: a large, squarish board is scaled down evenly to 16 megapixels (iOS’s canvas limit)', async ({
+  page,
+}) => {
+  await openBoard(page, 'export-area-cap');
+  await seed(page, [rect(0, 0, 3500, 2500)]);
+
+  // The frame is 3564 × 2564 units: 2× would be 36.6 megapixels.
+  const png = await exportAs(page, 'PNG');
+  const scale = Math.sqrt(16_000_000 / (3564 * 2564));
+  const size = pngDimensions(png.data);
+  expect(size).toEqual({ width: Math.floor(3564 * scale), height: Math.floor(2564 * scale) });
+  expect(size.width * size.height).toBeLessThanOrEqual(16_000_000);
+  const px = (x: number, y: number): [number, number] => [
+    Math.round((x + 32) * scale),
+    Math.round((y + 32) * scale),
+  ];
+  const { points } = await readPng(page, png.data, [px(100, 100), px(3400, 2400), [3, 3]]);
   expect(points).toEqual([SURFACE, SURFACE, PAPER]);
 });
 

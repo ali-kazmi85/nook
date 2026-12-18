@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { EXPORT_PADDING, exportFileName, exportFrame, MAX_PNG_SIDE, pngSize } from './frame';
+import {
+  EXPORT_PADDING,
+  exportFileName,
+  exportFrame,
+  MAX_PNG_PIXELS,
+  MAX_PNG_SIDE,
+  pngSize,
+} from './frame';
 
 describe('exportFrame', () => {
   it('pads the content bounds by 32 on every side', () => {
@@ -31,7 +38,12 @@ describe('exportFrame', () => {
 });
 
 describe('pngSize', () => {
-  it('is twice the frame', () => {
+  const within = (size: { width: number; height: number }) => {
+    expect(Math.max(size.width, size.height)).toBeLessThanOrEqual(MAX_PNG_SIDE);
+    expect(size.width * size.height).toBeLessThanOrEqual(MAX_PNG_PIXELS);
+  };
+
+  it('is exactly twice a small frame', () => {
     expect(pngSize({ x: -10, y: 0, width: 264, height: 164 })).toEqual({
       scale: 2,
       width: 528,
@@ -39,7 +51,7 @@ describe('pngSize', () => {
     });
   });
 
-  it('stays at 2× up to the cap exactly', () => {
+  it('stays at 2× with the long side exactly on the side cap', () => {
     expect(pngSize({ x: 0, y: 0, width: MAX_PNG_SIDE / 2, height: 100 })).toEqual({
       scale: 2,
       width: MAX_PNG_SIDE,
@@ -47,17 +59,59 @@ describe('pngSize', () => {
     });
   });
 
-  it('scales down evenly when a side would pass 8192 px, keeping the aspect ratio', () => {
+  it('stays at 2× with the area exactly on the area cap', () => {
+    // 2000 × 2000 units are 4000 × 4000 px at 2×: 16,000,000, right on the cap.
+    expect(pngSize({ x: 0, y: 0, width: 2000, height: 2000 })).toEqual({
+      scale: 2,
+      width: 4000,
+      height: 4000,
+    });
+    expect(MAX_PNG_PIXELS).toBe(4000 * 4000);
+  });
+
+  it('scales a wide frame down evenly to the side cap, keeping the aspect ratio', () => {
     const size = pngSize({ x: 0, y: 0, width: 10_064, height: 2064 });
-    expect(size.width).toBe(MAX_PNG_SIDE);
-    expect(size.height).toBe(Math.round(2064 * (MAX_PNG_SIDE / 10_064)));
     expect(size.scale).toBeCloseTo(MAX_PNG_SIDE / 10_064, 12);
+    expect(size).toMatchObject({
+      width: MAX_PNG_SIDE,
+      height: Math.floor(2064 * (MAX_PNG_SIDE / 10_064)),
+    });
+    within(size);
   });
 
   it('caps the taller side too', () => {
     const size = pngSize({ x: 0, y: 0, width: 3000, height: 50_000 });
-    expect(size.height).toBe(MAX_PNG_SIDE);
-    expect(size.width).toBe(Math.round(3000 * (MAX_PNG_SIDE / 50_000)));
+    expect(size).toMatchObject({
+      width: Math.floor(3000 * (MAX_PNG_SIDE / 50_000)),
+      height: MAX_PNG_SIDE,
+    });
+    within(size);
+  });
+
+  it('scales a large, squarish frame down evenly to the area cap', () => {
+    const size = pngSize({ x: 0, y: 0, width: 3564, height: 2564 });
+    const scale = Math.sqrt(MAX_PNG_PIXELS / (3564 * 2564));
+    expect(size.scale).toBeCloseTo(scale, 12);
+    expect(size).toMatchObject({
+      width: Math.floor(3564 * scale),
+      height: Math.floor(2564 * scale),
+    });
+    expect(size.width).toBeLessThan(MAX_PNG_SIDE);
+    within(size);
+    // Rounding down loses at most a pixel a side.
+    expect(size.width * size.height).toBeGreaterThan(MAX_PNG_PIXELS - size.width - size.height);
+  });
+
+  it('obeys both caps whatever the frame', () => {
+    for (const [width, height] of [
+      [8191, 8191],
+      [4097, 4097],
+      [100_000, 99_999],
+      [4096, 1],
+      [12_345, 6789],
+    ] as const) {
+      within(pngSize({ x: 0, y: 0, width, height }));
+    }
   });
 
   it('is never less than a pixel', () => {

@@ -10,6 +10,10 @@
   transition: filter 120ms ease;
 }
 
+.trigger[aria-busy] {
+  cursor: progress;
+}
+
 .trigger:disabled {
   background: var(--line);
   color: var(--muted-ink);

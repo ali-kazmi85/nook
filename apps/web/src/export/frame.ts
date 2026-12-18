@@ -6,8 +6,12 @@ export const EXPORT_PADDING = 32;
 export const PNG_SCALE = 2;
 /** The longest a PNG side may be, in pixels ("8k"). */
 export const MAX_PNG_SIDE = 8192;
+/**
+ * The most pixels a PNG may have: just under iOS Safari's canvas limit (16,777,216,
+ * 4096²), past which it can't encode the canvas at all.
+ */
+export const MAX_PNG_PIXELS = 16_000_000;
 
-/** The exported area in world units: whole units, so it maps to whole pixels. */
 export interface ExportFrame {
   x: number;
   y: number;
@@ -35,12 +39,19 @@ export interface PngSize {
 }
 
 /**
- * The PNG's size: the frame at {@link PNG_SCALE}, or, when either side would pass
- * {@link MAX_PNG_SIDE}, scaled down evenly so the longer side is exactly that.
+ * The PNG's size: the frame at {@link PNG_SCALE}, or, when that would pass
+ * {@link MAX_PNG_SIDE} on a side or {@link MAX_PNG_PIXELS} in all, scaled down evenly
+ * until it fits both. Scaled-down sides round down, so rounding never breaks a cap.
  */
 export function pngSize(frame: ExportFrame): PngSize {
-  const scale = Math.min(PNG_SCALE, MAX_PNG_SIDE / Math.max(frame.width, frame.height));
-  const side = (length: number) => Math.min(MAX_PNG_SIDE, Math.max(1, Math.round(length * scale)));
+  const scale = Math.min(
+    PNG_SCALE,
+    MAX_PNG_SIDE / Math.max(frame.width, frame.height),
+    Math.sqrt(MAX_PNG_PIXELS / (frame.width * frame.height)),
+  );
+  // The epsilon keeps a side that lands exactly on a cap (8192) from flooring to 8191.
+  const side = (length: number) =>
+    Math.max(1, scale === PNG_SCALE ? length * scale : Math.floor(length * scale + 1e-9));
   return { scale, width: side(frame.width), height: side(frame.height) };
 }
 
