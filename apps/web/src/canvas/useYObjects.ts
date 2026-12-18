@@ -19,3 +19,9 @@ export function useYObjects(doc: Y.Doc): readonly BoardObject[] {
   const store = storeFor(doc);
   return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }
+
+/** Whether the board has no objects. Re-renders only when that changes. */
+export function useBoardIsEmpty(doc: Y.Doc): boolean {
+  const store = storeFor(doc);
+  return useSyncExternalStore(store.subscribe, () => store.getSnapshot().length === 0);
+}
