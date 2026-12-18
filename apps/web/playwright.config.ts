@@ -1,16 +1,16 @@
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
-import { browserHeaders, remoteBaseUrl } from './e2e/remote';
+import { localUrl } from './e2e/localUrl';
+import { browserHeaders, deployedBaseUrl, remoteBaseUrl, smokeBaseUrl } from './e2e/remote';
 
 const isCI = Boolean(process.env.CI);
 
-/**
- * A URL from the shell only if it points at this machine (CI's service containers,
- * local Docker); otherwise empty. Never a hosted Neon or Upstash URL.
- */
-function localUrl(url: string | undefined): string {
-  if (!url) return '';
-  return ['localhost', '127.0.0.1'].includes(new URL(url).hostname) ? url : '';
-}
+/** The acceptance suite (#26): one spec per PRD acceptance criterion, AC-01 … AC-09. */
+const acceptanceSpecs = /(^|\/)acceptance\/ac-0\d-[\w-]+\.spec\.ts$/;
+/** The acceptance specs that need no local server or database (not AC-06, AC-09). */
+const deployableSpecs = /(^|\/)acceptance\/ac-0[1234578]-[\w-]+\.spec\.ts$/;
+/** The ones the production smoke runs: creation, joining, live drawing and presence. */
+const smokeSpecs = /(^|\/)acceptance\/ac-0[1245]-[\w-]+\.spec\.ts$/;
+
 const apiPort = 8788;
 const webPort = 4173;
 
@@ -48,18 +48,28 @@ const localProjects: PlaywrightTestConfig['projects'] = [
   {
     name: 'chromium',
     use: { ...devices['Desktop Chrome'] },
-    testIgnore: /\.(perf|webkit|gateway)\.spec\.ts$/,
+    testIgnore: [/\.(perf|webkit|gateway)\.spec\.ts$/, acceptanceSpecs],
   },
   // Safari's own pinch events (gesture*), which only WebKit has.
   { name: 'webkit', use: { ...devices['Desktop Safari'] }, testMatch: /\.webkit\.spec\.ts$/ },
-  // Tests that open many sockets to the real gateway (limits, XSS, CSP; #24) run one at
-  // a time after the rest, so they stay inside its per-IP limits (16 open sockets, 60
-  // connections a minute) alongside realtime.spec.ts.
+  // The acceptance suite: several participants a test, all sockets from this machine,
+  // so one test at a time after the rest (realtime.spec.ts among them), inside the
+  // gateway's per-IP limits (16 open sockets, 60 connections a minute).
+  // `pnpm test:e2e --project acceptance --no-deps` runs it alone.
+  {
+    name: 'acceptance',
+    use: { ...devices['Desktop Chrome'] },
+    testMatch: acceptanceSpecs,
+    dependencies: ['chromium', 'webkit'],
+    workers: 1,
+  },
+  // Tests that open many sockets to the real gateway (limits, XSS, CSP; #24) also run
+  // one at a time, after the acceptance suite, for the same reason.
   {
     name: 'gateway',
     use: { ...devices['Desktop Chrome'] },
     testMatch: /(?<!\.webkit)\.gateway\.spec\.ts$/,
-    dependencies: ['chromium', 'webkit'],
+    dependencies: ['acceptance'],
     workers: 1,
   },
   {
@@ -74,22 +84,40 @@ const localProjects: PlaywrightTestConfig['projects'] = [
     name: 'perf',
     use: { ...devices['Desktop Chrome'] },
     testMatch: /\.perf\.spec\.ts$/,
-    dependencies: ['chromium', 'webkit', 'gateway', 'gateway-webkit'],
+    dependencies: ['chromium', 'webkit', 'acceptance', 'gateway', 'gateway-webkit'],
     workers: 1,
   },
 ];
 
 /**
- * A deployed build (`E2E_BASE_URL`, `e2e/remote.ts`): the realtime suite only, since
- * the others need test hooks a deployed build doesn't have.
+ * A preview deployment (`E2E_BASE_URL`, `e2e/remote.ts`): the realtime suite and the
+ * acceptance specs that need no local server, since the others need test hooks a
+ * deployed build doesn't have. One test at a time, for the gateway's per-IP limits.
  */
 const remoteProjects: PlaywrightTestConfig['projects'] = [
   {
     name: 'chromium',
     use: { ...devices['Desktop Chrome'], extraHTTPHeaders: browserHeaders },
-    testMatch: /(^|\/)realtime\.spec\.ts$/,
+    testMatch: [/(^|\/)realtime\.spec\.ts$/, deployableSpecs],
+    workers: 1,
   },
 ];
+
+/**
+ * The production smoke (`pnpm smoke:prod`, `NOOK_SMOKE`): four acceptance specs, one
+ * test at a time, each on its fixed board. A retry tells a blip from a broken deploy.
+ */
+const smokeProjects: PlaywrightTestConfig['projects'] = [
+  {
+    name: 'smoke',
+    use: { ...devices['Desktop Chrome'], extraHTTPHeaders: browserHeaders },
+    testMatch: smokeSpecs,
+    workers: 1,
+    retries: 1,
+  },
+];
+
+const deployedProjects = smokeBaseUrl ? smokeProjects : remoteProjects;
 
 export default defineConfig({
   testDir: './e2e',
@@ -98,13 +126,15 @@ export default defineConfig({
   retries: isCI ? 1 : 0,
   reporter: isCI ? [['github'], ['html', { open: 'never' }]] : 'list',
   // A deployment is farther away than localhost: allow for the round trips.
-  ...(remoteBaseUrl ? { expect: { timeout: 15_000 } } : {}),
+  ...(deployedBaseUrl ? { expect: { timeout: 15_000 } } : {}),
   use: {
-    baseURL: remoteBaseUrl ?? `http://localhost:${webPort}`,
+    baseURL: deployedBaseUrl ?? `http://localhost:${webPort}`,
     trace: 'retain-on-failure',
   },
-  projects: remoteBaseUrl ? remoteProjects : localProjects,
-  // A deployed build must say it is a preview before any board is created there.
+  projects: deployedBaseUrl ? deployedProjects : localProjects,
+  // A preview must say it is one before any board is created there; production must
+  // be up, and serving the deploy under test, before the smoke starts.
   ...(remoteBaseUrl ? { globalSetup: './e2e/remoteTarget.ts' } : {}),
-  webServer: remoteBaseUrl ? [] : localServers,
+  ...(smokeBaseUrl ? { globalSetup: './e2e/acceptance/smokeTarget.ts' } : {}),
+  webServer: deployedBaseUrl ? [] : localServers,
 });

@@ -1,19 +1,23 @@
 import { randomUUID } from 'node:crypto';
+import { getObjectsSorted, type BoardObject } from '@nook/shared';
 import pg from 'pg';
 import * as Y from 'yjs';
-import { remoteBaseUrl, requestHeaders } from './remote';
+import { localUrl } from './localUrl';
+import { deployedBaseUrl, remoteBaseUrl, requestHeaders, smokeBaseUrl } from './remote';
 
 /**
  * Tests against the real gateway need a board in a real database: a local, migrated
  * `DATABASE_URL` (CI provides one). Never a hosted database.
  */
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = localUrl(process.env.DATABASE_URL);
 
-export const hasLocalDb =
-  !!databaseUrl && ['localhost', '127.0.0.1'].includes(new URL(databaseUrl).hostname);
+export const hasLocalDb = databaseUrl !== '';
 
-/** Whether `createBoard` can make boards: in a local database or a deployed build's. */
-export const canCreateBoards = hasLocalDb || remoteBaseUrl !== undefined;
+/**
+ * Whether the realtime specs have boards: from a local database or a deployed build's
+ * (fresh ones from `createBoard`; the smoke's fixed ones from `acceptanceBoard`).
+ */
+export const canCreateBoards = hasLocalDb || deployedBaseUrl !== undefined;
 
 export const NO_DB_REASON = 'needs a local, migrated DATABASE_URL (CI provides one)';
 
@@ -22,15 +26,11 @@ export const NO_DB_REASON = 'needs a local, migrated DATABASE_URL (CI provides o
  * database, or, against a deployed build, created through its boards API.
  */
 export async function createBoard(): Promise<string> {
+  // Production is never given a fresh board: its smoke reuses fixed ones.
+  if (smokeBaseUrl) throw new Error('the production smoke only uses its fixed smoke-* boards');
   const slug = `e2e-${randomUUID().slice(0, 8)}`;
   if (remoteBaseUrl) {
-    const response = await fetch(new URL('/api/boards', remoteBaseUrl), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...requestHeaders },
-      body: JSON.stringify({ name: slug }),
-      // A redirect here means protection or routing went wrong: report it, don't follow.
-      redirect: 'manual',
-    });
+    const response = await postBoard(remoteBaseUrl, slug);
     if (response.status !== 201) throw new Error(`creating ${slug}: HTTP ${response.status}`);
     return slug;
   }
@@ -42,6 +42,22 @@ export async function createBoard(): Promise<string> {
     await client.end();
   }
   return slug;
+}
+
+/** Asks a deployed build's boards API to create (or join) the board named `name`. */
+export function postBoard(baseUrl: string, name: string): Promise<Response> {
+  return fetch(new URL('/api/boards', baseUrl), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...requestHeaders },
+    body: JSON.stringify({ name }),
+    // A redirect here means protection or routing went wrong: report it, don't follow.
+    redirect: 'manual',
+  });
+}
+
+/** The board's objects as stored in the local database, back to front. */
+export async function storedObjects(slug: string): Promise<BoardObject[]> {
+  return getObjectsSorted(await storedBoard(slug));
 }
 
 /** A client for the local database only; never a hosted one. */

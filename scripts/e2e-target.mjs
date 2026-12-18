@@ -37,6 +37,23 @@ export function e2eTarget(url) {
   );
 }
 
+/** Production's URL: where the production smoke runs unless told otherwise. */
+export const PRODUCTION_URL = `https://${PRODUCTION_HOSTS[0]}`;
+
+/**
+ * Where the production smoke (`pnpm smoke:prod`, #26) runs: `SMOKE_BASE_URL`, or
+ * production when that is unset. Unlike `e2eTarget`, production is allowed: the smoke
+ * specs only ever use their own fixed `smoke-*` boards. Plain http only for this
+ * machine, to try the smoke on a local stack.
+ * @param {string | undefined} url
+ * @returns {URL}
+ */
+export function smokeTarget(url) {
+  const target = new URL(url || PRODUCTION_URL);
+  if (target.protocol === 'https:' || LOCAL_HOSTS.includes(target.hostname)) return target;
+  throw new Error(`SMOKE_BASE_URL must be https or localhost, not ${url}`);
+}
+
 /**
  * Checks the environment the target reports on `/api/health` (`environment`). This
  * machine may be anything but production; a Vercel deployment must say `preview`, so

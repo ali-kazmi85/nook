@@ -3,7 +3,9 @@ import {
   browserBypassHeaders,
   checkTargetEnvironment,
   e2eTarget,
+  PRODUCTION_URL,
   requestBypassHeaders,
+  smokeTarget,
 } from './e2e-target.mjs';
 
 describe('realtime e2e target (E2E_BASE_URL)', () => {
@@ -71,5 +73,26 @@ describe('the environment a target reports on /api/health', () => {
       expect(() => checkTargetEnvironment(local, environment)).not.toThrow();
     }
     expect(() => checkTargetEnvironment(local, 'production')).toThrow(/reports environment/);
+  });
+});
+
+describe('production smoke target (SMOKE_BASE_URL)', () => {
+  it('is production when unset or empty', () => {
+    expect(PRODUCTION_URL).toBe('https://nook-dun-five.vercel.app');
+    expect(smokeTarget(undefined).href).toBe(`${PRODUCTION_URL}/`);
+    expect(smokeTarget('').href).toBe(`${PRODUCTION_URL}/`);
+  });
+
+  it.each([
+    'https://nook-dun-five.vercel.app',
+    'https://nook-8z9wvlotq-ali-kazmi-s-projects.vercel.app',
+    'http://localhost:4173',
+    'http://127.0.0.1:4173',
+  ])('accepts https or this machine: %s', (url) => {
+    expect(smokeTarget(url).href).toBe(new URL(url).href);
+  });
+
+  it('refuses plain http anywhere else', () => {
+    expect(() => smokeTarget('http://nook-dun-five.vercel.app')).toThrow(/https or localhost/);
   });
 });
