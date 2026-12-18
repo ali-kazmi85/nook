@@ -90,7 +90,10 @@ describe('run lock', { timeout: 30_000 }, () => {
     const second = await lock(repo, 'take', '--session', me);
     expect(second.code).toBe(1);
     expect(second.out).toContain(`is held by PID ${parent}`);
-    expect(second.out).toContain('node scripts/run-lock.mjs release --force');
+    expect(second.out).toContain('a coordinator never removes the lock');
+    expect(second.out).toContain(
+      'A human can remove it, once that session is closed or idle: node scripts/run-lock.mjs release --force',
+    );
     expect(await lock(repo, 'release', '--session', me)).toEqual({
       code: 0,
       out: 'run lock: not held by this session\n',

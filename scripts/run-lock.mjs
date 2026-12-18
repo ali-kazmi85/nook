@@ -8,7 +8,7 @@
 //
 //   node scripts/run-lock.mjs take --session <pid>     take it (again, for the same session)
 //   node scripts/run-lock.mjs release --session <pid>  give it back if that session holds it
-//   node scripts/run-lock.mjs release --force          remove it, whoever holds it (a human,
+//   node scripts/run-lock.mjs release --force          remove it, whoever holds it (only a human,
 //                                                      for a session that is open but idle)
 //   node scripts/run-lock.mjs status                   print who holds it
 // Exit codes: 0 done, 1 another live session holds it, 2 a usage or git error.
@@ -104,8 +104,9 @@ async function run(args) {
       code: 1,
       out:
         `${/** @type {Error} */ (error).message}: another coordinator session is running the ` +
-        `factory in this checkout, and only one may. If that session is done, or isn't running ` +
-        `/next-task, remove the lock with: node scripts/run-lock.mjs release --force`,
+        `factory in this checkout, and only one may. Stop here; a coordinator never removes ` +
+        `the lock. A human can remove it, once that session is closed or idle: ` +
+        `node scripts/run-lock.mjs release --force`,
     };
   }
   return { code: 0, out: `run lock: taken by ${who(holder)}${stale}` };
