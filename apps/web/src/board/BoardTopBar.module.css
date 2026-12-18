@@ -1,4 +1,7 @@
 .bar {
+  position: relative;
+  /* Above the board, so the export menu opens over the canvas and its tool rail. */
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -87,17 +90,6 @@
 .start .phoneStatus,
 .start .phoneCount {
   display: none;
-}
-
-.export {
-  height: 46px;
-  font-size: 16px;
-}
-
-.export:disabled {
-  background: var(--line);
-  color: var(--muted-ink);
-  opacity: 1;
 }
 
 @media (max-width: 1080px) {

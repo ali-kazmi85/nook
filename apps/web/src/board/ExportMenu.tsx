@@ -1,0 +1,168 @@
+import { Check, ChevronDown } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import type * as Y from 'yjs';
+import { Button } from '@/components/Button';
+import { useToast } from '@/components/toaster';
+import { useBoardIsEmpty } from '@/canvas/useYObjects';
+import { rovingTarget } from '@/tools/rovingFocus';
+import type { ExportFormat } from '@/export/exportBoard';
+import styles from './ExportMenu.module.css';
+
+const ICON = { size: 16, strokeWidth: 1.75 } as const;
+const EMPTY_NOTE = 'Nothing to export yet: the board is empty.';
+
+export interface ExportMenuProps {
+  doc: Y.Doc;
+  slug: string;
+  /** The board isn't open (yet): no exporting. */
+  disabled: boolean;
+  className?: string | undefined;
+}
+
+/**
+ * The top bar's "Export ▾" menu (PRD 4.6): the whole board as a PNG or an SVG, and
+ * whether the PNG leaves the paper background out. On an empty board the two formats
+ * are disabled, with a note saying why. The export code loads on first use.
+ */
+export function ExportMenu({ doc, slug, disabled, className }: ExportMenuProps) {
+  const [open, setOpen] = useState(false);
+  const [transparent, setTransparent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const empty = useBoardIsEmpty(doc);
+  const toast = useToast();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const noteId = useId();
+  const unavailable = empty || busy;
+
+  const items = () => [
+    ...(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []),
+  ];
+
+  useEffect(() => {
+    if (!open) return;
+    items()[0]?.focus();
+    // A press anywhere outside closes the menu.
+    const onPointerDown = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [open]);
+
+  function close(refocus: boolean) {
+    setOpen(false);
+    if (refocus) trigger.current?.focus();
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close(true);
+      return;
+    }
+    if (event.key === 'Tab') {
+      close(false);
+      return;
+    }
+    const list = items();
+    const current = list.indexOf(document.activeElement as HTMLElement);
+    const next = rovingTarget(event.key, current, list.length);
+    if (next === null) return;
+    event.preventDefault();
+    list[next]?.focus();
+  }
+
+  function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key !== 'ArrowDown' || disabled) return;
+    event.preventDefault();
+    setOpen(true);
+  }
+
+  async function choose(format: ExportFormat) {
+    if (unavailable) return;
+    close(true);
+    setBusy(true);
+    try {
+      const { exportBoard } = await import('@/export/exportBoard');
+      const done = await exportBoard(doc, slug, format, {
+        transparent: format === 'png' && transparent,
+      });
+      if (!done) toast.show(EMPTY_NOTE);
+    } catch {
+      toast.show(`Couldn’t export the board as ${format.toUpperCase()}. Try again.`, {
+        tone: 'error',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div ref={root} className={`${styles.root} ${className ?? ''}`}>
+      <Button
+        ref={trigger}
+        variant="dark"
+        className={styles.trigger}
+        trailingIcon={<ChevronDown {...ICON} />}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-busy={busy || undefined}
+        onClick={() => setOpen((was) => !was)}
+        onKeyDown={onTriggerKeyDown}
+      >
+        Export
+      </Button>
+      {open && (
+        <div className={styles.popup}>
+          <div
+            ref={menu}
+            id={menuId}
+            role="menu"
+            aria-label="Export"
+            aria-describedby={empty ? noteId : undefined}
+            className={styles.menu}
+            onKeyDown={onMenuKeyDown}
+          >
+            {(['png', 'svg'] as const).map((format) => (
+              <button
+                key={format}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className={styles.item}
+                aria-disabled={unavailable || undefined}
+                onClick={() => void choose(format)}
+              >
+                {format.toUpperCase()} (whole board)
+              </button>
+            ))}
+            <div role="separator" className={styles.separator} />
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              tabIndex={-1}
+              aria-checked={transparent}
+              className={styles.item}
+              onClick={() => setTransparent((was) => !was)}
+            >
+              <span className={styles.check} aria-hidden="true">
+                {transparent && <Check {...ICON} size={14} />}
+              </span>
+              Transparent PNG background
+            </button>
+          </div>
+          {empty && (
+            <p id={noteId} className={styles.note}>
+              {EMPTY_NOTE}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

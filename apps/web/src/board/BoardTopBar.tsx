@@ -1,10 +1,12 @@
 import type { ConnectionStatus } from '@nook/shared';
-import { ChevronDown, Link, LockOpen } from 'lucide-react';
+import { Link, LockOpen } from 'lucide-react';
+import type * as Y from 'yjs';
 import { AvatarCount } from '@/components/AvatarCount';
 import { AvatarStack, type Participant } from '@/components/AvatarStack';
 import { Button } from '@/components/Button';
 import { Logo } from '@/components/Logo';
 import { StatusDot, StatusPill } from '@/components/StatusPill';
+import { ExportMenu } from './ExportMenu';
 import { useCopyBoardLink } from './useCopyBoardLink';
 import styles from './BoardTopBar.module.css';
 
@@ -16,10 +18,21 @@ export interface BoardTopBarProps {
   /** The connection status, when the board syncs (RT-10). */
   status?: ConnectionStatus | null;
   participants: readonly Participant[];
+  /** The board's doc, which exports read. */
+  doc: Y.Doc;
+  /** Whether the board is open, so it can be exported. */
+  exportable: boolean;
 }
 
 /** The board's top bar (02-board-active.png): brand, title, sharing, presence, export. */
-export function BoardTopBar({ slug, title, status, participants }: BoardTopBarProps) {
+export function BoardTopBar({
+  slug,
+  title,
+  status,
+  participants,
+  doc,
+  exportable,
+}: BoardTopBarProps) {
   const copyLink = useCopyBoardLink(slug);
 
   return (
@@ -53,14 +66,7 @@ export function BoardTopBar({ slug, title, status, participants }: BoardTopBarPr
       <div className={styles.end}>
         {status && <StatusPill status={status} />}
         {participants.length > 0 && <AvatarStack participants={participants} />}
-        <Button
-          variant="dark"
-          className={styles.export}
-          trailingIcon={<ChevronDown {...ICON} size={16} />}
-          disabled
-        >
-          Export
-        </Button>
+        <ExportMenu doc={doc} slug={slug} disabled={!exportable} className={styles.export} />
       </div>
     </header>
   );
