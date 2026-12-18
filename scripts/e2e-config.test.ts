@@ -11,17 +11,29 @@ type WebServer = {
   wait?: { stdout?: RegExp };
 };
 
+/**
+ * Every variable the config (and `e2e/remote.ts`, which it imports) reads. Each is
+ * pinned to `env`, unset unless given, so the runner's own (CI sets `CI`,
+ * `DATABASE_URL` and `REDIS_URL`) can't change what a test sees.
+ */
+const CONFIG_ENV = [
+  'E2E_BASE_URL',
+  'NOOK_SMOKE',
+  'SMOKE_BASE_URL',
+  'SMOKE_BOARD_SUFFIX',
+  'VERCEL_AUTOMATION_BYPASS_SECRET',
+  'E2E_WEB_PORT',
+  'E2E_API_PORT',
+  'E2E_OUT_DIR',
+  'CI',
+  'E2E_REUSE',
+  'DATABASE_URL',
+  'REDIS_URL',
+];
+
 /** The local Playwright config (`apps/web/playwright.config.ts`) as loaded under `env`. */
 async function loadConfig(env: Record<string, string>): Promise<PlaywrightTestConfig> {
-  for (const name of [
-    'E2E_BASE_URL',
-    'NOOK_SMOKE',
-    'E2E_WEB_PORT',
-    'E2E_API_PORT',
-    'E2E_OUT_DIR',
-    'CI',
-    'E2E_REUSE',
-  ]) {
+  for (const name of CONFIG_ENV) {
     vi.stubEnv(name, env[name]);
   }
   vi.resetModules();
@@ -170,6 +182,22 @@ describe("Playwright config: local servers are only ever this run's own (#167)",
       });
     },
   );
+
+  it('in CI passes its local database and Redis URLs to the API, as before', async () => {
+    const { api } = entries(
+      await loadConfig({
+        ...ports,
+        CI: 'true',
+        DATABASE_URL: 'postgres://nook:nook@localhost:5432/nook',
+        REDIS_URL: 'redis://localhost:6379',
+      }),
+    );
+    expect(api.env).toEqual({
+      API_PORT: '21671',
+      REDIS_URL: 'redis://localhost:6379',
+      DATABASE_URL: 'postgres://nook:nook@localhost:5432/nook',
+    });
+  });
 
   it('has no local servers for a deployed target', async () => {
     const config = await loadConfig({ E2E_BASE_URL: 'http://localhost:21679' });

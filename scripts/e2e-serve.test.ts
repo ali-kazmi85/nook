@@ -281,14 +281,15 @@ describe('pnpm test:e2e with a foreign server on its port (#167)', () => {
       for (const dir of [outDir, `${outDir}-results`])
         rmSync(dir, { recursive: true, force: true });
     });
+    // A local run against local servers, whatever the runner sets: in CI the guard is
+    // off, `E2E_REUSE=1` turns it off, and a deployed target has no local servers.
+    const unset = new Set(['CI', 'E2E_REUSE', 'E2E_BASE_URL', 'NOOK_SMOKE']);
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !unset.has(name))),
       E2E_WEB_PORT: String(webPort),
       E2E_API_PORT: String(apiPort),
       E2E_OUT_DIR: outDir,
     };
-    // A local run: in CI the guard is off and Playwright refuses on its own.
-    delete env.CI;
     const run = spawn('pnpm', ['test:e2e', '--project', 'chromium'], {
       cwd: fileURLToPath(new URL('..', import.meta.url)),
       env,
