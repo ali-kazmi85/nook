@@ -5,9 +5,11 @@
 //   E2E_SERVE_URL      the URL that answers once it is up
 //   E2E_SERVE_COMMAND  the shell command that starts it
 // It exits 1 without starting the server if the port already answers on 127.0.0.1 or
-// ::1, and stops the server and exits 1 if, once the URL answers, a process outside
-// its own process tree listens on the port. Otherwise it prints `readyLine(name)` and runs
-// until the server exits, with the server's exit code.
+// ::1. While the server starts, after every poll of its URL, and if it exits early, it
+// checks who listens on the port: any process outside its own process tree, whatever
+// that process answers (or doesn't), makes it stop its server and exit 1 with an error
+// naming that process. Otherwise, once the URL answers, it prints `readyLine(name)` and
+// runs until the server exits, with the server's exit code.
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -56,7 +58,7 @@ async function stopAll(pids) {
   for (let waited = 0; waited < 5000 && alive.some((pid) => signal(pid, 0)); waited += 100) {
     await sleep(100);
   }
-  for (const pid of alive) signal(pid, 'SIGKILL');
+  for (const pid of alive) if (signal(pid, 0)) signal(pid, 'SIGKILL');
 }
 
 /** This process's descendants: the server's shell, pnpm, and the server itself. */
@@ -100,18 +102,27 @@ async function main() {
     process.once(signal, () => void ownDescendants().then(stopAll));
   }
 
-  while (!serverExited && !(await answers(url))) await sleep(200);
-  if (serverExited) return exited;
-
-  const foreign = await foreignListeners(port, process.pid);
-  if (foreign === undefined) {
-    console.error(
-      `e2e-serve: lsof or ps is missing, so whether every server on ${port} is this run's own is unchecked`,
-    );
-  } else if (foreign.length) {
-    console.error(foreignServerMessage({ name, port, listeners: foreign }));
-    await stopAll(await ownDescendants());
-    return 1;
+  // One check, after each poll and after an early exit: a server of ours that crashed
+  // on bind, or a URL that never answers, still ends with the holder's name.
+  let warned = false;
+  for (;;) {
+    // Read before the check, so the check that follows an early exit runs after it.
+    const exitedBefore = serverExited;
+    const answered = !exitedBefore && (await answers(url));
+    const foreign = await foreignListeners(port, process.pid);
+    if (foreign === undefined && !warned) {
+      warned = true;
+      console.error(
+        `e2e-serve: lsof or ps is missing or timed out, so whether every server on ${port} is this run's own is unchecked`,
+      );
+    } else if (foreign?.length) {
+      console.error(foreignServerMessage({ name, port, listeners: foreign }));
+      await stopAll(await ownDescendants());
+      return 1;
+    }
+    if (exitedBefore) return exited;
+    if (answered) break;
+    await sleep(200);
   }
   console.log(readyLine(name));
   return exited;

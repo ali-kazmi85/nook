@@ -44,7 +44,7 @@ export async function listeningHosts(port, { hosts = LOOPBACK_HOSTS, timeoutMs =
 }
 
 /**
- * Runs a command, resolving its stdout, or `undefined` if it can't run at all.
+ * Runs a command, resolving its stdout, or `undefined` if it is missing or timed out.
  * A non-zero exit still resolves its stdout: `lsof` exits 1 when nothing matches.
  * @param {string} file
  * @param {string[]} args
