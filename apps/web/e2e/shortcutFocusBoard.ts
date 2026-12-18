@@ -192,7 +192,7 @@ export const boardRing = (page: Page) =>
     return ring.content === 'none' ? 'none' : `${ring.outlineStyle} ${ring.outlineColor}`;
   });
 
-const RING = 'solid rgb(176, 80, 44)';
+export const RING = 'solid rgb(176, 80, 44)';
 
 /**
  * The ring shows whenever focus reached the board by a key (Tab, Shift+Tab, Escape),
