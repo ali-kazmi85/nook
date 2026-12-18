@@ -8,7 +8,7 @@ export interface GatewayIpLimits {
   connectionsPerMinute: number;
 }
 
-export const TEST_LIMIT_MAX = 10_000;
+const TEST_LIMIT_MAX = 10_000;
 
 const limit = z
   .string()
