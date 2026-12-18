@@ -1,14 +1,7 @@
-import { coreColors, participantColors, type Drawing, type InkColor } from '@nook/shared';
+import type { Drawing, InkColor } from '@nook/shared';
 import { Line } from 'react-konva';
+import { inkHex } from './inkHex';
 import { cachedStrokeOutline, strokeOutline } from './strokeOutline';
-
-/** Ink colors from the design tokens (sage and blue are the participant greens and blues). */
-export const inkHex: Record<InkColor, string> = {
-  ink: coreColors.ink,
-  clay: coreColors.clay,
-  sage: participantColors[1],
-  blue: participantColors[2],
-};
 
 /** No hit graph or extra stroke pass: interaction is DOM-driven (`useToolPointer`). */
 export const fast = { listening: false, perfectDrawEnabled: false } as const;

@@ -84,7 +84,14 @@ export function BoardPage({ slug }: { slug: string }) {
   return (
     <div className={styles.page}>
       <div className={joined ? styles.shell : `${styles.shell} ${styles.blurred}`} inert={!joined}>
-        <BoardTopBar slug={slug} title={title} status={status} participants={participants} />
+        <BoardTopBar
+          slug={slug}
+          title={title}
+          status={status}
+          participants={participants}
+          doc={doc}
+          exportable={open}
+        />
         <main
           ref={canvas}
           className={styles.canvas}

@@ -186,7 +186,7 @@ test('a name already given in this tab skips the join card', async ({ page }) =>
   await expect(page.getByRole('group', { name: 'Just you so far: Lena' })).toBeVisible();
 });
 
-test('the top bar shows the brand, sharing note and export placeholder', async ({ page }) => {
+test('the top bar shows the brand, sharing note and export menu', async ({ page }) => {
   await mockLookup(page, { displayName: 'design-sync' });
   await openAsJoined(page, '/b/design-sync');
 
@@ -196,7 +196,7 @@ test('the top bar shows the brand, sharing note and export placeholder', async (
   await expect(boardTitle(page)).toHaveCSS('font-family', /Fraunces/);
   await expect(bar.getByRole('button', { name: 'Copy link' })).toBeVisible();
   await expect(bar.getByText('Open to anyone with the name')).toBeVisible();
-  await expect(bar.getByRole('button', { name: 'Export' })).toBeDisabled();
+  await expect(bar.getByRole('button', { name: 'Export' })).toBeEnabled();
 });
 
 test('Copy link puts the full board URL on the clipboard', async ({ page, context, baseURL }) => {

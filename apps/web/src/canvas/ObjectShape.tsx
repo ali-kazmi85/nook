@@ -2,19 +2,27 @@ import { coreColors, noteColors, type BoardObject, type BoardObjectOf } from '@n
 import { memo } from 'react';
 import { Ellipse, Group, Line, Rect, Text } from 'react-konva';
 import { arrowheadPoints } from './arrowhead';
+import { inkHex } from './inkHex';
 import { coarsePoints } from './lod';
-import { fast, inkHex, StrokeShape } from './StrokeShape';
-import { LABEL_FONT_SIZE, LABEL_LINE_HEIGHT, LABEL_PADDING, TEXT_LINE_HEIGHT } from './textMetrics';
+import {
+  labelText,
+  NOTE_RADIUS,
+  NOTE_SHADOW,
+  noteText,
+  SEGMENT_DASH,
+  SHAPE_DASH,
+  SHAPE_RADIUS,
+  SHAPE_STROKE,
+  shapeColors,
+  textObjectText,
+} from './objectStyle';
+import { fast, StrokeShape } from './StrokeShape';
 
-const UI_FONT = 'Inter Variable, system-ui, sans-serif';
 /** The font notes are drawn in, as a CSS font shorthand for `document.fonts`. */
 export const NOTE_FONT = "400 16px 'Inter Variable'";
-const NOTE_PADDING = 20;
-const SHAPE_STROKE = 2;
-/** Dash patterns measured from 02-board-active.png: the "Reconnect" box and its arrow. */
-const SHAPE_DASH = [5, 4];
-const SEGMENT_DASH = [6, 5];
 const SOLID: number[] = [];
+const SHAPE_DASH_PATTERN = [...SHAPE_DASH];
+const SEGMENT_DASH_PATTERN = [...SEGMENT_DASH];
 
 interface StickyProps {
   object: BoardObjectOf<'sticky'>;
@@ -45,70 +53,27 @@ function Sticky({ object, detail, editing, textKey }: StickyProps) {
         width={object.w}
         height={object.h}
         fill={noteColors[object.color]}
-        cornerRadius={2}
-        shadowColor={coreColors.ink}
-        shadowOpacity={0.1}
-        shadowBlur={12}
-        shadowOffsetY={4}
+        cornerRadius={NOTE_RADIUS}
+        shadowColor={NOTE_SHADOW.color}
+        shadowOpacity={NOTE_SHADOW.opacity}
+        shadowBlur={NOTE_SHADOW.blur}
+        shadowOffsetY={NOTE_SHADOW.offsetY}
         shadowForStrokeEnabled={false}
         {...fast}
       />
-      {!editing && (
-        <Text
-          key={textKey}
-          x={NOTE_PADDING}
-          y={NOTE_PADDING}
-          width={Math.max(object.w - NOTE_PADDING * 2, 1)}
-          height={Math.max(object.h - NOTE_PADDING * 2, 1)}
-          text={object.text}
-          fontFamily={UI_FONT}
-          fontSize={object.fontSize}
-          lineHeight={1.4}
-          fill={coreColors.ink}
-          ellipsis
-          {...fast}
-        />
-      )}
+      {!editing && <Text key={textKey} {...noteText(object)} {...fast} />}
     </Group>
   );
 }
 
-/**
- * Outline and label colors of a box shape. A dashed shape in ink is drawn in muted ink,
- * like the "Reconnect" box in 02-board-active.png, which reads as tentative.
- */
-function shapeColors(object: BoardObjectOf<'rect' | 'ellipse'>) {
-  return {
-    outline: object.dashed && object.color === 'ink' ? coreColors.mutedInk : inkHex[object.color],
-    label: object.dashed ? coreColors.mutedInk : coreColors.ink,
-  };
-}
-
 interface LabelProps {
   object: BoardObjectOf<'rect' | 'ellipse'>;
-  color: string;
   textKey: number;
 }
 
-function Label({ object, color, textKey }: LabelProps) {
+function Label({ object, textKey }: LabelProps) {
   if (object.text === '') return null;
-  return (
-    <Text
-      key={textKey}
-      width={object.w}
-      height={object.h}
-      text={object.text}
-      align="center"
-      verticalAlign="middle"
-      fontFamily={UI_FONT}
-      fontSize={LABEL_FONT_SIZE}
-      fontStyle="500"
-      lineHeight={LABEL_LINE_HEIGHT}
-      fill={color}
-      padding={LABEL_PADDING}
-      {...fast}
-    />
-  );
+  return <Text key={textKey} {...labelText(object)} {...fast} />;
 }
 
 interface ShapeProps {
@@ -120,11 +85,10 @@ interface ShapeProps {
 }
 
 function Shape({ object, detail, editing, textKey }: ShapeProps) {
-  const colors = shapeColors(object);
   const outline = {
-    stroke: colors.outline,
+    stroke: shapeColors(object).outline,
     strokeWidth: SHAPE_STROKE,
-    dash: object.dashed ? SHAPE_DASH : SOLID,
+    dash: object.dashed ? SHAPE_DASH_PATTERN : SOLID,
     fill: coreColors.surface,
     ...fast,
   };
@@ -132,7 +96,7 @@ function Shape({ object, detail, editing, textKey }: ShapeProps) {
     // Zoomed out the label isn't drawn, so the outline alone needs no group.
     const placed = { x: object.x, y: object.y, rotation: object.rotation, ...outline };
     return object.type === 'rect' ? (
-      <Rect width={object.w} height={object.h} cornerRadius={12} {...placed} />
+      <Rect width={object.w} height={object.h} cornerRadius={SHAPE_RADIUS} {...placed} />
     ) : (
       <Ellipse
         radiusX={object.w / 2}
@@ -146,7 +110,7 @@ function Shape({ object, detail, editing, textKey }: ShapeProps) {
   return (
     <Group x={object.x} y={object.y} rotation={object.rotation} {...fast}>
       {object.type === 'rect' ? (
-        <Rect width={object.w} height={object.h} cornerRadius={12} {...outline} />
+        <Rect width={object.w} height={object.h} cornerRadius={SHAPE_RADIUS} {...outline} />
       ) : (
         <Ellipse
           x={object.w / 2}
@@ -156,7 +120,7 @@ function Shape({ object, detail, editing, textKey }: ShapeProps) {
           {...outline}
         />
       )}
-      {!editing && <Label object={object} color={colors.label} textKey={textKey} />}
+      {!editing && <Label object={object} textKey={textKey} />}
     </Group>
   );
 }
@@ -170,7 +134,7 @@ function Segment({ object }: { object: BoardObjectOf<'line' | 'arrow'> }) {
     ...fast,
   } as const;
   const placed = { x: object.x, y: object.y, rotation: object.rotation };
-  const dash = object.dashed ? SEGMENT_DASH : SOLID;
+  const dash = object.dashed ? SEGMENT_DASH_PATTERN : SOLID;
   if (object.type === 'line')
     return <Line {...placed} points={object.points} dash={dash} {...stroke} />;
   // Open chevrons, solid even on a dashed arrow, as in 02-board-active.png.
@@ -214,15 +178,10 @@ function ObjectShapeImpl({ object, detail, editing = false, textKey = 0 }: Objec
       return (
         <Text
           key={textKey}
+          {...textObjectText(object)}
           x={object.x}
           y={object.y}
           rotation={object.rotation}
-          width={object.w}
-          text={object.text}
-          fontFamily={UI_FONT}
-          fontSize={object.fontSize}
-          lineHeight={TEXT_LINE_HEIGHT}
-          fill={inkHex[object.color]}
           {...fast}
         />
       );
