@@ -84,6 +84,17 @@ describe('local API server: test gateway limits (#96)', () => {
     expect(started.output()).not.toContain('api_listening');
   });
 
+  /** Opens a socket that stays open, or says why the server refused it. */
+  async function open(url: string): Promise<string> {
+    return connect(url).then(
+      (client) => {
+        clients.push(client);
+        return 'open';
+      },
+      (error: Error) => error.message,
+    );
+  }
+
   /** One IP past the production limits, and still held to the raised ones. */
   async function raisedLimits(database: string, redis?: string) {
     const db = createDb(database);
@@ -102,13 +113,16 @@ describe('local API server: test gateway limits (#96)', () => {
     );
 
     // 18 open sockets: more than the production 16.
-    for (let i = 0; i < 18; i++) clients.push(await connect(`${base}/${slug}`));
+    for (let i = 0; i < 18; i++) expect(await open(`${base}/${slug}`)).toBe('open');
     // 80 connections in all within the minute: more than the production 60.
     for (let i = 0; i < 62; i++) {
       await expect(connect(`${base}/no-such-board`)).rejects.toThrow('404');
     }
     // The raised socket limit still holds: 20 open at most.
-    clients.push(await connect(`${base}/${slug}`), await connect(`${base}/${slug}`));
+    expect([await open(`${base}/${slug}`), await open(`${base}/${slug}`)]).toEqual([
+      'open',
+      'open',
+    ]);
     await expect(connect(`${base}/${slug}`)).rejects.toThrow('429');
   }
 
