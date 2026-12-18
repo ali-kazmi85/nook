@@ -21,8 +21,8 @@ interface DeleteRange {
 interface Entry {
   client: number;
   struct: Struct;
-  /** What is written for `struct`: itself, or a stand-in (`standIn`). */
-  written: Struct;
+  /** What is written for `struct`, covering its clocks in order (`standIn`). */
+  written: Struct[];
   offset: number;
   bytes: number;
   piece: number;
@@ -126,40 +126,75 @@ function split(
 }
 
 /**
- * What to write for `struct`. An object's prop value that was replaced later has lost
- * its content to Yjs's garbage collection (`ContentDeleted`), so sent as is it would
- * leave the object without that prop until the piece with the new value. It is sent
- * holding the prop's current value instead, and deleted with that value's piece
- * (`assignDeletes`), so every doc ends up the same: deleted content isn't kept.
+ * What to write for `struct`, as structs covering its clocks in order. An object's
+ * prop value that was replaced later has lost its content to Yjs's garbage collection
+ * (`ContentDeleted`), so sent as is it would leave the object without that prop until
+ * the piece with the new value. Values replaced one after another by one client merge
+ * into one such struct, each replaced by the next, so only its last clock matters to
+ * the prop: that clock is sent holding the prop's current value (an empty type, if the
+ * value is one), the clocks before it as they are, and the whole run is deleted with
+ * the value that replaced it (`assignDeletes`). Every doc ends up the same: deleted
+ * content isn't kept. Yjs merges such a run only within one prop of one object, and
+ * the props of a deleted object become GC structs, which never touch a prop.
  */
-function standIn(struct: Struct, objects: Y.Map<unknown>): Struct {
+function standIn(struct: Struct, objects: Y.Map<unknown>): Struct[] {
   if (
     !(struct instanceof Y.Item) ||
     !(struct.content instanceof Y.ContentDeleted) ||
-    struct.length !== 1 ||
     struct.parentSub === null ||
     !(struct.parent instanceof Y.AbstractType) ||
     struct.parent._item?.parent !== objects
   ) {
-    return struct;
+    return [struct];
   }
   const current = struct.parent._map.get(struct.parentSub);
-  if (!current || current.deleted || !(current.content instanceof Y.ContentAny)) return struct;
-  return new Y.Item(
-    struct.id,
+  if (
+    !current ||
+    current.deleted ||
+    !(current.content instanceof Y.ContentAny || current.content instanceof Y.ContentType)
+  ) {
+    return [struct];
+  }
+  const { client, clock } = struct.id;
+  const last = clock + struct.length - 1;
+  const replaced =
+    struct.length > 1
+      ? [
+          new Y.Item(
+            struct.id,
+            null,
+            struct.origin,
+            null,
+            struct.rightOrigin,
+            struct.parent,
+            struct.parentSub,
+            new Y.ContentDeleted(struct.length - 1),
+          ),
+        ]
+      : [];
+  const value = new Y.Item(
+    Y.createID(client, last),
     null,
-    struct.origin,
+    struct.length > 1 ? Y.createID(client, last - 1) : struct.origin,
     null,
     struct.rightOrigin,
     struct.parent,
     struct.parentSub,
     current.content.copy(),
   );
+  return [...replaced, value];
 }
 
-function measure(struct: Struct, offset: number): number {
+/** `written`'s structs that hold clocks from `clock` on, each with its offset. */
+function partsFrom(written: Struct[], clock: number): { part: Struct; offset: number }[] {
+  return written
+    .filter((part) => part.id.clock + part.length > clock)
+    .map((part) => ({ part, offset: Math.max(0, clock - part.id.clock) }));
+}
+
+function measure(written: Struct[], clock: number): number {
   const encoder = new Y.UpdateEncoderV1();
-  struct.write(encoder, offset);
+  for (const { part, offset } of partsFrom(written, clock)) part.write(encoder, offset);
   return encoder.toUint8Array().byteLength;
 }
 
@@ -220,7 +255,7 @@ function orderStructs(doc: Y.Doc, from: Map<number, number>, to: Map<number, num
     if (!head) continue;
     const { struct, offset } = head;
     const written = standIn(struct, objects);
-    const bytes = measure(written, offset);
+    const bytes = measure(written, struct.id.clock + offset);
     entries.push({ client: current, struct, written, offset, bytes, piece: 0 });
     sent.set(current, struct.id.clock + struct.length);
     cursors.set(current, (cursors.get(current) ?? 0) + 1);
@@ -243,7 +278,7 @@ function objectOf(struct: Struct, objects: Y.Map<unknown>): Y.Item | null {
 /**
  * For each entry, whether a cut just before it would fall inside an object's creation:
  * after the object's entry in `objects`, before the last of its own props that follow
- * it with nothing from elsewhere in between.
+ * it with nothing from elsewhere in between (GC structs aside).
  */
 function unsafeCuts(doc: Y.Doc, entries: Entry[]): boolean[] {
   const objects = doc.getMap(OBJECTS_KEY);
@@ -255,7 +290,9 @@ function unsafeCuts(doc: Y.Doc, entries: Entry[]): boolean[] {
     run = null;
   };
   entries.forEach(({ struct }, i) => {
-    if (run && objectOf(struct, objects) === run.object) {
+    // GC structs are content of a deleted type (a replaced text's characters follow
+    // it), so they don't end a creation.
+    if (run && (struct instanceof Y.GC || objectOf(struct, objects) === run.object)) {
       if (struct instanceof Y.Item && struct.parent === run.props) run.last = i;
       return;
     }
@@ -401,10 +438,13 @@ function encode(entries: Entry[], deletes: Map<number, DeleteRange[]>): Uint8Arr
   for (const [client, list] of [...byClient].sort(([a], [b]) => b - a)) {
     const [first] = list;
     if (!first) continue;
-    encoder.writeLen(list.length);
+    const parts = list.flatMap(({ struct, written, offset }) =>
+      partsFrom(written, struct.id.clock + offset),
+    );
+    encoder.writeLen(parts.length);
     encoder.writeClient(client);
     encoder.writeLen(first.struct.id.clock + first.offset);
-    for (const { written, offset } of list) written.write(encoder, offset);
+    for (const { part, offset } of parts) part.write(encoder, offset);
   }
   encoder.writeLen(deletes.size);
   for (const [client, ranges] of [...deletes].sort(([a], [b]) => b - a)) {
