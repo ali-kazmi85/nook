@@ -284,9 +284,11 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway while Redis is frozen (#128)
     const commands = createCommandRedis(proxy.url);
     const prefix = `ws-open-${randomUUID()}`;
     const slots = createRedisSocketSlots(commands, { limit: 16, prefix });
-    const subscriber = createBusRedis(proxy.url);
-    subscriber.on('error', () => undefined);
-    const bus = createRedisBusFromClients(createBusRedis(proxy.url), subscriber);
+    const subscriber = createBusRedis(proxy.url, () => undefined);
+    const bus = createRedisBusFromClients(
+      createBusRedis(proxy.url, () => undefined),
+      subscriber,
+    );
     const channel = `board:${randomUUID()}`;
     try {
       await Promise.all([once(commands, 'ready'), once(subscriber, 'ready')]);

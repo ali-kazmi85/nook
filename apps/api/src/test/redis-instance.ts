@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import type { Redis } from 'ioredis';
 import type { DbHandle } from '../db/client';
 import {
   createCommandRedis,
@@ -31,13 +30,6 @@ export interface RedisInstanceOptions {
   maxSocketsPerIp?: number;
 }
 
-/** A bus connection as in production, quiet about errors. */
-function busConnection(redisUrl: string): Redis {
-  const redis = createBusRedis(redisUrl);
-  redis.on('error', () => undefined);
-  return redis;
-}
-
 /**
  * A gateway instance on real Postgres and the Redis at `redisUrl`, wired like
  * `createGatewayFromEnv`: its own bus, and one command connection for the connection
@@ -49,8 +41,10 @@ export async function startRedisInstance(
   options: RedisInstanceOptions = {},
 ): Promise<RedisInstance> {
   const events: Record<string, unknown>[] = [];
-  const publisher = busConnection(redisUrl);
-  const subscriber = busConnection(redisUrl);
+  // As in production, but quiet about connection errors.
+  const quiet = () => undefined;
+  const publisher = createBusRedis(redisUrl, quiet);
+  const subscriber = createBusRedis(redisUrl, quiet);
   const bus = createRedisBusFromClients(publisher, subscriber);
   const redis = createCommandRedis(redisUrl);
   const connectionLimiter = createRateLimiterOn(

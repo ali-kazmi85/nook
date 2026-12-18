@@ -532,6 +532,79 @@ describe('redis bus telling subscribers it subscribed again (#90)', () => {
   });
 });
 
+describe('redis bus resubscribing while a first SUBSCRIBE is under way (#116)', () => {
+  function fakes() {
+    const subscribed: string[][] = [];
+    const waiting: (() => void)[] = [];
+    const subscriber = Object.assign(new EventEmitter(), {
+      status: 'ready',
+      subscribe: (...channels: string[]) => {
+        subscribed.push(channels);
+        if (channels.includes('board:slow')) {
+          return new Promise((resolve) => waiting.push(() => resolve(channels.length)));
+        }
+        return Promise.resolve(channels.length);
+      },
+      unsubscribe: async () => 0,
+      quit: async () => 'OK' as const,
+    });
+    const publisher = { publish: async () => 1, quit: async () => 'OK' as const };
+    const bus = createRedisBusFromClients(publisher as never, subscriber as never);
+    const release = () => waiting.splice(0).forEach((resolve) => resolve());
+    return { bus, subscriber, subscribed, release };
+  }
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('leaves a channel waiting for the connection to its own SUBSCRIBE', async () => {
+    const { bus, subscriber, subscribed } = fakes();
+    const calls: string[] = [];
+    await bus.subscribe(
+      'board:1',
+      () => undefined,
+      () => calls.push('1'),
+    );
+    subscriber.emit('close');
+    subscriber.status = 'connecting';
+    const fresh = bus.subscribe(
+      'board:2',
+      () => undefined,
+      () => calls.push('2'),
+    );
+    subscriber.status = 'ready';
+    subscriber.emit('ready');
+    await fresh;
+    await flush();
+
+    expect(subscribed).toEqual([['board:1'], ['board:1'], ['board:2']]);
+    expect(calls).toEqual(['1']);
+  });
+
+  it('leaves a channel whose SUBSCRIBE is in flight to that SUBSCRIBE', async () => {
+    const { bus, subscriber, subscribed, release } = fakes();
+    const calls: string[] = [];
+    await bus.subscribe(
+      'board:1',
+      () => undefined,
+      () => calls.push('1'),
+    );
+    const slow = bus.subscribe(
+      'board:slow',
+      () => undefined,
+      () => calls.push('slow'),
+    );
+    await flush();
+    subscriber.emit('close');
+    subscriber.emit('ready');
+    await flush();
+    release();
+    await slow;
+    await flush();
+
+    expect(subscribed).toEqual([['board:1'], ['board:slow'], ['board:1']]);
+    expect(calls).toEqual(['1']);
+  });
+});
+
 describe('bus wire format', () => {
   it('round-trips origin and binary payload', () => {
     const frame = encodeBusMessage({ origin: 'inst-1', data: new Uint8Array([0, 255, 7]) });

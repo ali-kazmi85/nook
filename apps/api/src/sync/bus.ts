@@ -119,12 +119,52 @@ function attemptReady(subscriber: RedisSubscriber, timeoutMs: number): Promise<v
 const logInvalidFrame = (error: unknown) =>
   console.log(JSON.stringify({ event: 'bus_frame_invalid', ...errorSummary(error) }));
 
+/** Which of the bus's two connections an error came from. */
+export type BusConnection = 'publisher' | 'subscriber';
+
+/** A bus connection logs at most one `bus_redis_error` per this long (#116). */
+export const BUS_REDIS_ERROR_LOG_INTERVAL_MS = 10_000;
+
+/**
+ * An `'error'` listener for one bus connection (#116). It logs a `bus_redis_error` at
+ * most once per `intervalMs`: while Redis is down or frozen, ioredis emits an error per
+ * reconnect attempt and per timeout. The next logged line counts the ones left out.
+ */
+export function busRedisErrorLog(
+  connection: BusConnection,
+  log: (event: Record<string, unknown>) => void = (event) => console.log(JSON.stringify(event)),
+  now: () => number = Date.now,
+  intervalMs = BUS_REDIS_ERROR_LOG_INTERVAL_MS,
+): (error: unknown) => void {
+  let lastLogged = -Infinity;
+  let suppressed = 0;
+  return (error) => {
+    const at = now();
+    if (at - lastLogged < intervalMs) {
+      suppressed += 1;
+      return;
+    }
+    lastLogged = at;
+    log({ event: 'bus_redis_error', connection, ...errorSummary(error), suppressed });
+    suppressed = 0;
+  };
+}
+
 /**
  * One of the bus's two connections. The timeouts bound a PUBLISH or SUBSCRIBE on a
  * connection that still reports ready while Redis has stopped answering (#128).
+ * `autoResubscribe` is off: the bus subscribes its channels again itself after a
+ * reconnect, and tells their handlers once that SUBSCRIBE went through (#90, #116).
+ * Without an `'error'` listener, ioredis prints each connection error's stack (#116).
  */
-export function createBusRedis(url: string): Redis {
-  return new Redis(url, { maxRetriesPerRequest: 2, ...REDIS_TIMEOUTS });
+export function createBusRedis(url: string, onError: (error: unknown) => void): Redis {
+  const redis = new Redis(url, {
+    maxRetriesPerRequest: 2,
+    autoResubscribe: false,
+    ...REDIS_TIMEOUTS,
+  });
+  redis.on('error', onError);
+  return redis;
 }
 
 /**
@@ -132,7 +172,11 @@ export function createBusRedis(url: string): Redis {
  * mode. Each channel is SUBSCRIBEd once per instance, however many sockets use it.
  */
 export function createRedisBus(url: string, onError = logInvalidFrame): Bus {
-  return createRedisBusFromClients(createBusRedis(url), createBusRedis(url), onError);
+  return createRedisBusFromClients(
+    createBusRedis(url, busRedisErrorLog('publisher')),
+    createBusRedis(url, busRedisErrorLog('subscriber')),
+    onError,
+  );
 }
 
 /**
@@ -202,7 +246,10 @@ export function createRedisBusFromClients(
    * A timeout on a connection still up gets no reconnect, so it tries again here (#128).
    */
   function resubscribe(current: number) {
-    const channels = [...handlers.keys()];
+    // A channel whose first SUBSCRIBE is still under way gets that SUBSCRIBE: ioredis
+    // resends it if the drop interrupted it, and one waiting for 'ready' sends it then.
+    // Its handlers aren't registered before it resolves, so nobody misses a signal.
+    const channels = [...handlers.keys()].filter((channel) => !subscribing.has(channel));
     if (channels.length === 0) {
       resubscribing = false;
       return;
