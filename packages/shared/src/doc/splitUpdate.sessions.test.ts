@@ -3,8 +3,15 @@ import * as Y from 'yjs';
 import { MAX_OBJECTS, MAX_TEXT_LENGTH } from './limits';
 import { createObject, deleteObjects, updateObject } from './objects';
 import { getObjectsMap, getObjectText } from './read';
-import { applyAll, copyOf, expectSame, sticky } from './splitTesting';
-import { splitDocUpdate, splitStateAsUpdate, type SplitOptions } from './splitUpdate';
+import {
+  applyAll,
+  copyOf,
+  expectSame,
+  expectSplitsApply,
+  longestReplacedRun,
+  sticky,
+} from './splitTesting';
+import { splitStateAsUpdate } from './splitUpdate';
 import { addNotes, exchange, newObjects } from './testFixtures';
 
 /**
@@ -12,30 +19,6 @@ import { addNotes, exchange, newObjects } from './testFixtures';
  * id) split into pieces (ADR-011): pieces go in an order that depends only on what
  * builds on what, never on client ids, and every one of them validates.
  */
-
-/**
- * Everything `doc` has that `server` lacks, split both ways the provider does: as the
- * step 2 answering the gateway's state vector, and as one update arriving at a live
- * doc that already matched the gateway (the offline cache loading after the sync).
- * Each way must apply piece by piece to the gateway's board and end at `doc`.
- */
-function expectSplitsApply(server: Y.Doc, doc: Y.Doc, options: SplitOptions = {}) {
-  const stepTwo = splitStateAsUpdate(doc, Y.encodeStateVector(server), options);
-  const viaStepTwo = copyOf(server);
-  applyAll(viaStepTwo, stepTwo);
-  expectSame(viaStepTwo, doc);
-
-  const live = copyOf(server, 7);
-  let update: Uint8Array | null = null;
-  live.on('update', (u: Uint8Array) => {
-    update = u;
-  });
-  Y.applyUpdate(live, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(server)), 'cache');
-  if (!update) throw new Error('no update');
-  const viaUpdate = copyOf(server);
-  applyAll(viaUpdate, splitDocUpdate(live, update, options));
-  expectSame(viaUpdate, doc);
-}
 
 /** Every order of `items`. */
 function permutations<T>(items: T[]): T[][] {
@@ -52,6 +35,7 @@ function gatewayBoard() {
   const [bob = ''] = addNotes(server, [20]);
   const carol = copyOf(server, 6);
   const note = createObject(carol, sticky('carol'));
+  createObject(carol, newObjects.line);
   Y.applyUpdate(server, Y.encodeStateAsUpdate(carol, Y.encodeStateVector(server)));
   return { server, bob, carol: note };
 }
@@ -98,6 +82,8 @@ describe('split order across sessions', () => {
   }
 });
 
+const SEEDS = 300;
+
 /** A small, seeded pseudo-random generator (mulberry32), so failures replay. */
 function random(seed: number) {
   let state = seed;
@@ -112,10 +98,38 @@ function random(seed: number) {
   return { next, int, pick };
 }
 
+const PROPS: Record<string, readonly string[]> = {
+  sticky: ['color', 'x', 'y', 'w', 'h'],
+  line: ['points', 'x', 'color'],
+  stroke: ['x', 'y', 'color'],
+};
+
+/**
+ * Replaces one prop of the object two to five times in a row, each a change of its
+ * own, so Yjs merges the replaced values into one struct.
+ */
+function replaceRepeatedly(doc: Y.Doc, id: string, rng: ReturnType<typeof random>) {
+  const type = getObjectsMap(doc).get(id)?.get('type');
+  const prop = rng.pick([...(PROPS[String(type)] ?? [])]);
+  const colors = type === 'sticky' ? ['peach', 'sky', 'sage', 'butter'] : ['clay', 'sage', 'blue'];
+  const start = rng.int(400);
+  const times = 2 + rng.int(4);
+  for (let i = 0; i < times; i++) {
+    const value =
+      prop === 'color'
+        ? colors[(start + i) % colors.length]
+        : prop === 'points'
+          ? [0, 0, start + i, i]
+          : 50 + start + i;
+    if (prop) updateObject(doc, id, { [prop]: value });
+  }
+}
+
 /**
  * A random offline history: two or three sessions with random client ids, starting
  * from the gateway's board or from each other, sometimes hearing from each other,
- * each making random edits through the helpers. Returns everything merged, as the
+ * each making random edits through the helpers, among them props replaced several
+ * times in a row on the gateway's objects and on new ones. Returns everything merged, as the
  * offline cache ends up holding it.
  */
 function randomHistory(seed: number) {
@@ -135,13 +149,17 @@ function randomHistory(seed: number) {
     if (roll < 0.2) {
       const other = rng.pick(sessions);
       if (other && other !== doc) exchange(doc, other);
-    } else if (roll < 0.4) {
+    } else if (roll < 0.3) {
       createObject(doc, rng.next() < 0.5 ? sticky(`n${step}`, step) : newObjects.stroke);
-    } else if (roll < 0.6) {
+    } else if (roll < 0.45) {
       updateObject(doc, id, { x: rng.int(500), y: rng.int(500) });
-    } else if (roll < 0.7) {
+    } else if (roll < 0.55) {
       const note = getObjectsMap(doc).get(id)?.get('type') === 'sticky';
       updateObject(doc, id, { color: note ? 'peach' : 'clay' });
+    } else if (roll < 0.7) {
+      // Mostly on what the gateway has, as when one note is recolored again and again.
+      const held = [...getObjectsMap(server).keys()].filter((key) => getObjectsMap(doc).has(key));
+      replaceRepeatedly(doc, (rng.next() < 0.6 && rng.pick(held)) || id, rng);
     } else if (roll < 0.85) {
       const text = getObjectText(doc, id);
       if (text && rng.next() < 0.5 && text.length > 2) text.delete(rng.int(text.length - 1), 2);
@@ -160,7 +178,17 @@ function randomHistory(seed: number) {
 }
 
 describe('random multi-session offline histories', () => {
-  for (let seed = 1; seed <= 150; seed++) {
+  it('replace a prop of an object the gateway has several times in a row in most seeds', () => {
+    let merged = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const history = randomHistory(seed);
+      const held = new Set(getObjectsMap(history.server).keys());
+      if (longestReplacedRun(history.merged, held) >= 2) merged += 1;
+    }
+    expect(merged).toBeGreaterThan(SEEDS / 2);
+  });
+
+  for (let seed = 1; seed <= SEEDS; seed++) {
     it(`seed ${seed}: every piece validates and the end state matches`, () => {
       const { server, merged } = randomHistory(seed);
       expect(Y.decodeStateVector(Y.encodeStateVector(merged)).size).toBeGreaterThanOrEqual(4);

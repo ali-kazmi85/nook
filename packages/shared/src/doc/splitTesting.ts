@@ -1,8 +1,9 @@
 import { expect } from 'vitest';
 import * as Y from 'yjs';
 import { MAX_STROKE_POINTS } from './limits';
-import { getObjectsSorted, META_KEY } from './read';
+import { getObjectsSorted, META_KEY, OBJECTS_KEY } from './read';
 import type { NewBoardObject } from './schema';
+import { splitDocUpdate, splitStateAsUpdate, type SplitOptions } from './splitUpdate';
 import { newObjects } from './testFixtures';
 import { applyValidatedUpdate } from './validateUpdate';
 
@@ -54,3 +55,62 @@ export function expectSame(server: Y.Doc, client: Y.Doc): void {
 }
 
 export const sticky = (text: string, x = 0): NewBoardObject => ({ ...newObjects.sticky, text, x });
+
+/**
+ * Everything `doc` has that `server` lacks, split both ways the provider does: as the
+ * step 2 answering the gateway's state vector, and as one update arriving at a live
+ * doc that already matched the gateway (the offline cache loading after the sync).
+ * Each way must apply piece by piece to the gateway's board and end where applying
+ * `doc` whole would. Returns how many pieces each way made.
+ */
+export function expectSplitsApply(
+  server: Y.Doc,
+  doc: Y.Doc,
+  options: SplitOptions = {},
+): { stepTwo: number; live: number } {
+  const expected = copyOf(server);
+  Y.applyUpdate(expected, Y.encodeStateAsUpdate(doc));
+
+  const stepTwo = splitStateAsUpdate(doc, Y.encodeStateVector(server), options);
+  const viaStepTwo = copyOf(server);
+  applyAll(viaStepTwo, stepTwo);
+  expectSame(viaStepTwo, expected);
+
+  const live = copyOf(server, 7);
+  let update: Uint8Array | null = null;
+  live.on('update', (u: Uint8Array) => {
+    update = u;
+  });
+  Y.applyUpdate(live, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(server)), 'cache');
+  if (!update) throw new Error('no update');
+  const pieces = splitDocUpdate(live, update, options);
+  const viaUpdate = copyOf(server);
+  applyAll(viaUpdate, pieces);
+  expectSame(viaUpdate, expected);
+  return { stepTwo: stepTwo.length, live: pieces.length };
+}
+
+/**
+ * The longest run of replaced values of one prop of one object that Yjs merged into a
+ * single struct (consecutive replacements by one client), among the objects with ids
+ * in `among` if given, so tests can show they produce the shape they are about.
+ */
+export function longestReplacedRun(doc: Y.Doc, among?: ReadonlySet<string>): number {
+  const objects = doc.getMap(OBJECTS_KEY);
+  let longest = 0;
+  for (const structs of doc.store.clients.values()) {
+    for (const struct of structs) {
+      if (
+        struct instanceof Y.Item &&
+        struct.content instanceof Y.ContentDeleted &&
+        struct.parentSub !== null &&
+        struct.parent instanceof Y.AbstractType &&
+        struct.parent._item?.parent === objects &&
+        (!among || among.has(struct.parent._item.parentSub ?? ''))
+      ) {
+        longest = Math.max(longest, struct.length);
+      }
+    }
+  }
+  return longest;
+}
