@@ -90,7 +90,7 @@ export const boardChannel = (boardId: string) => `board:${boardId}`;
  * The most presence one PUBLISH of this instance's own states carries (a welcome, a
  * catch-up), so the frame with its headers stays within what a client may send (#98).
  */
-export const PRESENCE_CHUNK_BYTES = MAX_MESSAGE_BYTES - 128;
+const PRESENCE_CHUNK_BYTES = MAX_MESSAGE_BYTES - 128;
 
 /**
  * One board on one gateway instance: the sockets connected here, a cached live

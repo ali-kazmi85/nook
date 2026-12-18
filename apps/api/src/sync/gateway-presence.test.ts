@@ -159,21 +159,32 @@ describe('presence across gateway instances (#98)', () => {
       expect(performance.now() - started).toBeLessThan(1_000);
     });
 
-    it('gets presence from a welcome that arrives after it went Live, as it arrives', async () => {
-      const { store } = board();
-      const hub = busHub();
-      // Everything reaching the newcomer is 400 ms late; it stops waiting after 100 ms.
-      hub.link('second', { delayMs: () => 400 });
-      const first = await instance(store, { bus: hub.view('first') });
-      const second = await instance(store, { bus: hub.view('second'), peerReplyTimeoutMs: 100 });
-      const a = await joined(first.url, ada);
+    const late = [
+      { when: 'while the board loads', delayMs: 200, loadMs: 300, atLive: true },
+      { when: 'after it went Live', delayMs: 400, loadMs: 0, atLive: false },
+    ];
+    for (const { when, delayMs, loadMs, atLive } of late) {
+      it(`gets presence from a welcome past the reply timeout that arrives ${when}`, async () => {
+        const { store } = board();
+        const hub = busHub();
+        // Everything reaching the newcomer is late; it stops waiting after 100 ms.
+        hub.link('second', { delayMs: () => delayMs });
+        const slow: MemoryStore = Object.create(store);
+        slow.load = async (id) => {
+          await settle(loadMs);
+          return store.load(id);
+        };
+        const first = await instance(store, { bus: hub.view('first') });
+        const second = await instance(slow, { bus: hub.view('second'), peerReplyTimeoutMs: 100 });
+        const a = await joined(first.url, ada);
 
-      const joiner = await joined(second.url);
-      expect(joiner.awareness.getStates().has(a.doc.clientID)).toBe(false);
+        const joiner = await joined(second.url);
+        expect(joiner.awareness.getStates().has(a.doc.clientID)).toBe(atLive);
 
-      await joiner.until(() => joiner.awareness.getStates().has(a.doc.clientID), 2_000);
-      expect(joiner.awareness.getStates().get(a.doc.clientID)).toEqual(ada);
-    });
+        await joiner.until(() => joiner.awareness.getStates().has(a.doc.clientID), 2_000);
+        expect(joiner.awareness.getStates().get(a.doc.clientID)).toEqual(ada);
+      });
+    }
 
     it("waits for every instance's welcome even when one welcomes it twice", async () => {
       const { store, channel } = board();

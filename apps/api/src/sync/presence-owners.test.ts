@@ -1,6 +1,6 @@
 import { MAX_PRESENCE_STATE_BYTES } from '@nook/shared';
 import { describe, expect, it } from 'vitest';
-import { PresenceOwners, type PresenceSource } from './presence-owners';
+import { MAX_PRESENCE_CLOCK, PresenceOwners, type PresenceSource } from './presence-owners';
 import type { AwarenessEntry } from './protocol';
 
 type Socket = { name: string };
@@ -274,6 +274,28 @@ describe('PresenceOwners (#98)', () => {
         });
       }
     }
+
+    it('drops a clock past MAX_PRESENCE_CLOCK, from anyone, and accepts one at it', () => {
+      for (const source of [a, 'peer'] as const) {
+        const h = new Harness();
+        const accepted = h.admit(source, [
+          entry(1, MAX_PRESENCE_CLOCK + 1, state('Far')),
+          entry(2, Number.MAX_SAFE_INTEGER, 'null'),
+          entry(3, MAX_PRESENCE_CLOCK, state('Edge')),
+        ]);
+        expect(accepted.map((e) => e.clientId)).toEqual([3]);
+        expect(h.rejected).toEqual(['invalid-state', 'invalid-state']);
+      }
+    });
+
+    it('still shows the next owner of an id whose last owner left at the clock cap', () => {
+      const h = new Harness();
+      h.admit(a, [entry(1, MAX_PRESENCE_CLOCK, state('Edge'))]);
+      h.leave(a);
+      const [next] = h.admit(b, [entry(1, 1, state('Next'))]);
+      expect(next?.clock).toBe(MAX_PRESENCE_CLOCK + 2);
+      expect(h.meta.get(1)).toMatchObject({ present: true, by: b });
+    });
 
     it('accepts non-ASCII names, unknown fields and a state exactly at the cap', () => {
       const h = new Harness();

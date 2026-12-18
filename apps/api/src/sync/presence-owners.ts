@@ -26,6 +26,13 @@ export interface Admission {
   handovers: { id: number; floor: number }[];
 }
 
+/**
+ * The largest presence clock accepted. A client's clock grows by one per change, so
+ * this is years of cursor moves at 15 Hz; a larger one could only be meant to push the
+ * id's clocks past where numbers stay exact, hiding whoever announces it next.
+ */
+export const MAX_PRESENCE_CLOCK = 2 ** 31;
+
 const isLocal = <S extends object>(source: PresenceSource<S>): source is S =>
   typeof source !== 'string';
 
@@ -71,7 +78,7 @@ export class PresenceOwners<S extends object> {
     for (const entry of entries) {
       const { clientId: id } = entry;
       const state = parsePresenceState(entry.json);
-      if (state === undefined) {
+      if (state === undefined || entry.clock > MAX_PRESENCE_CLOCK) {
         admission.rejected.push('invalid-state');
         continue;
       }
