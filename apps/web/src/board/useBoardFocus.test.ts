@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { attachBoardFocus } from './useBoardFocus';
+import { attachBackGuard, attachBoardFocus } from './useBoardFocus';
 
 /** A stand-in board element: an event target with focus and attributes. */
 function fakeBoard(doc: { activeElement: unknown }) {
@@ -63,16 +63,6 @@ describe('attachBoardFocus', () => {
     win.dispatchEvent(escape);
     expect(board.focus).toHaveBeenCalledOnce();
     expect(escape.defaultPrevented).toBe(true);
-  });
-
-  it('stops Backspace outside a field from going back, and leaves it alone in a field', () => {
-    const { win } = setUp();
-    const onButton = event('keydown', { key: 'Backspace', target: element('BUTTON') });
-    win.dispatchEvent(onButton);
-    expect(onButton.defaultPrevented).toBe(true);
-    const inField = event('keydown', { key: 'Backspace', target: element('TEXTAREA', 'field') });
-    win.dispatchEvent(inField);
-    expect(inField.defaultPrevented).toBe(false);
   });
 
   it('focuses the board on a press on the canvas, unless a field has focus', () => {
@@ -142,14 +132,29 @@ describe('attachBoardFocus', () => {
     expect(board.attributes.has('data-pointer-focus')).toBe(false);
 
     win.dispatchEvent(event('keydown', { key: 'Escape', target: element('BUTTON') }));
-    const backspace = event('keydown', { key: 'Backspace', target: element('BUTTON') });
-    win.dispatchEvent(backspace);
     board.dispatchEvent(event('pointerdown', { target: element('CANVAS') }));
     const press = event('mousedown', { target: element('svg', 'button') });
     shell.dispatchEvent(press);
     expect(board.focus).not.toHaveBeenCalled();
     expect(board.attributes.has('data-pointer-focus')).toBe(false);
-    expect(backspace.defaultPrevented).toBe(false);
     expect(press.defaultPrevented).toBe(false);
+  });
+});
+
+describe('attachBackGuard', () => {
+  it('stops Backspace outside a field from going back, and leaves fields alone', () => {
+    const win = new EventTarget();
+    const detach = attachBackGuard(win);
+    const onButton = event('keydown', { key: 'Backspace', target: element('BUTTON') });
+    win.dispatchEvent(onButton);
+    expect(onButton.defaultPrevented).toBe(true);
+    const inField = event('keydown', { key: 'Backspace', target: element('INPUT', 'field') });
+    win.dispatchEvent(inField);
+    expect(inField.defaultPrevented).toBe(false);
+
+    detach();
+    const afterDetach = event('keydown', { key: 'Backspace', target: element('BUTTON') });
+    win.dispatchEvent(afterDetach);
+    expect(afterDetach.defaultPrevented).toBe(false);
   });
 });

@@ -33,7 +33,6 @@ const onButton = (target: EventTarget | null) => {
  *   buttons (Tab, arrows) is unchanged.
  * - Escape on a board control hands the keyboard back to the board, unless the control
  *   used it (closing a menu or the sizes popover prevents the default first).
- * - Backspace outside a field never goes back a page.
  * - The focus ring (`:focus-visible`) shows when focus reached the board by a key
  *   (Tab, Shift+Tab, Escape). Browsers keep it when the board is then pressed, so a
  *   press while the board has focus hides it until focus leaves (`data-pointer-focus`).
@@ -41,12 +40,9 @@ const onButton = (target: EventTarget | null) => {
  */
 export function attachBoardFocus({ board, shell, window, document }: BoardFocusParts): () => void {
   const onKeyDown = (event: KeyboardEvent) => {
-    if (escapesToBoard(event)) {
-      event.preventDefault();
-      board.focus();
-    } else if (isBackNavigation(event)) {
-      event.preventDefault();
-    }
+    if (!escapesToBoard(event)) return;
+    event.preventDefault();
+    board.focus();
   };
   const onBoardPointerDown = (event: PointerEvent) => {
     if (onCanvas(event.target) && !isTypingTarget(document.activeElement)) {
@@ -88,4 +84,22 @@ export function useBoardFocus(
     if (!enabled || !board.current || !shell.current) return;
     return attachBoardFocus({ board: board.current, shell: shell.current, window, document });
   }, [board, shell, enabled]);
+}
+
+/**
+ * Stops Backspace outside a field from going back a page (#78), for the whole life of
+ * the board page: before joining (the join card), after, and read-only or offline.
+ * Fields keep their Backspace. Returns a function that removes the listener.
+ */
+export function attachBackGuard(target: Listening): () => void {
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (isBackNavigation(event)) event.preventDefault();
+  };
+  target.addEventListener('keydown', onKeyDown as EventListener);
+  return () => target.removeEventListener('keydown', onKeyDown as EventListener);
+}
+
+/** `attachBackGuard` on the window while the board page is mounted. */
+export function useBackGuard(): void {
+  useEffect(() => attachBackGuard(window), []);
 }

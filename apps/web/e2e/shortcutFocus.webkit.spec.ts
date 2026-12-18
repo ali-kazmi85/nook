@@ -5,6 +5,7 @@ import {
   expectClicksKeepFocusOnBoard,
   expectPansFocusBoard,
   expectEscapeClosesPopupsFirst,
+  expectJoinCardKeepsPage,
   expectEscapeReturnsToBoard,
   expectRailKeepsItsKeys,
   expectRingOnKeyboardFocusOnly,
@@ -64,4 +65,10 @@ test('the export menu and the sizes, opened by click, hand focus back to the boa
   page,
 }) => {
   await expectClickedPopupsReturnFocus(page);
+});
+
+test('Backspace on the join card keeps the page and still edits the name (WebKit)', async ({
+  page,
+}) => {
+  await expectJoinCardKeepsPage(page);
 });

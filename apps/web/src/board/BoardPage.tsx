@@ -24,7 +24,7 @@ import { JoinCard } from './JoinCard';
 import { useBoardDoc } from './useBoardDoc';
 import { useBoardInfo } from './useBoardInfo';
 import { SYNC_ENABLED, useBoardSync } from './useBoardSync';
-import { useBoardFocus } from './useBoardFocus';
+import { useBackGuard, useBoardFocus } from './useBoardFocus';
 import styles from './BoardPage.module.css';
 
 /**
@@ -79,6 +79,7 @@ export function BoardPage({ slug }: { slug: string }) {
   const participants = usePresence(awareness, self, loaded);
   useToolShortcuts({ enabled: interactive, editing: editingId !== null, onTool: setTool });
   const history = useUndo(doc, interactive);
+  useBackGuard();
   useBoardFocus(canvas, shell, joined);
 
   const stopEditing = useCallback((reason: StopEditingReason) => {

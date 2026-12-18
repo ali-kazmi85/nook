@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { board, click, note, objects, onBoard, openBoard, seed, selection } from './selectionBoard';
+import { stubGateway } from './syncStub';
 
 /**
  * Selection shortcuts only act while focus is on the board, not on a control (#78).
@@ -380,4 +381,37 @@ export async function expectClickedPopupsReturnFocus(page: Page) {
   await expect(aa).toHaveAttribute('aria-expanded', 'false');
   await expect(board(page)).toBeFocused();
   await expectAllKeysAct(page);
+}
+
+/**
+ * Before joining, Backspace on the join card's backdrop or its button keeps the page
+ * (it would go back in Playwright's WebKit), and still edits the name field.
+ */
+export async function expectJoinCardKeepsPage(page: Page) {
+  await stubGateway(page);
+  await page.route('**/api/boards/*', (route) =>
+    route.fulfill({ json: { slug: 'join-backspace', displayName: 'Join backspace' } }),
+  );
+  await page.goto('/');
+  await page.goto('/b/join-backspace');
+  const card = page.getByRole('dialog', { name: /You’re joining/ });
+  const name = page.getByRole('textbox', { name: 'Your name' });
+  await expect(card).toBeVisible();
+  const url = page.url();
+
+  await page.mouse.click(10, 400);
+  await page.keyboard.press('Backspace');
+  await expect(card).toBeVisible();
+  expect(page.url()).toBe(url);
+
+  const enter = page.getByRole('button', { name: 'Enter the nook' });
+  await enter.focus();
+  await page.keyboard.press('Backspace');
+  await expect(enter).toBeFocused();
+  expect(page.url()).toBe(url);
+
+  await name.fill('Sara');
+  await name.press('Backspace');
+  await expect(name).toHaveValue('Sar');
+  expect(page.url()).toBe(url);
 }
