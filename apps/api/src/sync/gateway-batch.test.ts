@@ -270,16 +270,14 @@ describe('gateway storing queued updates together (#141)', () => {
    * One first-instance gateway on a held store with one board, a client on a second
    * instance, and a raw socket on the first. `updates` are a writer's separate updates.
    */
-  async function overflow(updates: Uint8Array[]) {
-    const store = new HeldStore();
+  async function overflow(
+    updates: Uint8Array[],
+    store = new HeldStore(),
+    log: GatewayOptions['log'] = () => undefined,
+  ) {
     store.addBoard('room');
     const hub = busHub();
-    const gateway = createSyncGateway({
-      bus: hub.view('first'),
-      store,
-      log: () => undefined,
-      reloadIntervalMs: 0,
-    });
+    const gateway = createSyncGateway({ bus: hub.view('first'), store, log, reloadIntervalMs: 0 });
     const server = await serveGateway(gateway);
     const second = await instance(store, { bus: hub.view('second') });
     const b = await joined(second);
@@ -325,6 +323,22 @@ describe('gateway storing queued updates together (#141)', () => {
     await closing;
     expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
     expect(total(store)).toBe(MAX_BATCH_UPDATES + 44);
+  });
+
+  it('keeps draining an inbox over the limits when a log sink throws on every report of a batch', async () => {
+    const store = new HeldStore();
+    // Reports of the first batch fail: its doc_update, then the update_fail about it.
+    const log: GatewayOptions['log'] = (event) => {
+      const report = event.event === 'doc_update' || event.event === 'update_fail';
+      if (report && store.appends.length === 1) throw new Error('log sink broke');
+    };
+    const { raw, b } = await overflow(writerUpdates(MAX_BATCH_UPDATES + 44), store, log);
+
+    store.release();
+    // The failed report closes the sender; the room is released once the inbox drained.
+    await raw.closed;
+    await b.until(() => noteTexts(b.doc).length === MAX_BATCH_UPDATES + 44, 3_000);
+    expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
   });
 
   it('stores updates over the byte limit from two sockets in batches of their own', async () => {
