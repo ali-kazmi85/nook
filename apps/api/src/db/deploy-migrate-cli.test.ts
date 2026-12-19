@@ -1,28 +1,15 @@
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { CHILD_TEST_TIMEOUT_MS, runNode } from '../test/run-node';
 import { testDatabaseUrl } from './test-database';
 
-const apiDir = fileURLToPath(new URL('../..', import.meta.url));
 const databaseUrl = testDatabaseUrl();
 
 /** Runs the build step with only the given env (plus PATH), never the caller's DB URLs. */
-async function runDeployMigrate(env: Record<string, string>) {
-  try {
-    const { stdout, stderr } = await promisify(execFile)(
-      'pnpm',
-      ['exec', 'tsx', 'src/db/deploy-migrate-cli.ts'],
-      { cwd: apiDir, env: { PATH: process.env.PATH ?? '', ...env } },
-    );
-    return { code: 0, stdout, stderr };
-  } catch (error) {
-    const { code, stdout, stderr } = error as { code: number; stdout: string; stderr: string };
-    return { code, stdout, stderr };
-  }
+function runDeployMigrate(env: Record<string, string>) {
+  return runNode(['--import', 'tsx', 'src/db/deploy-migrate-cli.ts'], env);
 }
 
-describe('db:migrate:deploy (build step)', () => {
+describe('db:migrate:deploy (build step)', { timeout: CHILD_TEST_TIMEOUT_MS }, () => {
   it('is a no-op outside Vercel', async () => {
     const result = await runDeployMigrate({});
     expect(result).toMatchObject({ code: 0 });
@@ -31,7 +18,7 @@ describe('db:migrate:deploy (build step)', () => {
 
   it('fails the build when a production deploy has no database URL', async () => {
     const result = await runDeployMigrate({ VERCEL: '1', VERCEL_ENV: 'production' });
-    expect(result.code).not.toBe(0);
+    expect(result).toMatchObject({ code: 1, signal: null });
     expect(result.stdout).toContain('DATABASE_URL_UNPOOLED is not set for production');
   });
 
@@ -41,7 +28,7 @@ describe('db:migrate:deploy (build step)', () => {
       VERCEL_ENV: 'preview',
       DATABASE_URL_UNPOOLED: 'postgres://nook:nook@localhost:1/unreachable',
     });
-    expect(result.code).not.toBe(0);
+    expect(result).toMatchObject({ code: 1, signal: null });
     expect(result.stdout).not.toContain('applied');
     expect(result.stderr).toContain('db migrations: failed at localhost');
   });
@@ -55,7 +42,7 @@ describe('db:migrate:deploy (build step)', () => {
       VERCEL_ENV: 'production',
       DATABASE_URL_UNPOOLED: url,
     });
-    expect(result.code).not.toBe(0);
+    expect(result).toMatchObject({ code: 1, signal: null });
     expect(`${result.stdout}${result.stderr}`).not.toContain('SECRETPW');
   });
 
@@ -65,7 +52,7 @@ describe('db:migrate:deploy (build step)', () => {
       VERCEL_ENV: 'preview',
       DATABASE_URL_UNPOOLED: 'postgresql://nook:SECRETPW@localhost:1/db',
     });
-    expect(result.code).not.toBe(0);
+    expect(result).toMatchObject({ code: 1, signal: null });
     expect(`${result.stdout}${result.stderr}`).not.toContain('SECRETPW');
   });
 
