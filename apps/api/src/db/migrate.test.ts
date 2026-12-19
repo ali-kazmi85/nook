@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import pg from 'pg';
@@ -22,6 +23,10 @@ import {
 } from './test-database';
 
 const databaseUrl = testDatabaseUrl();
+
+/** A migrations folder under src/db/test-fixtures. */
+const fixture = (name: string) =>
+  fileURLToPath(new URL(`./test-fixtures/${name}`, import.meta.url));
 
 /** Holds the migration lock from another session, like a migrator in another build. */
 async function holdMigrationLock(url: string): Promise<pg.Client> {
@@ -175,9 +180,62 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
       }
     });
   });
-  it("bounds DDL lock waits and statements by default without tripping on today's migrations", () => {
-    expect(MIGRATION_DDL_LOCK_TIMEOUT_MS).toBe(5_000);
-    expect(MIGRATION_STATEMENT_TIMEOUT_MS).toBe(300_000);
+  it("sets the default DDL lock and statement bounds on the migrator's session", async () => {
+    await withIsolatedDb(async (handle, url) => {
+      await migrateDb(handle, { folder: fixture('record-settings') });
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      try {
+        const { rows } = await client.query<{ lock: string; statement: string }>(
+          'SELECT lock, statement FROM fixture_settings',
+        );
+        // Postgres shows 5,000 ms and 300,000 ms in its own units.
+        expect(MIGRATION_DDL_LOCK_TIMEOUT_MS).toBe(5_000);
+        expect(MIGRATION_STATEMENT_TIMEOUT_MS).toBe(300_000);
+        expect(rows).toEqual([{ lock: '5s', statement: '5min' }]);
+      } finally {
+        await client.end();
+      }
+    });
+  });
+
+  it('rolls back every pending migration when a later one times out', async () => {
+    await withIsolatedDb(async (handle, url) => {
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      const blocker = new pg.Client({ connectionString: url });
+      const state = async () =>
+        (
+          await client.query<{ first: string | null; journal: number }>(
+            `SELECT to_regclass('fixture_first')::text AS first,
+                    (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS journal`,
+          )
+        ).rows[0];
+      try {
+        await client.query('CREATE TABLE fixture_blocked (id integer)');
+        await blocker.connect();
+        await blocker.query('BEGIN');
+        await blocker.query('SELECT 1 FROM fixture_blocked');
+        // 0000 creates fixture_first; 0001 then waits on fixture_blocked.
+        await expect(
+          settleWithin(
+            migrateDb(handle, {
+              folder: fixture('two-pending'),
+              ddlLockTimeoutMs: 300,
+              statementTimeoutMs: 2_500,
+            }),
+            3_000,
+          ),
+        ).rejects.toThrow('a migration waited over 300 ms for a table lock');
+        await blocker.query('ROLLBACK');
+        expect(await state()).toEqual({ first: null, journal: 0 });
+        await migrateDb(handle, { folder: fixture('two-pending') });
+        expect(await state()).toEqual({ first: 'fixture_first', journal: 2 });
+      } finally {
+        await blocker.end();
+        await client.end();
+      }
+    });
   });
 
   describe("a migration blocked by another session's table lock (#51)", () => {
@@ -205,7 +263,9 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
           expect(await appliedMigrations(url)).toBe(1);
           expect(await previousGenerationColumns(client)).toEqual([]);
           const { rows } = await client.query<{ n: number }>(
-            "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND objid = $1",
+            // Advisory locks are per database: other test files migrate the shared one.
+            `SELECT count(*)::int AS n FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+             WHERE l.locktype = 'advisory' AND l.objid = $1 AND d.datname = current_database()`,
             [MIGRATION_LOCK_KEY],
           );
           expect(rows[0]?.n).toBe(0);

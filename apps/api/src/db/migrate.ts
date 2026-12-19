@@ -42,27 +42,32 @@ export interface MigrateOptions {
   lockTimeoutMs?: number;
   ddlLockTimeoutMs?: number;
   statementTimeoutMs?: number;
+  /** Defaults to apps/api/drizzle; tests point it at a fixture folder. */
+  folder?: string;
 }
 
 /**
  * Runs drizzle's migrator on a connection of its own, with `lock_timeout` and
- * `statement_timeout` set for that session. Drizzle applies all pending
- * migrations in one transaction, so a timeout rolls every one of them back. The
+ * `statement_timeout` set for that session. drizzle-orm 0.45's migrator
+ * applies all pending migrations in one transaction, so a timeout rolls every
+ * one of them back (migrate.test.ts checks this with two pending migrations). The
  * connection is destroyed afterwards rather than returned to the pool, so the
  * settings never reach the app's queries.
  */
 async function runMigrator(
   { driver, connect }: DbHandle,
-  { ddlLockTimeoutMs, statementTimeoutMs }: Required<Omit<MigrateOptions, 'lockTimeoutMs'>>,
+  { ddlLockTimeoutMs, statementTimeoutMs, folder }: Required<Omit<MigrateOptions, 'lockTimeoutMs'>>,
 ): Promise<void> {
   const session = await connect();
   try {
     await session.db.execute(sql.raw(`SET lock_timeout = ${Math.trunc(ddlLockTimeoutMs)}`));
     await session.db.execute(sql.raw(`SET statement_timeout = ${Math.trunc(statementTimeoutMs)}`));
     if (driver === 'node-postgres') {
-      await migrateNodePg(session.db as NodePgDatabase<typeof schema>, { migrationsFolder });
+      await migrateNodePg(session.db as NodePgDatabase<typeof schema>, {
+        migrationsFolder: folder,
+      });
     } else {
-      await migrateNeon(session.db as NeonDatabase<typeof schema>, { migrationsFolder });
+      await migrateNeon(session.db as NeonDatabase<typeof schema>, { migrationsFolder: folder });
     }
   } catch (error) {
     const code = pgCode(error);
@@ -99,6 +104,7 @@ export async function migrateDb(
     lockTimeoutMs = MIGRATION_LOCK_TIMEOUT_MS,
     ddlLockTimeoutMs = MIGRATION_DDL_LOCK_TIMEOUT_MS,
     statementTimeoutMs = MIGRATION_STATEMENT_TIMEOUT_MS,
+    folder = migrationsFolder,
   }: MigrateOptions = {},
 ): Promise<void> {
   await handle.db.transaction(async (tx) => {
@@ -112,6 +118,6 @@ export async function migrateDb(
         { cause: error },
       );
     }
-    await runMigrator(handle, { ddlLockTimeoutMs, statementTimeoutMs });
+    await runMigrator(handle, { ddlLockTimeoutMs, statementTimeoutMs, folder });
   });
 }
