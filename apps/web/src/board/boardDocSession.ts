@@ -8,9 +8,13 @@ export interface DocAttachment {
 
 /**
  * Attaches to a doc; resolves to null when it can't (e.g. IndexedDB is unavailable).
- * With `replace`, the doc replaces what was attached before instead of merging with it.
+ * With `replacing`, the doc replaces what the previous attachment held (null when it
+ * never attached) instead of merging with it.
  */
-export type AttachToDoc = (doc: Y.Doc, replace: boolean) => Promise<DocAttachment | null>;
+export type AttachToDoc<A extends DocAttachment> = (
+  doc: Y.Doc,
+  replacing?: { previous: A | null },
+) => Promise<A | null>;
 
 /** An open board: its document, and this participant's presence on it (PRD 4.4). */
 export interface BoardDoc {
@@ -23,6 +27,12 @@ function boardDocFor(doc: Y.Doc): BoardDoc {
   return { doc, awareness: new Awareness(doc) };
 }
 
+/** A doc attached: what it is attached to so far, and what closes it all. */
+interface Attached<A> {
+  attachment(): A | null;
+  close(): void;
+}
+
 /**
  * Owns a board's Y.Doc, its Awareness and whatever is attached to the doc, shaped for
  * `useSyncExternalStore`: subscribing opens them, unsubscribing destroys them all.
@@ -31,12 +41,12 @@ function boardDocFor(doc: Y.Doc): BoardDoc {
  * React builds and throws away (StrictMode's second `useState` initializer call) is
  * never subscribed, so it could never stop one.
  */
-export class BoardDocSession {
+export class BoardDocSession<A extends DocAttachment> {
   private current: BoardDoc | null = null;
-  /** While subscribed: closes the current doc, and tells the subscriber of a new one. */
-  private open: { close(): void; onChange(): void } | null = null;
+  /** While subscribed: the current doc's attachment, and who hears of a new doc. */
+  private open: { attached: Attached<A>; onChange(): void } | null = null;
 
-  constructor(private readonly attach: AttachToDoc) {}
+  constructor(private readonly attach: AttachToDoc<A>) {}
 
   readonly getSnapshot = (): BoardDoc => (this.current ??= boardDocFor(new Y.Doc()));
 
@@ -45,17 +55,17 @@ export class BoardDocSession {
       this.current = boardDocFor(new Y.Doc());
       onChange();
     }
-    const opened = { close: this.attachTo(this.getSnapshot(), false), onChange };
+    const opened = { attached: this.attachTo(this.getSnapshot()), onChange };
     this.open = opened;
     return () => {
-      opened.close();
+      opened.attached.close();
       if (this.open === opened) this.open = null;
     };
   };
 
   /**
    * Swaps `doc` in for the board's doc (issue 148): the old doc, its awareness and its
-   * attachment are destroyed, and `doc` replaces what the attachment held (the cached
+   * attachment are destroyed, and `doc` replaces what that attachment held (the cached
    * copy), so the old doc can't come back from it. Not while closed: `doc` is destroyed.
    */
   readonly replace = (doc: Y.Doc): void => {
@@ -64,17 +74,18 @@ export class BoardDocSession {
       doc.destroy();
       return;
     }
-    open.close();
+    const previous = open.attached.attachment();
+    open.attached.close();
     this.current = boardDocFor(doc);
-    open.close = this.attachTo(this.current, true);
+    open.attached = this.attachTo(this.current, { previous });
     open.onChange();
   };
 
-  /** Attaches to `board`'s doc; returns what destroys the doc, its awareness and attachment. */
-  private attachTo({ doc, awareness }: BoardDoc, replace: boolean): () => void {
-    let attachment: DocAttachment | null = null;
+  /** Attaches to `board`'s doc. Closing destroys the doc, its awareness and attachment. */
+  private attachTo({ doc, awareness }: BoardDoc, replacing?: { previous: A | null }): Attached<A> {
+    let attachment: A | null = null;
     let open = true;
-    this.attach(doc, replace).then(
+    this.attach(doc, replacing).then(
       (attached) => {
         if (open) attachment = attached;
         else attached?.destroy();
@@ -82,11 +93,14 @@ export class BoardDocSession {
       // Without the cache the board still works, in memory only.
       () => undefined,
     );
-    return () => {
-      open = false;
-      attachment?.destroy();
-      awareness.destroy();
-      doc.destroy();
+    return {
+      attachment: () => attachment,
+      close: () => {
+        open = false;
+        attachment?.destroy();
+        awareness.destroy();
+        doc.destroy();
+      },
     };
   }
 }

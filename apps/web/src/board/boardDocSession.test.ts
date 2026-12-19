@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
-import { BoardDocSession, type DocAttachment } from './boardDocSession';
+import { BoardDocSession, type AttachToDoc, type DocAttachment } from './boardDocSession';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve));
 
@@ -60,7 +60,7 @@ describe('BoardDocSession', () => {
   it('destroys an attachment that arrives after the board closed', async () => {
     const attachment: DocAttachment = { destroy: vi.fn() };
     let resolve: (value: DocAttachment) => void = () => undefined;
-    const session = new BoardDocSession(() => new Promise((r) => (resolve = r)));
+    const session = new BoardDocSession<DocAttachment>(() => new Promise((r) => (resolve = r)));
     session.subscribe(() => undefined)();
     resolve(attachment);
     await flush();
@@ -79,7 +79,7 @@ describe('BoardDocSession', () => {
   describe('replacing the doc (issue 148)', () => {
     it('destroys the old doc, awareness and attachment, and attaches the new doc to replace', async () => {
       const attachments: DocAttachment[] = [];
-      const attach = vi.fn(async () => {
+      const attach = vi.fn<AttachToDoc<DocAttachment>>(async () => {
         const attachment = { destroy: vi.fn() };
         attachments.push(attachment);
         return attachment;
@@ -102,15 +102,26 @@ describe('BoardDocSession', () => {
       expect(oldAwarenessDestroyed).toHaveBeenCalled();
       expect(attachments[0]?.destroy).toHaveBeenCalledOnce();
       expect(attach.mock.calls).toEqual([
-        [old.doc, false],
-        [fresh, true],
+        [old.doc, undefined],
+        [fresh, { previous: attachments[0] }],
       ]);
+      expect(attach.mock.calls[1]?.[1]?.previous).toBe(attachments[0]);
       expect(onChange).toHaveBeenCalledOnce();
 
       await flush();
       close();
       expect(fresh.isDestroyed).toBe(true);
       expect(attachments[1]?.destroy).toHaveBeenCalledOnce();
+    });
+
+    it('replaces with no previous attachment when the old one never attached', () => {
+      const attach = vi.fn<AttachToDoc<DocAttachment>>(() => new Promise(() => undefined));
+      const session = new BoardDocSession(attach);
+      const close = session.subscribe(() => undefined);
+      const fresh = new Y.Doc();
+      session.replace(fresh);
+      expect(attach.mock.calls[1]).toEqual([fresh, { previous: null }]);
+      close();
     });
 
     it('destroys a doc handed over after the board closed', () => {

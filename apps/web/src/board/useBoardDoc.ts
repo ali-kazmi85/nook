@@ -1,21 +1,21 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type * as Y from 'yjs';
 import { exposeBoardForTests, exposeCacheForTests } from '@/canvas/testHooks';
-import { attachBoardCache } from './boardCache';
-import { BoardDocSession, type BoardDoc, type DocAttachment } from './boardDocSession';
+import { attachBoardCache, type BoardCache, type Replacing } from './boardCache';
+import { BoardDocSession, type BoardDoc } from './boardDocSession';
 import { boardCacheName } from './cacheName';
 
 /**
  * Caches the doc in IndexedDB, or resolves to null (in memory only) when it can't.
- * With `replace`, the doc overwrites the cached copy instead of loading it.
+ * With `replacing`, the doc overwrites what the previous cache held instead of loading it.
  */
 async function attachCache(
   slug: string,
   doc: Y.Doc,
-  replace: boolean,
+  replacing: Replacing | undefined,
   onUnavailable: () => void,
-): Promise<DocAttachment | null> {
-  const cache = await attachBoardCache(boardCacheName(slug), doc, onUnavailable, replace);
+): Promise<BoardCache | null> {
+  const cache = await attachBoardCache(boardCacheName(slug), doc, onUnavailable, replacing);
   if (cache) exposeCacheForTests(cache);
   return cache;
 }
@@ -45,8 +45,8 @@ export function useBoardDoc(slug: string): OpenBoard {
   const [cacheUnavailable, setCacheUnavailable] = useState(false);
   const [session] = useState(
     () =>
-      new BoardDocSession((doc, replace) =>
-        attachCache(slug, doc, replace, () => setCacheUnavailable(true)),
+      new BoardDocSession<BoardCache>((doc, replacing) =>
+        attachCache(slug, doc, replacing, () => setCacheUnavailable(true)),
       ),
   );
   const board = useSyncExternalStore(session.subscribe, session.getSnapshot);

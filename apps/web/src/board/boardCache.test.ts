@@ -471,9 +471,9 @@ describe('BoardCache replacing what was stored (issue 148)', () => {
     return doc;
   }
 
-  async function replaceWith(name: string, doc: Y.Doc) {
+  async function replaceWith(name: string, doc: Y.Doc, previous: BoardCache | null) {
     const onUnavailable = vi.fn();
-    const cache = await attachBoardCache(name, doc, onUnavailable, true);
+    const cache = await attachBoardCache(name, doc, onUnavailable, { previous });
     if (!cache) throw new Error('could not open');
     await cache.loaded;
     return { cache, doc, onUnavailable };
@@ -485,7 +485,7 @@ describe('BoardCache replacing what was stored (issue 148)', () => {
     type(old.doc, 'refused ');
     old.cache.destroy();
 
-    const { cache, doc, onUnavailable } = await replaceWith(name, serverDoc('server'));
+    const { cache, doc, onUnavailable } = await replaceWith(name, serverDoc('server'), old.cache);
     expect(doc.getText('note').toString()).toBe('server');
     type(doc, 'later ');
     cache.destroy();
@@ -499,7 +499,7 @@ describe('BoardCache replacing what was stored (issue 148)', () => {
     type(old.doc, 'refused ');
     // No wait for the write: the replacement's transaction comes after it.
     old.cache.destroy();
-    const { cache } = await replaceWith(name, serverDoc('server'));
+    const { cache } = await replaceWith(name, serverDoc('server'), old.cache);
     cache.destroy();
     expect(await reopened(name)).toBe('server');
   });
@@ -511,7 +511,7 @@ describe('BoardCache replacing what was stored (issue 148)', () => {
       const old = await openCache(name);
       type(old.doc, 'refused ');
       old.cache.destroy();
-      const { cache, doc } = await replaceWith(name, serverDoc('server'));
+      const { cache, doc } = await replaceWith(name, serverDoc('server'), old.cache);
       expect(cache._dbsize).toBe(1);
       for (let i = 0; i < PREFERRED_TRIM_SIZE; i++) type(doc, 'x');
       await vi.advanceTimersByTimeAsync(1000);
@@ -523,13 +523,102 @@ describe('BoardCache replacing what was stored (issue 148)', () => {
     }
   });
 
+  /** Text typed by another tab of the same board, into a text of its own. */
+  const typeAsOther = (doc: Y.Doc, text: string) => doc.getText('other').insert(0, text);
+
+  /** What a new session finds of this tab's text and the other tab's. */
+  async function reopenedBoth(name: string) {
+    const { cache, doc } = await openCache(name);
+    cache.destroy();
+    return { note: doc.getText('note').toString(), other: doc.getText('other').toString() };
+  }
+
+  it('keeps what another tab stored after the previous cache loaded', async () => {
+    const name = freshName();
+    const old = await openCache(name);
+    const otherTab = await openCache(name);
+    // Offline edits in the other tab, not synced yet: only the cache holds them.
+    typeAsOther(otherTab.doc, 'offline in b ');
+    type(old.doc, 'refused ');
+    old.cache.destroy();
+    const { cache } = await replaceWith(name, serverDoc('server'), old.cache);
+    typeAsOther(otherTab.doc, 'later in b ');
+    cache.destroy();
+    otherTab.cache.destroy();
+    expect(await reopenedBoth(name)).toEqual({
+      note: 'server',
+      other: 'later in b offline in b ',
+    });
+  });
+
+  it('deletes what another tab stored before the previous cache loaded it (it is in that tab’s doc)', async () => {
+    const name = freshName();
+    const otherTab = await openCache(name);
+    typeAsOther(otherTab.doc, 'early in b ');
+    await settled(name);
+    const old = await openCache(name);
+    expect(old.doc.getText('other').toString()).toBe('early in b ');
+    type(old.doc, 'refused ');
+    old.cache.destroy();
+    const { cache } = await replaceWith(name, serverDoc('server'), old.cache);
+    cache.destroy();
+    expect(await reopenedBoth(name)).toEqual({ note: 'server', other: '' });
+    // Still in the other tab's doc, which its next merge stores again.
+    expect(otherTab.doc.getText('other').toString()).toBe('early in b ');
+    otherTab.cache.destroy();
+  });
+
+  it('deletes what the previous cache merged, and what it wrote after', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const name = freshName();
+      const old = await openCache(name);
+      for (let i = 0; i < PREFERRED_TRIM_SIZE; i++) type(old.doc, 'x');
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(old.cache._dbsize).toBe(1));
+      type(old.doc, 'refused ');
+      old.cache.destroy();
+      const { cache } = await replaceWith(name, serverDoc('server'), old.cache);
+      cache.destroy();
+      expect(await reopened(name)).toBe('server');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps what the previous cache read but closed before applying', async () => {
+    const name = freshName();
+    const otherTab = await openCache(name);
+    typeAsOther(otherTab.doc, 'in b ');
+    await settled(name);
+    const old = await attachBoardCache(name, new Y.Doc(), vi.fn());
+    if (!old) throw new Error('could not open');
+    old.destroy();
+    await old.loaded;
+    expect(old.doc.getText('other').toString()).toBe('');
+    const { cache } = await replaceWith(name, serverDoc('server'), old);
+    cache.destroy();
+    otherTab.cache.destroy();
+    expect(await reopenedBoth(name)).toEqual({ note: 'server', other: 'in b ' });
+  });
+
+  it('deletes nothing when there was no previous cache', async () => {
+    const name = freshName();
+    const earlier = await openCache(name);
+    typeAsOther(earlier.doc, 'stored ');
+    earlier.cache.destroy();
+    const { cache } = await replaceWith(name, serverDoc('server'), null);
+    cache.destroy();
+    expect(await reopenedBoth(name)).toEqual({ note: 'server', other: 'stored ' });
+  });
+
   it('detaches, and still settles, when the replacement aborts', async () => {
     const name = freshName();
     const old = await openCache(name);
     type(old.doc, 'refused ');
     old.cache.destroy();
     abortNextCommit();
-    const { cache, doc, onUnavailable } = await replaceWith(name, serverDoc('server'));
+    const { cache, doc, onUnavailable } = await replaceWith(name, serverDoc('server'), old.cache);
     expect(doc.getText('note').toString()).toBe('server');
     await expectDetachedAndEditing(name, cache, doc, onUnavailable);
   });

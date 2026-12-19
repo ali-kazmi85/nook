@@ -51,7 +51,7 @@ export function BoardPage({ slug }: { slug: string }) {
     (rejection: SyncRejection) => {
       const notice = syncRejectionNotice(rejection);
       if (notice.readOnly) setReadOnly(true);
-      // Repeats of one refusal (every reconnect resends the change) replace each other.
+      // Repeats replace each other: 4429 resends the change after each reconnect.
       toast.show(notice.message, { tone: 'error', ...(notice.readOnly && { duration: null }) });
     },
     [toast],
