@@ -12,7 +12,7 @@ interface RemoteEditingTagsProps {
 
 /**
  * "<Name> is editing" tags (RT-05, design system "Remote-editing badge"): upright, above
- * the top-right of the outline (`RemoteSelectionLayer`) of each object someone else is
+ * the top-right of the outline (`RemoteSelections`) of each object someone else is
  * editing (`outlineTagAnchor`), in their color, one per person. A DOM overlay like the cursors' name tags, so the text stays crisp at any zoom.
  */
 export function RemoteEditingTags({ camera, edits }: RemoteEditingTagsProps) {

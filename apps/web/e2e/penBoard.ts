@@ -20,7 +20,7 @@ interface KonvaNode {
 interface KonvaLayer extends KonvaNode {
   find(selector: string): KonvaNode[];
 }
-type KonvaWindow = Window & { Konva: { stages: { getLayers(): KonvaLayer[] }[] } };
+type KonvaWindow = Window & { Konva: { stages: { find(selector: string): KonvaLayer[] }[] } };
 
 export const presence = (page: Page) =>
   page.evaluate(() => (window as unknown as PresenceWindow).__nookTest.presence());
@@ -32,21 +32,23 @@ export const receivePresence = (page: Page, update: Uint8Array) =>
   );
 
 /**
- * The filled stroke outlines (closed Konva lines) on each layer: the objects layer,
- * and `drafts`, the strokes still being drawn (absent when there are none).
+ * The filled stroke outlines (closed Konva lines): on the object layers, and in
+ * `drafts`, the strokes still being drawn (absent when there are none).
  */
 export function strokeFills(page: Page): Promise<{ objects: string[]; drafts: string[] | null }> {
   return page.evaluate(() => {
-    const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers() ?? [];
-    const fills = (layer: KonvaLayer | undefined) =>
-      layer
-        ?.find('Line')
+    const stage = (window as unknown as KonvaWindow).Konva.stages[0];
+    const fills = (nodes: KonvaLayer[]) =>
+      nodes
+        .flatMap((node) => node.find('Line'))
         .map((line) => line.getAttrs())
         .filter((attrs) => attrs.closed === true)
         .map((attrs) => String(attrs.fill));
-    const drafts = layers.find((layer) => layer.getAttrs().name === 'drafts');
-    // Layer 0 is the dot grid; layer 1 holds the board's objects.
-    return { objects: fills(layers[1]) ?? [], drafts: fills(drafts) ?? null };
+    const drafts = stage?.find('.drafts') ?? [];
+    return {
+      objects: fills(stage?.find('.objects') ?? []),
+      drafts: drafts.length > 0 ? fills(drafts) : null,
+    };
   });
 }
 

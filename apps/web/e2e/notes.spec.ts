@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
 import { expectNoteTextRemeasuredAfterFontLoad } from './fontRemeasure';
+import { objectPixel } from './objectLayers';
 import { stubGateway } from './syncStub';
 
 /** Sticky notes (#12): creating, editing in place, persistence and how they look. */
@@ -33,7 +34,7 @@ interface KonvaNode {
   textArr: { text: string; width: number }[];
 }
 interface KonvaGlobal {
-  stages: { getLayers(): { find(selector: string): KonvaNode[] }[] }[];
+  stages: { find(selector: string): { find(selector: string): KonvaNode[] }[] }[];
   Text: new (attrs: Record<string, unknown>) => KonvaNode;
 }
 type KonvaWindow = Window & { Konva: KonvaGlobal };
@@ -237,8 +238,8 @@ test('the editor lines up with the note at any zoom and tilt', async ({ page }) 
   await expect(editor(page)).toHaveValue('Aligned');
 
   const rect = await page.evaluate(() => {
-    const layer = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers()[1];
-    return layer?.find('Rect')[0]?.getClientRect({ skipShadow: true });
+    const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.find('.objects') ?? [];
+    return layers.flatMap((layer) => layer.find('Rect'))[0]?.getClientRect({ skipShadow: true });
   });
   if (!rect) throw new Error('note not drawn');
   const box = await boardBox(page);
@@ -276,20 +277,6 @@ test('an open IME composition is not cut short by outside keys', async ({ page }
   await page.keyboard.press('Escape');
   await expect(editor(page)).toHaveCount(0);
 });
-
-/** RGB of a pixel on the objects layer, in board coordinates, plus its alpha. */
-function objectPixel(page: Page, x: number, y: number) {
-  return page.evaluate(
-    ([px, py]) => {
-      const canvas = document.querySelectorAll<HTMLCanvasElement>('.konvajs-content canvas')[1];
-      const context = canvas?.getContext('2d');
-      if (!canvas || !context) throw new Error('no objects layer');
-      const ratio = canvas.width / canvas.getBoundingClientRect().width;
-      return [...context.getImageData(px * ratio, py * ratio, 1, 1).data];
-    },
-    [x, y] as const,
-  );
-}
 
 function tokenRgb(page: Page, token: string) {
   return page.evaluate((name) => {

@@ -14,7 +14,7 @@ interface KonvaNode {
 }
 interface KonvaWindow {
   Konva: {
-    stages: { getLayers(): { find(selector: string): KonvaNode[] }[] }[];
+    stages: { find(selector: string): { find(selector: string): KonvaNode[] }[] }[];
     Text: new (attrs: Record<string, unknown>) => KonvaNode;
   };
   paper?: KonvaNode | undefined;
@@ -56,7 +56,7 @@ export async function expectNoteTextRemeasuredAfterFontLoad(page: Page): Promise
   const lines = () =>
     page.evaluate(() => {
       const { Konva } = window as unknown as KonvaWindow;
-      const text = Konva.stages[0]?.getLayers()[1]?.find('Text')[0];
+      const text = Konva.stages[0]?.find('.objects').flatMap((layer) => layer.find('Text'))[0];
       if (!text) return null;
       const fresh = new Konva.Text(text.getAttrs());
       const widths = (node: KonvaNode) => node.textArr.map((line) => Math.round(line.width));
@@ -69,7 +69,7 @@ export async function expectNoteTextRemeasuredAfterFontLoad(page: Page): Promise
   // Remember the note's paper node: only its text should be rebuilt.
   await page.evaluate(() => {
     const win = window as unknown as KonvaWindow;
-    win.paper = win.Konva.stages[0]?.getLayers()[1]?.find('Rect')[0];
+    win.paper = win.Konva.stages[0]?.find('.objects').flatMap((layer) => layer.find('Rect'))[0];
   });
 
   release();
@@ -84,7 +84,9 @@ export async function expectNoteTextRemeasuredAfterFontLoad(page: Page): Promise
   expect((await lines())?.drawn).not.toEqual(before?.drawn);
   const samePaper = await page.evaluate(() => {
     const win = window as unknown as KonvaWindow;
-    return win.Konva.stages[0]?.getLayers()[1]?.find('Rect')[0] === win.paper;
+    return (
+      win.Konva.stages[0]?.find('.objects').flatMap((layer) => layer.find('Rect'))[0] === win.paper
+    );
   });
   expect(samePaper).toBe(true);
 }
