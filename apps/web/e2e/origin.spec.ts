@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { expect, test, type Page } from '@playwright/test';
 import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
 
@@ -7,7 +11,9 @@ import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
  * The foreign page is served by the test itself. Chromium's Local Network Access
  * checks would block that page's socket to localhost before it reached the gateway, so
  * they're off here: a deployed gateway isn't on the visitor's local network, so only
- * the gateway's own check stands between it and another site.
+ * the gateway's own check stands between it and another site. A local server with no
+ * Origin check is the control: the same page reaching it proves the browser let the
+ * socket out, so only the gateway can have refused the board's.
  */
 
 test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
@@ -15,6 +21,38 @@ test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
 const FOREIGN = 'http://foreign-site.test';
 
 test.use({ launchOptions: { args: ['--disable-features=LocalNetworkAccessChecks'] } });
+
+/** RFC 6455's GUID for the handshake's `Sec-WebSocket-Accept`. */
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+/** A local WebSocket endpoint that accepts every upgrade and records each `Origin`. */
+async function openEndpoint(): Promise<{ url: string; origins: string[]; close(): void }> {
+  const origins: string[] = [];
+  const sockets: Duplex[] = [];
+  const server = createServer((_req, res) => res.writeHead(426).end());
+  server.on('upgrade', (req, socket) => {
+    origins.push(String(req.headers.origin));
+    sockets.push(socket);
+    const accept = createHash('sha1')
+      .update(`${String(req.headers['sec-websocket-key'])}${WS_GUID}`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    socket.on('error', () => undefined);
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `ws://localhost:${port}/`,
+    origins,
+    close() {
+      // Upgraded sockets are no longer the server's, so it can't close them itself.
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    },
+  };
+}
 
 /** Opens the board's socket from the page: `open` once upgraded, `refused` if it fails. */
 function openSocket(page: Page, url: string): Promise<'open' | 'refused'> {
@@ -39,12 +77,20 @@ test('a page on another site cannot open a board socket; the app on its own orig
   const slug = await createBoard();
   const socketUrl = new URL(`/api/sync/${slug}`, baseURL);
   socketUrl.protocol = 'ws:';
+  const control = await openEndpoint();
 
   await page.route(`${FOREIGN}/**`, (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>other site</title>' }),
   );
   await page.goto(`${FOREIGN}/`);
   expect(await page.evaluate(() => location.origin)).toBe(FOREIGN);
+  try {
+    // The control: the browser lets this page's sockets reach localhost.
+    expect(await openSocket(page, control.url)).toBe('open');
+    expect(control.origins).toEqual([FOREIGN]);
+  } finally {
+    control.close();
+  }
   expect(await openSocket(page, socketUrl.href)).toBe('refused');
 
   await page.goto('/');
