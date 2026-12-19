@@ -2,6 +2,7 @@ import type { ConnectionStatus } from '@nook/shared';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type * as Y from 'yjs';
 import { browserEnvironment, createBrowserSocket, syncUrl } from '@/sync/browser';
+import { metrics } from '@/sync/metricsBeacon';
 import {
   SyncProvider,
   type SyncRejection,
@@ -85,14 +86,17 @@ class SyncSession {
       createSocket: createBrowserSocket,
       onRejected: (rejection) => this.onRejected?.(rejection),
       onReset: this.reset,
+      onSynced: metrics.synced,
       ...(resumed && { resumed }),
     });
     this.provider = provider;
+    const detachMetrics = metrics.attach();
     const unsubscribe = provider.subscribe(onChange);
     onChange();
     return () => {
       unsubscribe();
       provider.destroy();
+      detachMetrics();
       if (this.provider === provider) this.provider = null;
     };
   };

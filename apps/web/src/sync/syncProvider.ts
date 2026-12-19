@@ -92,6 +92,14 @@ export interface SyncReset extends SyncResume {
   doc: Y.Doc;
 }
 
+/** How a connection's sync went, for the client metrics beacon (#27). */
+export interface SyncTiming {
+  /** From opening the socket to the gateway's sync step 2, in ms. */
+  ms: number;
+  /** Whether the board had synced before: on an earlier socket, or before a handover. */
+  reconnect: boolean;
+}
+
 export interface SyncProviderOptions {
   url: string;
   doc: Y.Doc;
@@ -108,6 +116,8 @@ export interface SyncProviderOptions {
   onReset: (reset: SyncReset) => void;
   /** Set when `doc` came from `onReset`: it holds only what the gateway sent. */
   resumed?: SyncResume;
+  /** Called each time a socket syncs the board (not a fetch after a refusal), with its timing. */
+  onSynced?: (timing: SyncTiming) => void;
   random?: () => number;
 }
 
@@ -236,10 +246,15 @@ export class SyncProvider {
   private fetching: Y.Doc | null = null;
   /** The state vector of the gateway's sync step 1 on the current socket, once it came. */
   private serverState: Uint8Array | null = null;
+  /** When the current socket was opened (`performance.now()`). */
+  private connectedAt = 0;
+  /** Whether the board synced before: on an earlier socket, or before a handover. */
+  private syncedBefore: boolean;
 
   constructor(private readonly options: SyncProviderOptions) {
     this.receiveOnly = options.resumed?.receiveOnly ?? false;
     this.dirty = options.resumed === undefined;
+    this.syncedBefore = options.resumed !== undefined;
     this.status = options.resumed?.status ?? null;
     options.doc.on('update', this.onDocUpdate);
     options.awareness.on('update', this.onAwarenessUpdate);
@@ -283,6 +298,7 @@ export class SyncProvider {
     clearTimeout(this.retry);
     this.retry = undefined;
     this.serverState = null;
+    this.connectedAt = performance.now();
     const socket = this.options.createSocket(this.options.url);
     socket.binaryType = 'arraybuffer';
     this.socket = socket;
@@ -433,6 +449,9 @@ export class SyncProvider {
     clearTimeout(this.grace);
     this.graceOver = false;
     this.refreshStatus();
+    const reconnect = this.syncedBefore;
+    this.syncedBefore = true;
+    this.options.onSynced?.({ ms: performance.now() - this.connectedAt, reconnect });
   }
 
   private startGrace(ms = RECONNECTING_AFTER_MS): void {
