@@ -15,11 +15,15 @@ import { createSyncGateway, type GatewayOptions } from './gateway';
 import * as Y from 'yjs';
 import { decodeFrame, updateFrame } from './protocol';
 
-/** A store whose appends can be held, and which counts the appends that started. */
+/**
+ * A store whose appends can be held, which counts the appends that started, and which
+ * can fail every append after the first `failAfter`.
+ */
 class HeldStore extends MemoryStore {
   private gate: Promise<void> | null = null;
   private open: () => void = () => undefined;
   started = 0;
+  failAfter = Infinity;
 
   hold(): void {
     this.gate = new Promise((resolve) => (this.open = resolve));
@@ -32,7 +36,9 @@ class HeldStore extends MemoryStore {
 
   override async append(boardId: string, updates: readonly Uint8Array[], origin: string) {
     this.started += 1;
+    const failing = this.started > this.failAfter;
     await this.gate;
+    if (failing) throw new Error('db down');
     return super.append(boardId, updates, origin);
   }
 }
@@ -158,24 +164,30 @@ describe('gateway storing queued updates together (#141)', () => {
 
   it('closes every socket of a batch whose append fails, publishes none of it and reloads', async () => {
     const { store, published, events, a, a2, b } = await setup();
+    // The append in flight goes through; the next one, with both sockets' updates, fails.
+    store.failAfter = store.started + 1;
     await inFlight(store, a, 'in flight');
     addNote(a.doc, 'lost-a');
     addNote(a2.doc, 'lost-b');
     await settle();
-    const before = published.filter((type) => type === 'doc-update').length;
     const loads = store.loads;
-    store.failAppends = new Error('db down');
 
     store.release();
-    await a.until(() => a.closes.length > 0);
-    await a2.until(() => a2.closes.length > 0);
+    await a.until(() => a.closes.length > 0, 2_000);
+    await a2.until(() => a2.closes.length > 0, 2_000);
     expect(a.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
     expect(a2.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
-    expect(events.filter((e) => e.event === 'persist_fail')).toHaveLength(2);
+    expect(events.filter((e) => e.event === 'persist_fail')).toHaveLength(1);
     await vi.waitFor(() => expect(store.loads).toBeGreaterThan(loads));
+    await b.until(() => noteTexts(b.doc).includes('in flight'));
     await settle();
-    expect(published.filter((type) => type === 'doc-update').length).toBe(before);
-    expect(noteTexts(b.doc)).toEqual(['seed']);
+    // Only the update that was stored went out.
+    expect(published.filter((type) => type === 'doc-update')).toHaveLength(2);
+    expect(noteTexts(b.doc)).toEqual(['in flight', 'seed']);
+    expect(noteTexts(store.docOf([...store.updates.keys()][0] ?? ''))).toEqual([
+      'in flight',
+      'seed',
+    ]);
   });
 
   it('rejects an invalid update for its socket alone, after storing the ones accepted before it', async () => {
@@ -247,7 +259,7 @@ describe('gateway storing queued updates together (#141)', () => {
 
     store.release();
     const all = ['one', 'seed', 'three', 'two'];
-    await b.until(() => noteTexts(b.doc).length === all.length);
+    await b.until(() => noteTexts(b.doc).length === all.length, 2_000);
     expect(noteTexts(b.doc)).toEqual(all);
     expect(store.appends).toEqual([1, 1, 2]);
     expect(noteTexts(store.docOf([...store.updates.keys()][0] ?? ''))).toEqual(all);
