@@ -22,8 +22,8 @@ const OFFLINE = 10;
 type GateWindow = Window & { __releaseCache(): void };
 
 /** Holds back the board cache's open until the test calls `window.__releaseCache()`. */
-function gateCacheOpen(context: BrowserContext): Promise<void> {
-  return context.addInitScript(() => {
+async function gateCacheOpen(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
