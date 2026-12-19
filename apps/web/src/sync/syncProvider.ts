@@ -20,6 +20,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { reconnectDelay } from './backoff';
 import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './heartbeat';
+import { lackedBy } from './serverLacks';
 
 /** How long a dropped connection may take to come back before the status says so (RT-10). */
 export const RECONNECTING_AFTER_MS = 1_000;
@@ -154,6 +155,9 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  *   while apart (offline edits included) is exchanged on reconnect (RT-08).
  * - Every doc change not applied by this provider is sent: local edits, undo and
  *   redo (whose origin is the `Y.UndoManager`), and updates loaded from the cache.
+ *   Only what the gateway lacks goes, by the state vector of its sync step 1 on this
+ *   socket; until that arrives, the reply to it carries the change (issue 176). So a
+ *   cache load landing after the handshake doesn't send the gateway what it has.
  * - Doc frames go out in order through one paced queue per socket, and a change
  *   whose frame would pass the gateway's 1 MB limit is sent in pieces (ADR-011), so
  *   an offline backlog of any size syncs.
@@ -216,6 +220,8 @@ export class SyncProvider {
   private dirty: boolean;
   /** The doc being fetched after a refusal, which the gateway's state goes into. */
   private fetching: Y.Doc | null = null;
+  /** The state vector of the gateway's sync step 1 on the current socket, once it came. */
+  private serverState: Uint8Array | null = null;
 
   constructor(private readonly options: SyncProviderOptions) {
     this.receiveOnly = options.resumed?.receiveOnly ?? false;
@@ -262,6 +268,7 @@ export class SyncProvider {
     if (this.destroyed || this.socket) return;
     clearTimeout(this.retry);
     this.retry = undefined;
+    this.serverState = null;
     const socket = this.options.createSocket(this.options.url);
     socket.binaryType = 'arraybuffer';
     this.socket = socket;
@@ -358,6 +365,7 @@ export class SyncProvider {
         if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1) {
           decoding.readVarUint(decoder);
           const stateVector = decoding.readVarUint8Array(decoder);
+          this.serverState = stateVector;
           // The reply is this client's state: not while receive-only or fetching.
           if (!this.receiveOnly && !this.fetching) this.sendStateAsUpdate(stateVector);
           return;
@@ -457,14 +465,21 @@ export class SyncProvider {
     }
   }
 
-  /** Changes made while no socket is open are not lost: the next handshake sends them. */
+  /**
+   * Changes made while no socket is open, or before the gateway's sync step 1 came, are
+   * not lost: the reply to the next step 1 sends them. After it, only what the gateway
+   * lacks by that step's state vector goes (issue 176).
+   */
   private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
     if (origin === this) return;
     this.dirty = true;
-    if (this.receiveOnly || this.fetching || !this.openSocket()) return;
-    const pieces = fitsInFrame(update)
-      ? [update]
-      : piecesOf(update, () => splitDocUpdate(this.options.doc, update));
+    const { serverState } = this;
+    if (this.receiveOnly || this.fetching || !this.openSocket() || !serverState) return;
+    const lacked = lackedBy(update, serverState);
+    if (!lacked) return;
+    const pieces = fitsInFrame(lacked)
+      ? [lacked]
+      : piecesOf(lacked, () => splitDocUpdate(this.options.doc, lacked));
     for (const piece of pieces) this.uploads?.push(piece);
   };
 
