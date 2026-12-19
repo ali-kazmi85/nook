@@ -203,8 +203,9 @@ export class SyncProvider {
   private destroyed = false;
   /**
    * Set once the gateway refused a change because the board reached its size limit
-   * (ADR-007): from then on this provider only receives. The refused change stays in the
-   * local doc, so sending it again would only be refused again on every reconnect.
+   * (ADR-007), here or in the provider that handed this doc over: from then on it only
+   * receives. A board already over the limit refuses even an empty step 2, so sending
+   * one would be refused again on every reconnect.
    */
   private receiveOnly: boolean;
   /**
