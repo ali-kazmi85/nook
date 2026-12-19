@@ -75,4 +75,21 @@ describe('redisProxy freeze (#128)', () => {
     const after = await connected();
     expect(await after.echo('z')).toBe('z');
   });
+
+  it('accepts and closes every connection with closeAtOnce, and carries them again after a restart (#137)', async () => {
+    await proxy.stop();
+    await proxy.start({ closeAtOnce: true });
+    const { port } = new URL(proxy.url);
+    const socket = net.connect(Number(port), '127.0.0.1');
+    const events: string[] = [];
+    socket.on('connect', () => events.push('connect'));
+    socket.on('error', () => undefined);
+    socket.on('close', () => events.push('close'));
+    await sleep(200);
+    expect(events).toEqual(['connect', 'close']);
+
+    await proxy.stop();
+    await proxy.start();
+    expect(await (await connected()).echo('a')).toBe('a');
+  });
 });

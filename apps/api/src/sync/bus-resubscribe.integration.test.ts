@@ -235,6 +235,9 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
   async function run(delayMs: number, retryMs?: number): Promise<string> {
     const proxy = await redisProxy(redisUrl ?? '');
     const subscriber = createBusRedis(proxy.url, () => undefined);
+    // The test makes every drop itself: the socket timeout mustn't add one of its own
+    // when a busy machine starves the event loop while the proxy is frozen.
+    subscriber.options.socketTimeout = 30_000;
     if (retryMs !== undefined) subscriber.options.retryStrategy = () => retryMs;
     const bus = createRedisBusFromClients(
       createBusRedis(redisUrl ?? '', () => undefined),
