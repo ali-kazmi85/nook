@@ -487,7 +487,7 @@ describe('gateway with no other instance on the board (#36)', () => {
     const url = await instance(store, { bus, reloadIntervalMs: 0 });
     const watcher = await joined(url);
     const elsewhere = new Y.Doc();
-    elsewhere.on('update', (update: Uint8Array) => void store.append(id, update, 'elsewhere'));
+    elsewhere.on('update', (update: Uint8Array) => void store.append(id, [update], 'elsewhere'));
     addNote(elsewhere, 'stored, never published');
     await settle();
     expect(noteTexts(watcher.doc)).toHaveLength(0);

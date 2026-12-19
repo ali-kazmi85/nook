@@ -1,6 +1,6 @@
 import type { Db } from '../db/client';
 import {
-  appendUpdate,
+  appendUpdates,
   compact,
   getBoardBySlug,
   loadBoardState,
@@ -17,7 +17,8 @@ export interface BoardRef {
 export interface BoardStore {
   findBoard(slug: string): Promise<BoardRef | undefined>;
   load(boardId: string): Promise<BoardState>;
-  append(boardId: string, update: Uint8Array, origin: string): Promise<number>;
+  /** Stores the updates in one transaction, one row each (#141). */
+  append(boardId: string, updates: readonly Uint8Array[], origin: string): Promise<void>;
   compact(boardId: string): Promise<CompactResult>;
 }
 
@@ -28,7 +29,9 @@ export function createDbStore(db: Db): BoardStore {
       return board && { id: board.id, slug: board.slug };
     },
     load: (boardId) => loadBoardState(db, boardId),
-    append: (boardId, update, origin) => appendUpdate(db, boardId, update, origin),
+    async append(boardId, updates, origin) {
+      await appendUpdates(db, boardId, updates, origin);
+    },
     compact: (boardId) => compact(db, boardId),
   };
 }

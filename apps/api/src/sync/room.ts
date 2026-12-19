@@ -41,6 +41,7 @@ import {
 } from './protocol';
 import { CorruptSnapshotError } from '../db/merge';
 import type { BoardState } from '../db/repository';
+import { UpdateInbox } from './inbox';
 import { SocketOutbox } from './outbox';
 import { PresenceOwners, type PresenceSource } from './presence-owners';
 import type { BoardRef, BoardStore } from './store';
@@ -93,6 +94,20 @@ export const boardChannel = (boardId: string) => `board:${boardId}`;
  */
 const PRESENCE_CHUNK_BYTES = MAX_MESSAGE_BYTES - 128;
 
+/** A doc update a socket sent, waiting in the room's inbox. */
+interface Inbound {
+  ws: WebSocket;
+  update: Uint8Array;
+  receivedAt: number;
+}
+
+/** An inbound update the live doc took: the part that was new to it. */
+interface Accepted {
+  ws: WebSocket;
+  effective: Uint8Array;
+  receivedAt: number;
+}
+
 /**
  * One board on one gateway instance: the sockets connected here, a cached live
  * Y.Doc (snapshot + tail, kept current with local and bus updates) and the
@@ -100,7 +115,9 @@ const PRESENCE_CHUNK_BYTES = MAX_MESSAGE_BYTES - 128;
  *
  * Inbound doc updates go through one queue per room: validate against the live doc,
  * append to Postgres (awaited: a persisted update is an acknowledged update), then
- * publish to the bus and broadcast to the other local sockets (ADR-003).
+ * publish to the bus and broadcast to the other local sockets (ADR-003). Updates that
+ * arrive while an append is in flight are stored together by the next one (#141), so
+ * a board's latency doesn't grow with its update rate once that outpaces Postgres.
  */
 export class Room {
   readonly sockets = new Set<WebSocket>();
@@ -143,6 +160,7 @@ export class Room {
   private lastLoadAt = Number.NEGATIVE_INFINITY;
   private compacting = false;
   private queue: Promise<void> = Promise.resolve();
+  private readonly inbox = new UpdateInbox<Inbound>();
   private closed = false;
 
   constructor(ctx: RoomContext) {
@@ -175,9 +193,15 @@ export class Room {
     return this.sockets.size === 0 && this.pending === 0;
   }
 
-  /** Resolves once every queued update has been handled. */
-  drained(): Promise<void> {
-    return this.queue;
+  /**
+   * Resolves once every queued update has been handled, including work queued while
+   * waiting (#141).
+   */
+  async drained(): Promise<void> {
+    for (let queue = this.queue; ; queue = this.queue) {
+      await queue;
+      if (queue === this.queue) return;
+    }
   }
 
   /** The live doc, loading it from the store first if needed. */
@@ -217,17 +241,11 @@ export class Room {
       case 'sync-step1':
         void this.answerSyncStep1(ws, frame.stateVector);
         return;
-      case 'doc-update': {
-        const receivedAt = performance.now();
-        this.queue = this.queue
-          .then(() => this.handleUpdate(ws, frame.update, receivedAt))
-          .catch((error: unknown) => {
-            // Keep the queue alive (and the room releasable) whatever went wrong.
-            this.log({ event: 'update_fail', ...errorSummary(error) });
-            ws.close(SyncCloseCode.persistFailed, 'update failed');
-          });
+      case 'doc-update':
+        if (this.inbox.push({ ws, update: frame.update, receivedAt: performance.now() })) {
+          this.queueInbox();
+        }
         return;
-      }
       case 'awareness':
         this.relayAwareness(ws, frame.update);
         return;
@@ -405,9 +423,33 @@ export class Room {
 
   /** Drops the live doc (it may hold a rejected update) and reloads it from the store. */
   private invalidate(): void {
-    this.doc?.destroy();
+    if (this.doc) this.reloadAfter(this.doc, Promise.resolve());
+    else this.ready().catch(() => undefined);
+  }
+
+  /**
+   * Takes `doc` out of service at once, since it may hold a rejected update nobody may
+   * read, and reloads the live doc from the store once `stored` has settled: the
+   * updates taken before the rejected one are stored by then (#141). The reload can
+   * hold updates other instances stored but whose PUBLISH hasn't arrived yet, and those
+   * no longer count as new when it does, so the sockets get them from the reload.
+   */
+  private reloadAfter(doc: Y.Doc, stored: Promise<void>): void {
     this.doc = null;
-    this.ready().catch(() => undefined);
+    // A `stored` that rejected has closed its sockets; the reload runs regardless.
+    const reload = stored.catch(() => undefined).then(() => this.load());
+    this.loading = reload;
+    reload
+      .then(
+        (fresh) => {
+          const missed = newIn(doc, Y.encodeStateAsUpdate(fresh, Y.encodeStateVector(doc)));
+          if (missed) this.broadcast(updateFrame(missed));
+        },
+        // `load` logs a failed load and closes the sockets.
+        () => undefined,
+      )
+      .catch((error: unknown) => this.log({ event: 'update_fail', ...errorSummary(error) }))
+      .finally(() => doc.destroy());
   }
 
   private async answerSyncStep1(ws: WebSocket, stateVector: Uint8Array): Promise<void> {
@@ -435,51 +477,125 @@ export class Room {
     ws.send(frame, { binary: true });
   }
 
-  private async handleUpdate(ws: WebSocket, update: Uint8Array, receivedAt: number) {
-    const doc = await this.ready().catch(() => null);
-    if (!doc) return;
-    const gap = hasClockGap(doc, update);
-    if (gap === null) return this.reject(ws, 'malformed');
-    // Cheap pre-check: the client skipped updates we never got. Re-sync without touching the doc.
-    if (gap) return this.resync(ws, doc);
+  /**
+   * Queues the handling of the updates in the inbox: as many as one append takes, all
+   * that arrived while the queue was busy. Leftovers get the next turn.
+   */
+  private queueInbox(): void {
+    this.queue = this.queue
+      .then(() => this.drainInbox())
+      .catch(() => {
+        // Only a log sink that throws while reporting a failed batch gets here. Updates
+        // still waiting get a turn of their own, so the inbox never stalls.
+        if (this.inbox.size > 0) this.queueInbox();
+      });
+  }
 
-    const applied: Uint8Array[] = [];
-    const capture = (effective: Uint8Array, origin: unknown) => {
-      if (origin === ws) applied.push(effective);
-    };
-    doc.on('update', capture);
-    const result = applyValidatedUpdate(doc, update, { stateBytes: this.stateBytes, origin: ws });
-    doc.off('update', capture);
-    if (!result.ok) {
-      this.invalidate();
-      if (result.reason !== 'missing-deps') return this.reject(ws, result.reason);
-      return this.resync(ws, await this.ready().catch(() => null));
+  /** Handles the inbox batch by batch, until a take leaves it empty. */
+  private async drainInbox(): Promise<void> {
+    for (let more = true; more;) {
+      const taken = this.inbox.take();
+      more = taken.more;
+      try {
+        await this.handleUpdates(taken.batch);
+      } catch (error) {
+        // The live doc may hold updates of this batch that were never stored. Dropping it
+        // means the senders' re-sync brings them back, and then they are stored.
+        this.invalidate();
+        // Keep the queue alive (and the room releasable) whatever went wrong.
+        this.failBatch(taken.batch, error);
+      }
     }
-    // Nothing new, e.g. a re-sent update after a reconnect: nothing to store or relay.
-    const [effective] = applied;
-    if (!effective) return;
+  }
 
-    this.stateBytes += effective.byteLength;
-    if (this.stateBytes > MAX_SNAPSHOT_BYTES)
-      this.stateBytes = Y.encodeStateAsUpdate(doc).byteLength;
+  /** Closes the sockets of updates whose handling failed, so their clients re-sync. */
+  private failBatch(batch: readonly { ws: WebSocket }[], error: unknown): void {
+    for (const { ws } of batch) ws.close(SyncCloseCode.persistFailed, 'update failed');
+    this.log({ event: 'update_fail', ...errorSummary(error) });
+  }
+
+  /**
+   * Applies each update to the live doc in order, then stores those it took in one
+   * append and relays them. An update that fails validation drops the doc, and the
+   * reload waits until the ones taken before it are stored, so it doesn't lose them.
+   */
+  private async handleUpdates(batch: Inbound[]): Promise<void> {
+    let accepted: Accepted[] = [];
+    for (const { ws, update, receivedAt } of batch) {
+      const doc = await this.ready().catch(() => null);
+      if (!doc) continue;
+      const gap = hasClockGap(doc, update);
+      if (gap === null) {
+        this.reject(ws, 'malformed');
+        continue;
+      }
+      // Cheap pre-check: the client skipped updates we never got. Re-sync without touching the doc.
+      if (gap) {
+        this.resync(ws, doc);
+        continue;
+      }
+
+      const applied: Uint8Array[] = [];
+      const capture = (effective: Uint8Array, origin: unknown) => {
+        if (origin === ws) applied.push(effective);
+      };
+      doc.on('update', capture);
+      const result = applyValidatedUpdate(doc, update, {
+        stateBytes: this.stateBytes,
+        origin: ws,
+      });
+      doc.off('update', capture);
+      if (!result.ok) {
+        this.reloadAfter(doc, this.persist(accepted));
+        accepted = [];
+        if (result.reason !== 'missing-deps') this.reject(ws, result.reason);
+        else this.resync(ws, await this.ready().catch(() => null));
+        continue;
+      }
+      // Nothing new, e.g. a re-sent update after a reconnect: nothing to store or relay.
+      const [effective] = applied;
+      if (!effective) continue;
+
+      this.stateBytes += effective.byteLength;
+      if (this.stateBytes > MAX_SNAPSHOT_BYTES)
+        this.stateBytes = Y.encodeStateAsUpdate(doc).byteLength;
+      accepted.push({ ws, effective, receivedAt });
+    }
+    await this.persist(accepted);
+  }
+
+  /** Stores accepted updates in one append, then publishes and broadcasts each one. */
+  private async persist(accepted: Accepted[]): Promise<void> {
+    if (accepted.length === 0) return;
     try {
-      await this.ctx.store.append(this.ctx.board.id, effective, this.ctx.instanceId);
+      const updates = accepted.map(({ effective }) => effective);
+      await this.ctx.store.append(this.ctx.board.id, updates, this.ctx.instanceId);
     } catch (error) {
       this.log({ event: 'persist_fail', ...errorSummary(error) });
       this.invalidate();
-      ws.close(SyncCloseCode.persistFailed, 'persist failed');
+      for (const { ws } of accepted) ws.close(SyncCloseCode.persistFailed, 'persist failed');
       return;
     }
-    const frame = updateFrame(effective);
-    const missed = () => this.unsent.note(effective);
-    if (!this.publish(frame, missed)) missed();
-    this.broadcast(frame, ws);
-    this.log({
-      event: 'doc_update',
-      bytes: effective.byteLength,
-      sync_latency_ms: Math.round((performance.now() - receivedAt) * 10) / 10,
-    });
-    this.countUpdate(effective.byteLength);
+    try {
+      // Every update goes out before any is logged, so a failing log sink can't hold one back.
+      for (const { ws, effective } of accepted) {
+        const frame = updateFrame(effective);
+        const missed = () => this.unsent.note(effective);
+        if (!this.publish(frame, missed)) missed();
+        this.broadcast(frame, ws);
+      }
+      for (const { effective, receivedAt } of accepted) {
+        this.log({
+          event: 'doc_update',
+          bytes: effective.byteLength,
+          batch: accepted.length,
+          sync_latency_ms: Math.round((performance.now() - receivedAt) * 10) / 10,
+        });
+        this.countUpdate(effective.byteLength);
+      }
+    } catch (error) {
+      this.failBatch(accepted, error);
+    }
   }
 
   private reject(ws: WebSocket, reason: DocUpdateError): void {
@@ -795,17 +911,8 @@ export class Room {
    * `doc` (null if none). Only that counts towards the compaction thresholds.
    */
   private applyRemote(doc: Y.Doc, update: Uint8Array): Uint8Array | null {
-    const applied: Uint8Array[] = [];
-    const capture = (effective: Uint8Array) => applied.push(effective);
-    doc.on('update', capture);
-    try {
-      Y.applyUpdate(doc, update, FROM_BUS);
-    } finally {
-      doc.off('update', capture);
-    }
-    const [first] = applied;
-    if (!first) return null;
-    const effective = applied.length === 1 ? first : Y.mergeUpdates(applied);
+    const effective = newIn(doc, update);
+    if (!effective) return null;
     this.stateBytes += effective.byteLength;
     this.countUpdate(effective.byteLength);
     return effective;
@@ -922,4 +1029,19 @@ function hasClockGap(doc: Y.Doc, update: Uint8Array): boolean | null {
   } catch {
     return null;
   }
+}
+
+/** The part of `update` that is new to `doc`, applied to it; null if none is. */
+function newIn(doc: Y.Doc, update: Uint8Array): Uint8Array | null {
+  const applied: Uint8Array[] = [];
+  const capture = (effective: Uint8Array) => applied.push(effective);
+  doc.on('update', capture);
+  try {
+    Y.applyUpdate(doc, update, FROM_BUS);
+  } finally {
+    doc.off('update', capture);
+  }
+  const [first] = applied;
+  if (!first) return null;
+  return applied.length === 1 ? first : Y.mergeUpdates(applied);
 }

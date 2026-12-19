@@ -42,7 +42,7 @@ describe('sync gateway limits', () => {
   async function room(state?: Uint8Array) {
     const store = new MemoryStore();
     const board = store.addBoard('room');
-    if (state) await store.append(board.id, state, 'seed');
+    if (state) await store.append(board.id, [state], 'seed');
     const gateway = createSyncGateway({ bus: createMemoryBus(), store, log: () => undefined });
     const server = await serveGateway(gateway);
     servers.push(server);

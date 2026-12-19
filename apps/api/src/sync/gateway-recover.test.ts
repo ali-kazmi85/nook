@@ -32,9 +32,9 @@ class GatedStore extends MemoryStore {
     this.openAppends();
   }
 
-  override async append(boardId: string, update: Uint8Array, origin: string) {
+  override async append(boardId: string, updates: readonly Uint8Array[], origin: string) {
     await this.appendGate;
-    return super.append(boardId, update, origin);
+    return super.append(boardId, updates, origin);
   }
 
   hold(): void {
