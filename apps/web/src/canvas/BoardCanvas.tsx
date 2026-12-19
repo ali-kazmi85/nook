@@ -279,19 +279,25 @@ export function BoardCanvas({
     if (size && content) setCamera(fitBounds(content, size));
   }, [size, content]);
 
-  useEffect(() => {
+  // Layout effects, so the shortcuts work, on the latest size and content, from the
+  // render that enables them or changes either (issue 261).
+  const zoomActions = useRef({ reset, fit });
+  useLayoutEffect(() => {
+    zoomActions.current = { reset, fit };
+  });
+  useLayoutEffect(() => {
     if (!interactive) return;
     function onKeyDown(event: KeyboardEvent) {
       if (isTypingTarget(event.target)) return;
       const shortcut = zoomShortcut(event);
       if (!shortcut) return;
       event.preventDefault();
-      if (shortcut === 'reset') reset();
-      else fit();
+      if (shortcut === 'reset') zoomActions.current.reset();
+      else zoomActions.current.fit();
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [interactive, reset, fit]);
+  }, [interactive]);
 
   useEffect(() => exposeCameraForTests(camera), [camera]);
 

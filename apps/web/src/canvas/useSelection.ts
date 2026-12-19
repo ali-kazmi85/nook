@@ -1,5 +1,5 @@
 import { BoardDocError, type BoardObject } from '@nook/shared';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type * as Y from 'yjs';
 import { historyFor } from '@/history/undoHistory';
 import { isBoardKeyTarget } from './gestures';
@@ -19,6 +19,8 @@ export interface SelectionOptions {
  * any object that no longer exists, plus the window-level shortcuts that act on it
  * while focus is on the board, not on a control.
  * Selection is local UI state; remote participants see it through awareness (T22).
+ * The shortcuts and the values they read are set in layout effects, so a key pressed
+ * once a render is on screen acts on that render's objects and selection (issue 261).
  */
 export function useSelection({ doc, objects, shortcuts, onError }: SelectionOptions) {
   const [chosen, select] = useState<readonly string[]>([]);
@@ -29,11 +31,11 @@ export function useSelection({ doc, objects, shortcuts, onError }: SelectionOpti
   }, [chosen, objects]);
 
   const latest = useRef({ doc, objects, selection, onError });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { doc, objects, selection, onError };
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shortcuts) return;
     function onKeyDown(event: KeyboardEvent) {
       // Not `defaultPrevented`: keys a control handles never reach the board, and the

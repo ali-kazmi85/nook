@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import { panBy, type Camera, type Point } from './camera';
 import { isTypingTarget, localPoint, startsPan } from './gestures';
 import { ZoomInputs, type CameraTransform } from './zoomInputs';
@@ -137,7 +144,8 @@ export function usePanZoom(
     };
   }, [element, setCamera]);
 
-  useEffect(() => {
+  // Space is watched from the canvas's first commit (issue 261).
+  useLayoutEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!isSpaceForPanning(event)) return;
       event.preventDefault();
