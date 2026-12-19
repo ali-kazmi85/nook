@@ -134,6 +134,20 @@ function piecesOf(update: Uint8Array, split: () => Uint8Array[]): Uint8Array[] {
   }
 }
 
+/**
+ * What of `update` the gateway lacks by `stateVector` (issue 176). If diffing throws (a
+ * bug, or a state vector Yjs can't read), the update goes whole, as before, instead of
+ * the error escaping into whoever changed the doc.
+ */
+function lackedOrWhole(update: Uint8Array, stateVector: Uint8Array): Uint8Array | null {
+  try {
+    return lackedBy(update, stateVector);
+  } catch (error) {
+    console.error('Could not tell what of a change the gateway lacks', error);
+    return update;
+  }
+}
+
 /** y-protocols' sync step 2, for an update already encoded. */
 function writeSyncStep2(encoder: encoding.Encoder, update: Uint8Array): void {
   encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep2);
@@ -475,7 +489,7 @@ export class SyncProvider {
     this.dirty = true;
     const { serverState } = this;
     if (this.receiveOnly || this.fetching || !this.openSocket() || !serverState) return;
-    const lacked = lackedBy(update, serverState);
+    const lacked = lackedOrWhole(update, serverState);
     if (!lacked) return;
     const pieces = fitsInFrame(lacked)
       ? [lacked]

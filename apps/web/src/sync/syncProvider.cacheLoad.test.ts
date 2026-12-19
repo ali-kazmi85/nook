@@ -1,4 +1,10 @@
-import { MAX_MESSAGE_BYTES, MAX_TEXT_LENGTH, SyncCloseCode, SyncMessage } from '@nook/shared';
+import {
+  LOCAL_ORIGIN,
+  MAX_MESSAGE_BYTES,
+  MAX_TEXT_LENGTH,
+  SyncCloseCode,
+  SyncMessage,
+} from '@nook/shared';
 import { addNotes, docOfClient } from '@nook/shared/test-fixtures';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
@@ -200,6 +206,30 @@ describe('SyncProvider: a cache load after the handshake', () => {
     expect(resends(sent[0] ?? new Uint8Array(), serverState)).toBe(false);
     applySent(second, server);
     expect(server.getMap('objects').toJSON()).toEqual(full.getMap('objects').toJSON());
+  });
+
+  it('sends an edit made before a dropped socket got step 1 once, in the next socket reply', () => {
+    const { server } = board([[300]], 1);
+    const serverState = Y.encodeStateVector(server);
+    start();
+    const first = latest();
+    first.open();
+    doc.transact(() => doc.getMap('board').set('edit', 'before step 1'), LOCAL_ORIGIN);
+    first.fireClose(1006);
+    expect(docUpdates(first)).toEqual([]);
+
+    vi.advanceTimersByTime(10_000);
+    const second = latest();
+    expect(second).not.toBe(first);
+    second.open();
+    stepOne(second, server);
+    vi.advanceTimersByTime(1_000);
+    const sent = docUpdates(second);
+    expect(sent).toHaveLength(1);
+    expect(resends(sent[0] ?? new Uint8Array(), serverState)).toBe(false);
+    applySent(second, server);
+    expect(server.getMap('board').toJSON()).toEqual({ edit: 'before step 1' });
+    expect(docUpdates(first)).toEqual([]);
   });
 
   it('diffs a later cache load the same way in a doc fetched after a refusal', () => {

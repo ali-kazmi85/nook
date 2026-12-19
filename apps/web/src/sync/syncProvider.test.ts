@@ -97,7 +97,6 @@ describe('SyncProvider', () => {
     server.getMap('board').set('theirs', 2);
     start();
     const socket = connect(server);
-    socket.receive(syncFrame((e) => syncProtocol.writeSyncStep1(e, server)));
     applySent(socket, server);
 
     expect(doc.getMap('board').toJSON()).toEqual({ mine: 1, theirs: 2 });

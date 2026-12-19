@@ -15,7 +15,7 @@ import { SyncProvider } from './syncProvider';
  * with the whole board, and is never sent a struct its step 1 said it had.
  */
 
-const SEEDS = 150;
+const SEEDS = 300;
 const CACHE = Symbol('cache');
 const COLORS = ['butter', 'peach', 'sky', 'sage', 'lilac'];
 const TIMINGS = ['before step 1', 'between steps', 'after sync'] as const;
@@ -33,31 +33,51 @@ function random(seed: number) {
 }
 
 interface History {
-  /** Every change, in the order it was made, each by one of 1–3 clients. */
-  updates: Uint8Array[];
-  full: Y.Doc;
+  /** The earlier tab's doc: what its cache holds. */
+  alice: Y.Doc;
+  /** Every writer's doc at the end, Alice's first. */
+  clients: Y.Doc[];
+  /** Whole states of random writers, taken at random steps. */
+  snapshots: Uint8Array[];
+  /** Syncs that merged changes made on both sides without seeing each other. */
+  forks: number;
   ops: string[];
 }
 
+/** Whether every clock of `a` is at most `b`'s. */
+const covers = (b: Map<number, number>, a: Map<number, number>) =>
+  [...a].every(([client, clock]) => clock <= (b.get(client) ?? 0));
+
 /**
- * 6–20 changes by 1–3 clients, each seeing the others' changes before its next:
- * creates, a prop replaced 1–4 times in a row, deletes, text inserts and deletions.
+ * 10–40 steps by 1–4 writers who see each other's changes only now and then: each step
+ * is a create, a prop replaced 1–4 times in a row, a delete, a text insert or deletion
+ * (often into a note another writer edits too), or one writer catching up on another's
+ * changes. So writers fork, and concurrent inserts interleave inside the same text.
  */
 function randomHistory(seed: number): History {
   const rng = random(seed);
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)] as T;
-  const clients = Array.from({ length: 1 + Math.floor(rng() * 3) }, (_, i) => docOfClient(i + 1));
-  const full = docOfClient(99);
-  const updates: Uint8Array[] = [];
+  const clients = Array.from({ length: 1 + Math.floor(rng() * 4) }, (_, i) => docOfClient(i + 1));
+  const snapshots: Uint8Array[] = [];
   const ops: string[] = [];
-  const steps = 6 + Math.floor(rng() * 15);
+  let forks = 0;
+  const steps = 10 + Math.floor(rng() * 31);
   for (let step = 0; step < steps; step++) {
+    if (rng() < 0.25) snapshots.push(Y.encodeStateAsUpdate(pick(clients)));
     const doc = pick(clients);
     const objects = getObjectsMap(doc);
     const ids = [...objects.keys()];
-    const op = ids.length === 0 ? 'create' : pick(['create', 'replace', 'delete', 'text']);
-    const before = Y.encodeStateVector(doc);
-    if (op === 'create') {
+    const op =
+      ids.length === 0 ? 'create' : pick(['create', 'replace', 'delete', 'text', 'text', 'sync']);
+    if (op === 'sync') {
+      const from = pick(clients);
+      if (from === doc) continue;
+      const mine = Y.decodeStateVector(Y.encodeStateVector(doc));
+      const theirs = Y.decodeStateVector(Y.encodeStateVector(from));
+      if (!covers(mine, theirs) && !covers(theirs, mine)) forks += 1;
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(from, Y.encodeStateVector(doc)));
+      ops.push(`${doc.clientID}<${from.clientID}`);
+    } else if (op === 'create') {
       addNotes(doc, [Math.floor(rng() * 400)]);
       ops.push(`${doc.clientID}:create`);
     } else if (op === 'replace') {
@@ -71,20 +91,20 @@ function randomHistory(seed: number): History {
     } else {
       const text = objects.get(pick(ids))?.get('text');
       if (text instanceof Y.Text) {
-        if (text.length > 0 && rng() < 0.4) text.delete(0, Math.ceil(rng() * text.length));
-        else
+        if (text.length > 0 && rng() < 0.4) {
+          const at = Math.floor(rng() * text.length);
+          text.delete(at, Math.min(text.length - at, 1 + Math.floor(rng() * 5)));
+        } else {
           text.insert(
             Math.floor(rng() * (text.length + 1)),
             'é'.repeat(1 + Math.floor(rng() * 30)),
           );
+        }
       }
       ops.push(`${doc.clientID}:text`);
     }
-    const update = Y.encodeStateAsUpdate(doc, before);
-    updates.push(update);
-    for (const other of [...clients, full]) if (other !== doc) Y.applyUpdate(other, update);
   }
-  return { updates, full, ops };
+  return { alice: clients[0] as Y.Doc, clients, snapshots, forks, ops };
 }
 
 /** The doc updates a socket sent (sync step 2s and updates), in order. */
@@ -107,7 +127,7 @@ function resends(update: Uint8Array, stateVector: Uint8Array): boolean {
 
 describe('SyncProvider: generated cache loads', () => {
   let doc: Y.Doc;
-  let awareness: Awareness;
+  let awareness: Awareness | null;
   let sockets: FakeSocket[];
   let provider: SyncProvider | null;
 
@@ -117,17 +137,17 @@ describe('SyncProvider: generated cache loads', () => {
     });
     sockets = [];
     provider = null;
+    awareness = null;
   });
 
   afterEach(() => {
     provider?.destroy();
-    awareness.destroy();
+    awareness?.destroy();
     vi.useRealTimers();
   });
 
-  function run(history: History, held: number, timing: Timing, editAfter: boolean) {
-    const server = docOfClient(100);
-    for (const update of history.updates.slice(0, held)) Y.applyUpdate(server, update);
+  /** Runs a reopened tab whose cache holds Alice's doc against `server`. */
+  function run(history: History, server: Y.Doc, remote: Uint8Array | null, timing: Timing) {
     const serverState = Y.encodeStateVector(server);
     doc = docOfClient(50);
     awareness = new Awareness(doc);
@@ -146,15 +166,20 @@ describe('SyncProvider: generated cache loads', () => {
     });
     const socket = sockets[0];
     if (!socket) throw new Error('no socket');
-    const loadCache = () => Y.applyUpdate(doc, Y.mergeUpdates(history.updates), CACHE);
+    const loadCache = () => Y.applyUpdate(doc, Y.encodeStateAsUpdate(history.alice), CACHE);
 
     socket.open();
     if (timing === 'before step 1') loadCache();
     socket.receive(syncFrame((e) => syncProtocol.writeSyncStep1(e, server)));
+    if (remote) {
+      // Another participant's change, stored and relayed by the gateway after its step 1.
+      Y.applyUpdate(server, remote);
+      socket.receive(syncFrame((e) => syncProtocol.writeUpdate(e, remote)));
+    }
     if (timing === 'between steps') loadCache();
     socket.receive(syncFrame((e) => syncProtocol.writeSyncStep2(e, server)));
     if (timing === 'after sync') loadCache();
-    if (editAfter) addNotes(doc, [12]);
+    addNotes(doc, [12]);
     vi.advanceTimersByTime(1_000);
 
     const sent = docUpdates(socket);
@@ -162,26 +187,62 @@ describe('SyncProvider: generated cache loads', () => {
     applySent(socket, server);
     expect(server.getMap('objects').toJSON()).toEqual(doc.getMap('objects').toJSON());
     expect(Y.encodeStateVector(server)).toEqual(Y.encodeStateVector(doc));
-    const objects = doc.getMap('objects').toJSON();
-    for (const [id, object] of Object.entries(history.full.getMap('objects').toJSON())) {
-      expect(objects[id]).toEqual(object);
-    }
+    // Everything Alice's cache held is on the gateway.
+    expect(
+      covers(
+        Y.decodeStateVector(Y.encodeStateVector(server)),
+        Y.decodeStateVector(Y.encodeStateVector(history.alice)),
+      ),
+    ).toBe(true);
   }
+
+  /**
+   * The gateway's doc: 0–3 snapshots of random writers, and maybe one writer's whole
+   * state, so its state vector is ahead of Alice's for some clients and behind for
+   * others. Each piece is a whole state, so it never holds pending structs.
+   */
+  function serverFor(history: History, rng: () => number): Y.Doc {
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)] as T;
+    const server = docOfClient(100);
+    const count = history.snapshots.length === 0 ? 0 : Math.floor(rng() * 4);
+    for (let i = 0; i < count; i++) Y.applyUpdate(server, pick(history.snapshots));
+    if (rng() < 0.3) Y.applyUpdate(server, Y.encodeStateAsUpdate(pick(history.clients)));
+    return server;
+  }
+
+  it('the generator forks writers and makes gateway states that are not a prefix of the cache', () => {
+    let forked = 0;
+    let neither = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const history = randomHistory(seed);
+      if (history.forks > 0) forked += 1;
+      const server = Y.decodeStateVector(
+        Y.encodeStateVector(serverFor(history, random(seed * 7919))),
+      );
+      const alice = Y.decodeStateVector(Y.encodeStateVector(history.alice));
+      if (!covers(server, alice) && !covers(alice, server)) neither += 1;
+    }
+    expect(forked).toBeGreaterThan(SEEDS / 3);
+    expect(neither).toBeGreaterThan(SEEDS / 5);
+  });
 
   for (let seed = 1; seed <= SEEDS; seed++) {
     it(`seed ${seed}: the gateway gets the whole board and nothing it held`, () => {
       const history = randomHistory(seed);
       const rng = random(seed * 7919);
-      const held = Math.floor(rng() * (history.updates.length + 1));
+      const server = serverFor(history, rng);
+      const others = history.clients.slice(1);
+      const remote =
+        others.length > 0 && rng() < 0.5
+          ? Y.encodeStateAsUpdate(others[Math.floor(rng() * others.length)] as Y.Doc)
+          : null;
       const timing = TIMINGS[seed % TIMINGS.length] ?? 'between steps';
-      const editAfter = rng() < 0.5;
       try {
-        run(history, held, timing, editAfter);
+        run(history, server, remote, timing);
       } catch (error) {
-        throw new Error(
-          `held ${held}/${history.updates.length}, ${timing}, edit after: ${editAfter}, ops ${history.ops.join(' ')}`,
-          { cause: error },
-        );
+        throw new Error(`${timing}, remote: ${remote !== null}, ops ${history.ops.join(' ')}`, {
+          cause: error,
+        });
       }
     });
   }
