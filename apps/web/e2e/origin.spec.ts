@@ -42,10 +42,10 @@ async function openEndpoint(): Promise<{ url: string; origins: string[]; close()
     );
     socket.on('error', () => undefined);
   });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
-    url: `ws://localhost:${port}/`,
+    url: `ws://127.0.0.1:${port}/`,
     origins,
     close() {
       // Upgraded sockets are no longer the server's, so it can't close them itself.
@@ -99,6 +99,8 @@ test('a page on another site cannot open a board socket; the app on its own orig
 });
 
 test("the API logs the foreign page's refused socket as ws_origin_refused", async ({ page }) => {
+  // A cold API start may take up to STARTUP_MS (30 s) on its own, as in AC-09.
+  test.setTimeout(90_000);
   // An API of the test's own, so its log can be read; the page connects to it directly.
   const api = await RestartableApi.start();
   try {
