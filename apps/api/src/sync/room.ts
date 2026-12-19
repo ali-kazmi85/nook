@@ -193,9 +193,15 @@ export class Room {
     return this.sockets.size === 0 && this.pending === 0;
   }
 
-  /** Resolves once every queued update has been handled. */
-  drained(): Promise<void> {
-    return this.queue;
+  /**
+   * Resolves once every queued update has been handled, including work queued while
+   * waiting (#141).
+   */
+  async drained(): Promise<void> {
+    for (let queue = this.queue; ; queue = this.queue) {
+      await queue;
+      if (queue === this.queue) return;
+    }
   }
 
   /** The live doc, loading it from the store first if needed. */
@@ -430,7 +436,8 @@ export class Room {
    */
   private reloadAfter(doc: Y.Doc, stored: Promise<void>): void {
     this.doc = null;
-    const reload = stored.then(() => this.load());
+    // A `stored` that rejected has closed its sockets; the reload runs regardless.
+    const reload = stored.catch(() => undefined).then(() => this.load());
     this.loading = reload;
     reload
       .then(
@@ -475,19 +482,33 @@ export class Room {
    * that arrived while the queue was busy. Leftovers get the next turn.
    */
   private queueInbox(): void {
-    let batch: Inbound[] = [];
     this.queue = this.queue
-      .then(() => {
-        const taken = this.inbox.take();
-        batch = taken.batch;
-        if (taken.more) this.queueInbox();
-        return this.handleUpdates(batch);
-      })
-      .catch((error: unknown) => {
-        // Keep the queue alive (and the room releasable) whatever went wrong.
-        this.log({ event: 'update_fail', ...errorSummary(error) });
-        for (const { ws } of batch) ws.close(SyncCloseCode.persistFailed, 'update failed');
+      .then(() => this.drainInbox())
+      .catch(() => {
+        // Only a log sink that throws while reporting a failed batch gets here. Updates
+        // still waiting get a turn of their own, so the inbox never stalls.
+        if (this.inbox.size > 0) this.queueInbox();
       });
+  }
+
+  /** Handles the inbox batch by batch, until a take leaves it empty. */
+  private async drainInbox(): Promise<void> {
+    for (let more = true; more;) {
+      const taken = this.inbox.take();
+      more = taken.more;
+      try {
+        await this.handleUpdates(taken.batch);
+      } catch (error) {
+        // Keep the queue alive (and the room releasable) whatever went wrong.
+        this.failBatch(taken.batch, error);
+      }
+    }
+  }
+
+  /** Closes the sockets of updates whose handling failed, so their clients re-sync. */
+  private failBatch(batch: readonly { ws: WebSocket }[], error: unknown): void {
+    for (const { ws } of batch) ws.close(SyncCloseCode.persistFailed, 'update failed');
+    this.log({ event: 'update_fail', ...errorSummary(error) });
   }
 
   /**
@@ -552,21 +573,25 @@ export class Room {
       for (const { ws } of accepted) ws.close(SyncCloseCode.persistFailed, 'persist failed');
       return;
     }
-    // Every update goes out before any is logged, so a failing log sink can't hold one back.
-    for (const { ws, effective } of accepted) {
-      const frame = updateFrame(effective);
-      const missed = () => this.unsent.note(effective);
-      if (!this.publish(frame, missed)) missed();
-      this.broadcast(frame, ws);
-    }
-    for (const { effective, receivedAt } of accepted) {
-      this.log({
-        event: 'doc_update',
-        bytes: effective.byteLength,
-        batch: accepted.length,
-        sync_latency_ms: Math.round((performance.now() - receivedAt) * 10) / 10,
-      });
-      this.countUpdate(effective.byteLength);
+    try {
+      // Every update goes out before any is logged, so a failing log sink can't hold one back.
+      for (const { ws, effective } of accepted) {
+        const frame = updateFrame(effective);
+        const missed = () => this.unsent.note(effective);
+        if (!this.publish(frame, missed)) missed();
+        this.broadcast(frame, ws);
+      }
+      for (const { effective, receivedAt } of accepted) {
+        this.log({
+          event: 'doc_update',
+          bytes: effective.byteLength,
+          batch: accepted.length,
+          sync_latency_ms: Math.round((performance.now() - receivedAt) * 10) / 10,
+        });
+        this.countUpdate(effective.byteLength);
+      }
+    } catch (error) {
+      this.failBatch(accepted, error);
     }
   }
 

@@ -13,6 +13,7 @@ import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { createSyncGateway, type GatewayOptions } from './gateway';
 import * as Y from 'yjs';
+import { MAX_BATCH_BYTES, MAX_BATCH_UPDATES } from './inbox';
 import { decodeFrame, updateFrame } from './protocol';
 
 /**
@@ -263,6 +264,130 @@ describe('gateway storing queued updates together (#141)', () => {
     expect(noteTexts(b.doc)).toEqual(all);
     expect(store.appends).toEqual([1, 1, 2]);
     expect(noteTexts(store.docOf([...store.updates.keys()][0] ?? ''))).toEqual(all);
+  });
+
+  /**
+   * One first-instance gateway on a held store with one board, a client on a second
+   * instance, and a raw socket on the first. `updates` are a writer's separate updates.
+   */
+  async function overflow(updates: Uint8Array[]) {
+    const store = new HeldStore();
+    store.addBoard('room');
+    const hub = busHub();
+    const gateway = createSyncGateway({
+      bus: hub.view('first'),
+      store,
+      log: () => undefined,
+      reloadIntervalMs: 0,
+    });
+    const server = await serveGateway(gateway);
+    const second = await instance(store, { bus: hub.view('second') });
+    const b = await joined(second);
+    const raw = await connect(`${server.url}/api/sync/room`);
+    store.hold();
+    raw.ws.send(updateFrame(updates[0] as Uint8Array));
+    await vi.waitFor(() => expect(store.started).toBe(1));
+    for (const update of updates.slice(1)) raw.ws.send(updateFrame(update));
+    await vi.waitFor(() => expect(raw.ws.bufferedAmount).toBe(0));
+    await settle(100);
+    return { store, server, raw, b };
+  }
+
+  /** `count` updates from one writer, each creating one note with `textLength` characters. */
+  function writerUpdates(count: number, textLength = 1): Uint8Array[] {
+    const writer = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    writer.on('update', (update: Uint8Array) => updates.push(update));
+    for (let i = 0; i < count; i++) addNote(writer, `${i}`.padEnd(textLength, '.'));
+    return updates;
+  }
+
+  const total = (store: MemoryStore) => store.appends.reduce((sum, n) => sum + n, 0);
+
+  it('stores every batch of an inbox over the count limit before releasing the room', async () => {
+    const { store, raw, b } = await overflow(writerUpdates(MAX_BATCH_UPDATES + 44));
+    raw.ws.close();
+    await raw.closed;
+    await settle();
+
+    store.release();
+    await b.until(() => noteTexts(b.doc).length === MAX_BATCH_UPDATES + 44, 3_000);
+    expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
+    expect(rows(store)).toHaveLength(MAX_BATCH_UPDATES + 44);
+  });
+
+  it('stores every batch of an inbox over the count limit when the gateway closes', async () => {
+    const { store, server } = await overflow(writerUpdates(MAX_BATCH_UPDATES + 44));
+    const closing = server.close();
+    await settle();
+
+    store.release();
+    await closing;
+    expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
+    expect(total(store)).toBe(MAX_BATCH_UPDATES + 44);
+  });
+
+  it('stores updates over the byte limit from two sockets in batches of their own', async () => {
+    // Each update holds ~600 KB of note text, so two don't fit one batch.
+    const notes = 60;
+    const big = () => {
+      const writer = new Y.Doc();
+      writer.transact(() => {
+        for (let i = 0; i < notes; i++) addNote(writer, 'x'.repeat(10_000));
+      });
+      return Y.encodeStateAsUpdate(writer);
+    };
+    const [one, two] = [big(), big()];
+    expect(one.byteLength).toBeGreaterThan(MAX_BATCH_BYTES / 2);
+    const { store, server, raw, b } = await overflow([writerUpdates(1)[0] as Uint8Array, one]);
+    const other = await connect(`${server.url}/api/sync/room`);
+    other.ws.send(updateFrame(two));
+    await vi.waitFor(() => expect(other.ws.bufferedAmount).toBe(0));
+    await settle(100);
+    raw.ws.close();
+    other.ws.close();
+    await Promise.all([raw.closed, other.closed]);
+
+    store.release();
+    await b.until(() => noteTexts(b.doc).length === 1 + 2 * notes, 3_000);
+    expect(store.appends).toEqual([1, 1, 1]);
+  });
+
+  it('keeps storing after a log sink throws on a batch flushed before a rejected update', async () => {
+    const store = new HeldStore();
+    const board = store.addBoard('room');
+    let doc_updates = 0;
+    let throwing = false;
+    const url = await instance(store, {
+      log: (event) => {
+        if (throwing && event.event === 'doc_update' && ++doc_updates === 2) {
+          throw new Error('log sink broke');
+        }
+      },
+    });
+    const a = await joined(url);
+    const b = await joined(url);
+    const rogue = await joined(url);
+    addNote(a.doc, 'seed');
+    await b.until(() => noteTexts(b.doc).includes('seed'));
+    await inFlight(store, a, 'in flight');
+    addNote(a.doc, 'before-bad');
+    await settle();
+    rogue.doc.getMap('evil').set('x', 1);
+    await settle();
+    throwing = true;
+
+    store.release();
+    await rogue.until(() => rogue.closes.length > 0, 2_000);
+    await vi.waitFor(() => expect(doc_updates).toBeGreaterThan(1));
+    throwing = false;
+    addNote(b.doc, 'later');
+
+    await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toContain('later'), {
+      timeout: 2_000,
+    });
+    expect(noteTexts(store.docOf(board.id))).toEqual(['before-bad', 'in flight', 'later', 'seed']);
+    expect(b.closes).toEqual([]);
   });
 });
 

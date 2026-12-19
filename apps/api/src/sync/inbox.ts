@@ -15,6 +15,11 @@ export const MAX_BATCH_BYTES = MAX_MESSAGE_BYTES;
 export class UpdateInbox<T extends { update: Uint8Array }> {
   private readonly items: T[] = [];
 
+  /** How many updates are waiting. */
+  get size(): number {
+    return this.items.length;
+  }
+
   /** Adds an update. True when the inbox was empty, so the caller queues a `take`. */
   push(item: T): boolean {
     this.items.push(item);
