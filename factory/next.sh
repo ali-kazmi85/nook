@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Picks the next factory task deterministically.
 # Usage: next.sh [--lanes N]   (N from 1 to 9; 1, the default, is the single-lane loop)
+#        next.sh --lanes N --holding A,B,…   (a refill: the run's live lanes hold issues A, B, …)
 # Prints one JSON line: {"status":"resume|ready|empty|blocked","number":N,"title":"...","criteria":true|false}
 # or {"status":"preflight","rows":["R<id>",…]}. With --lanes N above 1, a "lanes" answer
 # replaces resume and ready, and the picker claims what it picks: see factory/lanes.sh.
@@ -28,13 +29,27 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
+usage() {
+  echo "usage: next.sh [--lanes N]   (N is a whole number from 1 to 9)
+       next.sh --lanes N --holding A,B,…   (the issues the run's live lanes hold: fewer than N
+                                            distinct issue numbers, joined by commas)" >&2
+  exit 2
+}
 lanes=1
+holding=
 if (($# > 0)); then
-  if [[ $# -ne 2 || "$1" != --lanes || ! "$2" =~ ^[1-9]$ ]]; then
-    echo "usage: next.sh [--lanes N]   (N is a whole number from 1 to 9)" >&2
-    exit 2
-  fi
+  if [[ ($# -ne 2 && $# -ne 4) || "$1" != --lanes || ! "$2" =~ ^[1-9]$ ]]; then usage; fi
   lanes=$2
+fi
+if (($# == 4)); then
+  if [[ "$3" != --holding || ! "$4" =~ ^[1-9][0-9]{0,6}(,[1-9][0-9]{0,6})*$ ]]; then usage; fi
+  held=0
+  for n in ${4//,/ }; do
+    if [[ ",${holding}," == *",$n,"* ]]; then usage; fi
+    holding+=${holding:+,}$n
+    held=$((held + 1))
+  done
+  if ((held >= lanes)); then usage; fi
 fi
 # Seconds between the two reads that confirm a lane's claim (factory/lanes.sh).
 settle=${FACTORY_CLAIM_SETTLE-3}
@@ -110,7 +125,7 @@ label_times() {
 
 if ((lanes > 1)); then
   . "$here/lanes.sh"
-  pick_lanes "$lanes"
+  pick_lanes "$lanes" "$holding"
   exit 0
 fi
 
