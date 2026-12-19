@@ -863,7 +863,7 @@ export class Room {
     ws.close(SyncCloseCode.slowConsumer, 'slow consumer');
   }
 
-  /** Stored updates the store skipped because they don't parse (ADR-004). */
+  /** Stored updates the store skipped as corrupt: they don't parse or don't apply (ADR-004). */
   private logCorrupt(seqs: number[]): void {
     for (const seq of seqs) this.log({ event: 'persist_corrupt', seq });
   }
