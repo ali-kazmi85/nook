@@ -63,6 +63,7 @@ describe('SyncProvider: large changes', () => {
       doc,
       awareness,
       environment,
+      onReset: () => undefined,
       createSocket: (url) => {
         const socket = new FakeSocket(url);
         sockets.push(socket);

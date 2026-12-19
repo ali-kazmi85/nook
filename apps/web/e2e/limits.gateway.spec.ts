@@ -71,9 +71,11 @@ async function join(
   slug: string,
   name: string,
   viewport = { width: 1440, height: 900 },
+  sockets: string[] = [],
 ): Promise<Page> {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
+  page.on('websocket', (ws) => sockets.push(ws.url()));
   await page.addInitScript((n) => {
     sessionStorage.setItem('nook:display-name', n);
     // Every status the top bar shows, in order, with repeats collapsed.
@@ -169,6 +171,8 @@ test('text: 10,000 characters reach the other participant, one more is refused w
   await expect(alice.getByRole('alert')).toHaveText(
     'Text can be up to 10,000 characters. Your latest change wasn’t saved.',
   );
+  // The sender rolls back to what was saved (#148).
+  await expect.poll(() => textLength(alice, note)).toBe(MAX_TEXT_LENGTH);
   await bob.waitForTimeout(1_000);
   expect(await textLength(bob, note)).toBe(MAX_TEXT_LENGTH);
   await expect(bob.getByRole('alert')).toHaveCount(0);
@@ -195,6 +199,7 @@ test('stroke points: 2,000 reach the other participant, one more is refused with
   await expect(alice.getByRole('alert')).toHaveText(
     'Strokes can have up to 2,000 points. Your latest change wasn’t saved.',
   );
+  await expect.poll(() => ids(alice)).toEqual([full]);
   await alice.context().close();
   await bob.waitForTimeout(1_000);
   expect(await ids(bob)).toEqual([full]);
@@ -251,6 +256,7 @@ test('objects: two participants fill the board to 5,000 together, and the next n
   ).toHaveText(
     'This board is full: it holds up to 5,000 objects. Your latest change wasn’t saved.',
   );
+  await expect.poll(() => count(alice)).toBe(MAX_OBJECTS);
   await bob.waitForTimeout(1_000);
   expect(await count(bob)).toBe(MAX_OBJECTS);
   expect(getObjectsMap(await storedBoard(slug)).size).toBe(MAX_OBJECTS);
@@ -303,13 +309,14 @@ test('message: a single object over 1 MB is refused (1009) with a toast and reac
   await expect(alice.getByRole('alert')).toHaveText(
     'That change is too big to send. Your latest change wasn’t saved.',
   );
+  await expect.poll(() => textLength(alice, note ?? '')).toBe(0);
   await bob.waitForTimeout(1_000);
   expect(await textLength(bob, note ?? '')).toBe(0);
   expect(getObjectText(await storedBoard(slug), note ?? '')?.length).toBe(0);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
-test('snapshot: a change past 20 MB makes the board read-only for its sender, who keeps receiving without resending it', async ({
+test('snapshot: a change past 20 MB makes the board read-only for its sender, who rolls it back and keeps receiving without resending it', async ({
   browser,
 }) => {
   test.setTimeout(90_000);
@@ -328,18 +335,19 @@ test('snapshot: a change past 20 MB makes the board read-only for its sender, wh
   );
   await expect(tools(alice)).toBeHidden();
   const refusedAt = (await statusLog(alice)).length;
-  // One receive-only reconnect, which the gateway keeps: no refusal loop. A client that
-  // resent its change would reconnect after 1, 2, 4 and 8 s.
+  // One receive-only reconnect that fetches the board without the refused change, and
+  // one for the doc it fetched (#148), which the gateway keeps: no refusal loop. A
+  // client that resent its change would reconnect after 1, 2, 4 and 8 s.
   await alice.waitForTimeout(15_000);
-  expect(sockets).toHaveLength(1);
+  expect(sockets).toHaveLength(2);
   await expect(pill(alice)).toHaveText('Live');
   // The pill doesn't flip: at most the one reconnect shows, and never Offline.
   const since = (await statusLog(alice)).slice(refusedAt);
   expect(since.filter((status) => status === 'reconnecting').length).toBeLessThanOrEqual(1);
   expect(since).not.toContain('offline');
-  // Others' changes still arrive.
+  // Others' changes still arrive, and the refused note is gone from the sender too.
   await bob.evaluate(() => (window as unknown as HookedWindow).__nookTest.addNotesUnchecked([10]));
-  await expect.poll(() => count(alice)).toBe(2);
+  await expect.poll(() => count(alice)).toBe(1);
   expect(await count(bob)).toBe(1);
   expect(getObjectsMap(await storedBoard(slug)).size).toBe(1);
   await expect(tools(bob)).toBeVisible();
@@ -352,6 +360,15 @@ test('snapshot: a change past 20 MB makes the board read-only for its sender, wh
   await expect(alice.getByRole('alert')).toHaveCount(0);
   await expectReadOnly(alice);
   await expect(readOnlyNotice(bob)).toHaveCount(0);
+
+  // The offline copy holds what was saved, not the refused note: a reload, on a board
+  // still under the limit, sends nothing that is refused.
+  await alice.reload();
+  await expect(pill(alice)).toHaveText('Live');
+  await alice.waitForTimeout(3_000);
+  await expect(alice.getByRole('alert')).toHaveCount(0);
+  expect(await count(alice)).toBe(1);
+  expect(getObjectsMap(await storedBoard(slug)).size).toBe(1);
   await Promise.all([alice.context().close(), bob.context().close()]);
 });
 
@@ -364,10 +381,16 @@ test('a joiner on a board already over 20 MB sees it read-only, with the notice,
     { width: 1440, height: 900 },
     { width: 390, height: 844 },
   ]) {
-    const carol = await join(browser, slug, 'Carol', viewport);
+    const sockets: string[] = [];
+    const carol = await join(browser, slug, 'Carol', viewport, sockets);
     await expect(carol.getByRole('alert')).toHaveText(/read-only now/);
     await carol.getByRole('alert').getByRole('button', { name: 'Dismiss' }).click();
     await expectReadOnly(carol);
+    // The refused socket, the fetch and the receive-only one it hands over to (#148),
+    // and no more: the gateway keeps the last.
+    await carol.waitForTimeout(5_000);
+    expect(sockets).toHaveLength(3);
+    await expect(carol.locator('header [data-status="live"]:visible')).toHaveCount(1);
     await carol.context().close();
   }
 });

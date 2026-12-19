@@ -69,6 +69,28 @@ const REJECTION_CODES: ReadonlySet<number> = new Set([
   SyncCloseCode.rateLimited,
 ]);
 
+/** Refusals of a change itself, which sending it again can't fix (unlike 4429's pace). */
+const REFUSED_CHANGE_CODES: ReadonlySet<number> = new Set([
+  SyncCloseCode.updateRejected,
+  SyncCloseCode.tooLarge,
+]);
+
+/**
+ * What a provider hands on with a doc it fetched after a refusal (issue 148), for the
+ * provider that syncs that doc next.
+ */
+export interface SyncResume {
+  /** The board refused a change for its size limit: keep only receiving. */
+  receiveOnly: boolean;
+  /** The status shown when the doc was handed over, so the top bar doesn't blink. */
+  status: ConnectionStatus | null;
+}
+
+/** A doc holding just the gateway's state, fetched after it refused a change (issue 148). */
+export interface SyncReset extends SyncResume {
+  doc: Y.Doc;
+}
+
 export interface SyncProviderOptions {
   url: string;
   doc: Y.Doc;
@@ -77,6 +99,14 @@ export interface SyncProviderOptions {
   createSocket: (url: string) => SyncSocket;
   /** Called when the gateway closes the socket because it refused this client's frames. */
   onRejected?: (rejection: SyncRejection) => void;
+  /**
+   * Called once the gateway's state has been fetched into a new doc after it refused a
+   * change this client sent (issue 148). The provider has stopped by then: the board swaps
+   * `reset.doc` in for its own and syncs it with a new provider given `resumed`.
+   */
+  onReset: (reset: SyncReset) => void;
+  /** Set when `doc` came from `onReset`: it holds only what the gateway sent. */
+  resumed?: SyncResume;
   random?: () => number;
 }
 
@@ -134,9 +164,15 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  *   as the network is back or the tab becomes visible (RT-06).
  * - A heartbeat (ADR-003 point 7) catches sockets that die silently.
  * - A close that refuses this client's frames (4422, 1009, 4429) is reported through
- *   `onRejected`, so the board can tell the participant; reconnects back off as usual.
- *   After a refusal for the board's size limit it reconnects receive-only: it still
- *   gets everyone's changes, but sends no doc state of its own.
+ *   `onRejected`, so the board can tell the participant. After a refusal for the
+ *   board's size limit it reconnects receive-only: it still gets everyone's changes,
+ *   but sends no doc state of its own.
+ * - A refused change (4422, 1009) would be refused again on every reconnect, since it
+ *   stays in the doc. So the provider rolls the doc back instead (issue 148): it reconnects
+ *   at once into a new, empty doc, receive-only and without presence, fetches the
+ *   gateway's state, stops, and hands that doc over (`onReset`). What the gateway
+ *   accepted is kept; the refused change, and what was sent after it on that socket,
+ *   isn't. 4429 refuses only the pace, so it reconnects with backoff and sends again.
  *
  * Status: Live while synced; Reconnecting once disconnected for 1 s; Offline when
  * the browser is offline or more than 3 attempts in a row failed. Null until the
@@ -167,12 +203,24 @@ export class SyncProvider {
   private destroyed = false;
   /**
    * Set once the gateway refused a change because the board reached its size limit
-   * (ADR-007): from then on this provider only receives. The refused change stays in the
-   * local doc, so sending it again would only be refused again on every reconnect.
+   * (ADR-007), here or in the provider that handed this doc over: from then on it only
+   * receives. A board already over the limit refuses even an empty step 2, so sending
+   * one would be refused again on every reconnect.
    */
-  private receiveOnly = false;
+  private receiveOnly: boolean;
+  /**
+   * Whether the doc may hold something the gateway lacks: anything but a doc fetched
+   * after a refusal, until it changes other than through this provider. A refusal
+   * resets only a dirty doc, so a reset can't lead to another (issue 148).
+   */
+  private dirty: boolean;
+  /** The doc being fetched after a refusal, which the gateway's state goes into. */
+  private fetching: Y.Doc | null = null;
 
   constructor(private readonly options: SyncProviderOptions) {
+    this.receiveOnly = options.resumed?.receiveOnly ?? false;
+    this.dirty = options.resumed === undefined;
+    this.status = options.resumed?.status ?? null;
     options.doc.on('update', this.onDocUpdate);
     options.awareness.on('update', this.onAwarenessUpdate);
     this.unwatch = options.environment.watch({
@@ -206,6 +254,8 @@ export class SyncProvider {
     this.socket = null;
     socket?.close(1000, 'board closed');
     this.listeners.clear();
+    this.fetching?.destroy();
+    this.fetching = null;
   }
 
   private connect(): void {
@@ -229,8 +279,10 @@ export class SyncProvider {
     const onOpen = () => {
       // A dead socket may never fire `close`, so its death counts as the disconnect.
       stopHeartbeat = startHeartbeat(socket, { onDead: () => this.drop(false) });
-      socket.send(frame(SyncMessage.sync, (e) => syncProtocol.writeSyncStep1(e, this.options.doc)));
-      if (this.options.awareness.getLocalState() !== null) this.sendAwareness(socket);
+      socket.send(frame(SyncMessage.sync, (e) => syncProtocol.writeSyncStep1(e, this.target())));
+      if (!this.fetching && this.options.awareness.getLocalState() !== null) {
+        this.sendAwareness(socket);
+      }
     };
     const onMessage = (event: Event) => this.receive(socket, (event as MessageEvent).data);
     const onClose = (event: Event) => {
@@ -238,7 +290,9 @@ export class SyncProvider {
       if (code === SyncCloseCode.updateRejected && reason === 'board-too-large') {
         this.receiveOnly = true;
       }
-      this.drop(code === SyncCloseCode.rotate);
+      const reset = REFUSED_CHANGE_CODES.has(code) && this.dirty && !this.fetching;
+      if (reset) this.fetching = new Y.Doc();
+      this.drop(code === SyncCloseCode.rotate, reset);
       if (REJECTION_CODES.has(code)) this.options.onRejected?.({ code, reason });
     };
 
@@ -261,7 +315,7 @@ export class SyncProvider {
    * heartbeat go with it, so a late `close` from it (after a heartbeat timeout, say)
    * never gets here: one disconnect schedules one reconnect.
    */
-  private drop(rotated: boolean): void {
+  private drop(rotated: boolean, now = false): void {
     this.detach();
     this.socket = null;
     const wasSynced = this.synced;
@@ -279,7 +333,7 @@ export class SyncProvider {
     const others = [...awareness.getStates().keys()].filter((id) => id !== awareness.clientID);
     removeAwarenessStates(awareness, others, this);
     this.refreshStatus();
-    this.scheduleReconnect(rotated && wasSynced);
+    this.scheduleReconnect(now || (rotated && wasSynced));
   }
 
   private scheduleReconnect(now: boolean): void {
@@ -304,17 +358,23 @@ export class SyncProvider {
         if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1) {
           decoding.readVarUint(decoder);
           const stateVector = decoding.readVarUint8Array(decoder);
-          // The reply is this client's state: not while receive-only.
-          if (!this.receiveOnly) this.sendStateAsUpdate(stateVector);
+          // The reply is this client's state: not while receive-only or fetching.
+          if (!this.receiveOnly && !this.fetching) this.sendStateAsUpdate(stateVector);
           return;
         }
         const kind = syncProtocol.readSyncMessage(
           decoder,
           encoding.createEncoder(),
-          this.options.doc,
+          this.target(),
           this,
         );
-        if (kind === syncProtocol.messageYjsSyncStep2) this.onSynced();
+        if (kind === syncProtocol.messageYjsSyncStep2) {
+          if (this.fetching) this.handOver(this.fetching);
+          else this.onSynced();
+        }
+      } else if (this.fetching) {
+        // Presence belongs to the doc this provider hands over, not the one it leaves.
+        return;
       } else if (type === SyncMessage.awareness) {
         applyAwarenessUpdate(this.options.awareness, decoding.readVarUint8Array(decoder), this);
       } else if (type === SyncMessage.queryAwareness) {
@@ -326,6 +386,19 @@ export class SyncProvider {
       socket.close(SyncCloseCode.invalidMessage, 'invalid message');
       this.drop(false);
     }
+  }
+
+  /** The doc the gateway's frames go into: the one being fetched, if any. */
+  private target(): Y.Doc {
+    return this.fetching ?? this.options.doc;
+  }
+
+  /** Stops, and hands the fetched doc to the board with what its next provider needs. */
+  private handOver(doc: Y.Doc): void {
+    this.fetching = null;
+    const resume: SyncResume = { receiveOnly: this.receiveOnly, status: this.status };
+    this.destroy();
+    this.options.onReset({ doc, ...resume });
   }
 
   private onSynced(): void {
@@ -386,7 +459,9 @@ export class SyncProvider {
 
   /** Changes made while no socket is open are not lost: the next handshake sends them. */
   private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === this || this.receiveOnly || !this.openSocket()) return;
+    if (origin === this) return;
+    this.dirty = true;
+    if (this.receiveOnly || this.fetching || !this.openSocket()) return;
     const pieces = fitsInFrame(update)
       ? [update]
       : piecesOf(update, () => splitDocUpdate(this.options.doc, update));
@@ -399,7 +474,7 @@ export class SyncProvider {
     origin: unknown,
   ) => {
     const socket = this.openSocket();
-    if (origin === this || !socket) return;
+    if (origin === this || !socket || this.fetching) return;
     const { clientID } = this.options.awareness;
     const { added, updated, removed } = changes;
     if ([...added, ...updated, ...removed].includes(clientID)) this.sendAwareness(socket);
