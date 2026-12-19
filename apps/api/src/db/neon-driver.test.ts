@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { neonConfig } from '@neondatabase/serverless';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
@@ -13,7 +14,11 @@ import { appendUpdate, compact, createBoardIfAbsent, loadBoardState } from './re
 import { migrateDb } from './migrate';
 import {
   appliedMigrations,
+  holdSnapshotsTableLock,
   journalMigrations,
+  migrateToInit,
+  previousGenerationColumns,
+  settleWithin,
   testDatabaseUrl,
   withFreshDatabase,
 } from './test-database';
@@ -145,6 +150,32 @@ describe.skipIf(!databaseUrl)('Neon serverless driver (via a local WebSocket pro
         await fresh.close();
       }
       expect(await appliedMigrations(url)).toBe(journalMigrations());
+    });
+  });
+  it('gives up on a migration blocked by a table lock through the Neon migrator (#51)', async () => {
+    await withFreshDatabase(databaseUrl as string, async (url) => {
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      const fresh = createDb(url, 'neon');
+      try {
+        await migrateToInit(client);
+        const blocker = await holdSnapshotsTableLock(url);
+        try {
+          await expect(
+            settleWithin(migrateDb(fresh, { ddlLockTimeoutMs: 300 }), 3_000),
+          ).rejects.toThrow(
+            'a migration waited over 300 ms for a table lock another session holds',
+          );
+        } finally {
+          await blocker.end();
+        }
+        expect(await previousGenerationColumns(client)).toEqual([]);
+        await migrateDb(fresh);
+        expect(await appliedMigrations(url)).toBe(journalMigrations());
+      } finally {
+        await fresh.close();
+        await client.end();
+      }
     });
   });
 });

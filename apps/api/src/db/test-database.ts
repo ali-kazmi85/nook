@@ -78,3 +78,60 @@ export function journalMigrations(): number {
   };
   return journal.entries.length;
 }
+
+/**
+ * Brings an empty database to the state 0000_init left it in, with drizzle's
+ * record of that one migration, so the next migrator run has 0001 (an
+ * `ALTER TABLE board_snapshots`) left to apply.
+ */
+export async function migrateToInit(client: pg.Client): Promise<void> {
+  const init = readFileSync(`${migrationsFolder}/0000_init.sql`, 'utf8');
+  for (const statement of init.split('--> statement-breakpoint')) {
+    await client.query(statement);
+  }
+  const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8')) as {
+    entries: { when: number }[];
+  };
+  await client.query('CREATE SCHEMA drizzle');
+  await client.query(
+    'CREATE TABLE drizzle.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)',
+  );
+  await client.query(
+    'INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ($1, $2)',
+    ['init', journal.entries[0]?.when],
+  );
+}
+
+/**
+ * Opens a session that reads `board_snapshots` in a transaction it leaves open,
+ * like a long app transaction: it holds ACCESS SHARE, which conflicts with the
+ * ACCESS EXCLUSIVE lock an `ALTER TABLE board_snapshots` needs. `end()` it to let go.
+ */
+export async function holdSnapshotsTableLock(url: string): Promise<pg.Client> {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  await client.query('BEGIN');
+  await client.query('SELECT 1 FROM board_snapshots LIMIT 1');
+  return client;
+}
+
+/** Names of the `board_snapshots` columns 0001_snapshot_previous adds that exist. */
+export async function previousGenerationColumns(client: pg.Client): Promise<string[]> {
+  const { rows } = await client.query<{ name: string }>(
+    `SELECT column_name AS name FROM information_schema.columns
+     WHERE table_name = 'board_snapshots' AND column_name LIKE 'previous%' ORDER BY 1`,
+  );
+  return rows.map((r) => r.name);
+}
+
+/**
+ * `promise`, or a rejection if it hasn't settled within `ms`: a migrator that
+ * hangs then fails the test's assertion instead of its timeout.
+ */
+export function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`still running after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}

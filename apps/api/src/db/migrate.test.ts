@@ -1,13 +1,22 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import pg from 'pg';
+import { sql } from 'drizzle-orm';
 import { createDb, type DbHandle } from './client';
-import { MIGRATION_LOCK_KEY, migrateDb, migrationsFolder } from './migrate';
+import {
+  MIGRATION_DDL_LOCK_TIMEOUT_MS,
+  MIGRATION_LOCK_KEY,
+  MIGRATION_STATEMENT_TIMEOUT_MS,
+  migrateDb,
+} from './migrate';
 import { compact, loadBoardState } from './repository';
 import {
   appliedMigrations,
+  holdSnapshotsTableLock,
   journalMigrations,
+  migrateToInit,
+  previousGenerationColumns,
+  settleWithin,
   testDatabaseUrl,
   withFreshDatabase,
 } from './test-database';
@@ -115,21 +124,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
       const client = new pg.Client({ connectionString: url });
       await client.connect();
       try {
-        const init = readFileSync(`${migrationsFolder}/0000_init.sql`, 'utf8');
-        for (const statement of init.split('--> statement-breakpoint')) {
-          await client.query(statement);
-        }
-        const journal = JSON.parse(
-          readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8'),
-        ) as { entries: { tag: string; when: number }[] };
-        await client.query('CREATE SCHEMA drizzle');
-        await client.query(
-          'CREATE TABLE drizzle.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)',
-        );
-        await client.query(
-          'INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ($1, $2)',
-          ['init', journal.entries[0]?.when],
-        );
+        await migrateToInit(client);
         // A board compacted by the old code: a snapshot, and one row after it.
         const doc = new Y.Doc();
         doc.getText('t').insert(0, 'before');
@@ -177,6 +172,130 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
         expect(await text()).toBe('before after');
       } finally {
         await client.end();
+      }
+    });
+  });
+  it("bounds DDL lock waits and statements by default without tripping on today's migrations", () => {
+    expect(MIGRATION_DDL_LOCK_TIMEOUT_MS).toBe(5_000);
+    expect(MIGRATION_STATEMENT_TIMEOUT_MS).toBe(300_000);
+  });
+
+  describe("a migration blocked by another session's table lock (#51)", () => {
+    /**
+     * A 0000-only database whose 0001 is blocked by an open transaction elsewhere
+     * (by default on `board_snapshots`, so its first `ALTER TABLE` waits). Runs
+     * `attempt`, then checks nothing was applied, ends the blocking transaction
+     * and shows a re-run applies all.
+     */
+    async function withBlockedMigration(
+      attempt: (handle: DbHandle) => Promise<void>,
+      block = holdSnapshotsTableLock,
+    ) {
+      await withIsolatedDb(async (handle, url) => {
+        const client = new pg.Client({ connectionString: url });
+        await client.connect();
+        try {
+          await migrateToInit(client);
+          const blocker = await block(url);
+          try {
+            await attempt(handle);
+          } finally {
+            await blocker.end();
+          }
+          expect(await appliedMigrations(url)).toBe(1);
+          expect(await previousGenerationColumns(client)).toEqual([]);
+          const { rows } = await client.query<{ n: number }>(
+            "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND objid = $1",
+            [MIGRATION_LOCK_KEY],
+          );
+          expect(rows[0]?.n).toBe(0);
+          await migrateDb(handle);
+          expect(await appliedMigrations(url)).toBe(journalMigrations());
+          expect(await previousGenerationColumns(client)).toHaveLength(3);
+        } finally {
+          await client.end();
+        }
+      });
+    }
+
+    it('gives up after the DDL lock timeout instead of waiting, and applies nothing', async () => {
+      await withBlockedMigration(async (handle) => {
+        const started = performance.now();
+        await expect(
+          settleWithin(
+            migrateDb(handle, { ddlLockTimeoutMs: 300, statementTimeoutMs: 2_500 }),
+            3_000,
+          ),
+        ).rejects.toThrow(
+          'a migration waited over 300 ms for a table lock another session holds; rolled back, no migration applied',
+        );
+        expect(performance.now() - started).toBeGreaterThanOrEqual(290);
+      });
+    });
+
+    it('rolls back the DDL already run when a later statement of the migration times out', async () => {
+      // 0001's ALTERs go through; drizzle's journal insert after them waits on SHARE.
+      const holdJournalLock = async (url: string) => {
+        const client = new pg.Client({ connectionString: url });
+        await client.connect();
+        await client.query('BEGIN');
+        await client.query('LOCK TABLE drizzle.__drizzle_migrations IN SHARE MODE');
+        return client;
+      };
+      await withBlockedMigration(async (handle) => {
+        await expect(
+          settleWithin(
+            migrateDb(handle, { ddlLockTimeoutMs: 300, statementTimeoutMs: 2_500 }),
+            3_000,
+          ),
+        ).rejects.toThrow('a migration waited over 300 ms for a table lock');
+      }, holdJournalLock);
+    });
+
+    it('cancels a statement past the statement timeout, and applies nothing', async () => {
+      await withBlockedMigration(async (handle) => {
+        await expect(
+          settleWithin(
+            migrateDb(handle, { ddlLockTimeoutMs: 2_500, statementTimeoutMs: 300 }),
+            3_000,
+          ),
+        ).rejects.toThrow(
+          'a migration statement was canceled (statement_timeout 300 ms, or by an operator); rolled back, no migration applied',
+        );
+      });
+    });
+  });
+
+  it.each([
+    ['applies', false],
+    ['times out', true],
+  ])('keeps the timeouts off the pool when the migration %s', async (_, blocked) => {
+    await withIsolatedDb(async (handle, url) => {
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      try {
+        await migrateToInit(client);
+        const blocker = blocked ? await holdSnapshotsTableLock(url) : undefined;
+        try {
+          const run = migrateDb(handle, { ddlLockTimeoutMs: 1_234, statementTimeoutMs: 5_678 });
+          await (blocked ? expect(run).rejects.toThrow('1234 ms') : run);
+        } finally {
+          await blocker?.end();
+        }
+      } finally {
+        await client.end();
+      }
+      // As many parallel queries as the pool has connections, so every idle one is used.
+      const settings = (await Promise.all(
+        Array.from({ length: 10 }, () =>
+          handle.db.execute(
+            sql`SELECT current_setting('lock_timeout') AS lock,
+                       current_setting('statement_timeout') AS statement, pg_sleep(0.05)`,
+          ),
+        ),
+      )) as unknown as pg.QueryResult<{ lock: string; statement: string }>[];
+      for (const { rows } of settings) {
+        expect(rows[0]).toMatchObject({ lock: '0', statement: '0' });
       }
     });
   });
