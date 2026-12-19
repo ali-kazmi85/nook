@@ -326,7 +326,7 @@ describe('SyncProvider after a refused change', () => {
       refuse(() => undefined, code, reason);
       vi.advanceTimersByTime(20_000);
       const rollsBack =
-        [SyncCloseCode.updateRejected, SyncCloseCode.tooLarge].includes(code) && dirty;
+        (code === SyncCloseCode.updateRejected || code === SyncCloseCode.tooLarge) && dirty;
       const fetch = latest();
       const reply = connect();
       expect(reply).toBe(fetch);
