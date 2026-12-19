@@ -10,6 +10,8 @@ export class MemoryStore implements BoardStore {
   private seq = 0;
   /** When set, `append` rejects with this error. */
   failAppends: Error | null = null;
+  /** How many updates each `append` call stored, in order. */
+  readonly appends: number[] = [];
   loads = 0;
   compactions = 0;
 
@@ -44,13 +46,15 @@ export class MemoryStore implements BoardStore {
     };
   }
 
-  async append(boardId: string, update: Uint8Array, origin: string) {
+  async append(boardId: string, updates: readonly Uint8Array[], origin: string) {
     if (this.failAppends) throw this.failAppends;
     const rows = this.updates.get(boardId);
     if (!rows) throw new Error(`board ${boardId} not found`);
-    this.seq += 1;
-    rows.push({ seq: this.seq, update, origin });
-    return this.seq;
+    this.appends.push(updates.length);
+    for (const update of updates) {
+      this.seq += 1;
+      rows.push({ seq: this.seq, update, origin });
+    }
   }
 
   async compact(boardId: string): Promise<CompactResult> {

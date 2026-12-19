@@ -164,7 +164,7 @@ describe('sync gateway', () => {
   it('gives a late joiner the full board from the store', async () => {
     const { store, board, server } = setup();
     const seed = new Y.Doc();
-    seed.on('update', (u: Uint8Array) => void store.append(board.id, u, 'seed'));
+    seed.on('update', (u: Uint8Array) => void store.append(board.id, [u], 'seed'));
     addNote(seed, 'already here');
     const url = `${(await server).url}/api/sync/room`;
     const a = await joined(url);
@@ -477,7 +477,7 @@ describe('sync gateway', () => {
     const { store, board, server } = setup({ maxBufferedBytes: 64 * 1024 });
     const seed = new Y.Doc();
     for (let i = 0; i < 20; i++) addNote(seed, `${i}${'x'.repeat(9_000)}`);
-    await store.append(board.id, Y.encodeStateAsUpdate(seed), 'seed');
+    await store.append(board.id, [Y.encodeStateAsUpdate(seed)], 'seed');
 
     const late = client();
     void late.connect(`${(await server).url}/api/sync/room`);
