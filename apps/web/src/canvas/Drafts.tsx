@@ -1,39 +1,36 @@
 import type { Drawing, NewBoardObject } from '@nook/shared';
-import { Layer } from 'react-konva';
-import type { Camera } from './camera';
+import { Group } from 'react-konva';
 import type { RemoteDrawing } from './drawingPresence';
 import { ObjectShape } from './ObjectShape';
 import { DrawingShape } from './StrokeShape';
 
-interface DraftLayerProps {
-  camera: Camera;
+export interface DraftsProps {
   draft: Drawing | null;
   remote: readonly RemoteDrawing[];
   /** The shape or arrow this participant is dragging out, not yet on the board. */
   shape: NewBoardObject | null;
 }
 
+function hasDrafts({ draft, remote, shape }: DraftsProps): boolean {
+  return draft !== null || shape !== null || remote.length > 0;
+}
+
 /**
  * Strokes still being drawn: others' (remote presence, in their participant colors) under
- * this participant's own, and the shape this participant is dragging out. A layer of its
- * own, so redrawing on every pointer move leaves the object layer's canvas alone.
+ * this participant's own, and the shape this participant is dragging out. In world
+ * coordinates, on the overlay layer (`OverlayLayer`), so redrawing on every pointer move
+ * leaves the objects' canvases alone.
  */
-export function DraftLayer({ camera, draft, remote, shape }: DraftLayerProps) {
-  if (!draft && !shape && remote.length === 0) return null;
+export function Drafts(props: DraftsProps) {
+  if (!hasDrafts(props)) return null;
+  const { draft, remote, shape } = props;
   return (
-    <Layer
-      name="drafts"
-      x={camera.x}
-      y={camera.y}
-      scaleX={camera.zoom}
-      scaleY={camera.zoom}
-      listening={false}
-    >
+    <Group name="drafts" listening={false}>
       {remote.map(({ clientId, drawing, color }) => (
         <DrawingShape key={clientId} drawing={drawing} fill={color ?? undefined} />
       ))}
       {draft && <DrawingShape drawing={draft} />}
       {shape && <ObjectShape object={{ ...shape, id: 'draft', z: 'a0' }} detail />}
-    </Layer>
+    </Group>
   );
 }

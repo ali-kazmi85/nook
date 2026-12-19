@@ -89,7 +89,7 @@ interface Box {
 }
 type KonvaWindow = Window & {
   Konva: {
-    stages: { getLayers(): { getAttrs(): { name?: string }; find(s: string): KonvaRect[] }[] }[];
+    stages: { find(selector: string): { find(selector: string): KonvaRect[] }[] }[];
   };
 };
 
@@ -99,9 +99,8 @@ type KonvaWindow = Window & {
  */
 export const remoteOutlines = (page: Page) =>
   page.evaluate(() => {
-    const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers() ?? [];
-    const layer = layers.find((candidate) => candidate.getAttrs().name === 'remote-selections');
-    return (layer?.find('Rect') ?? []).map((rect) => ({
+    const group = (window as unknown as KonvaWindow).Konva.stages[0]?.find('.remote-selections')[0];
+    return (group?.find('Rect') ?? []).map((rect) => ({
       color: String(rect.getAttrs().stroke),
       box: rect.getClientRect(),
       topRight: rect.getAbsoluteTransform().point({ x: Number(rect.getAttrs().width), y: 0 }),

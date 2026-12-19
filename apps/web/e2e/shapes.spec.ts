@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
+import { objectPixel } from './objectLayers';
 import { click, drag, objects, onBoard, openBoard, seed, selection } from './selectionBoard';
 
 /** The text tool and the shape and arrow tools (#16). */
@@ -262,43 +263,31 @@ interface KonvaNode {
   getAttrs(): Record<string, unknown>;
 }
 type KonvaWindow = Window & {
-  Konva: { stages: { getLayers(): { find(selector: string): KonvaNode[] }[] }[] };
+  Konva: { stages: { find(selector: string): { find(selector: string): KonvaNode[] }[] }[] };
 };
 
-/** Attributes of the shapes on the objects layer, by Konva class. */
+/** Attributes of the shapes on the object layers, by Konva class. */
 function drawn(page: Page, className: string) {
   return page.evaluate((name) => {
-    const layer = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers()[1];
-    return (layer?.find(name) ?? []).map((node) => {
-      const attrs = node.getAttrs();
-      return {
-        points: attrs.points as number[] | undefined,
-        dash: attrs.dash as number[] | undefined,
-        stroke: attrs.stroke as string | undefined,
-        strokeWidth: attrs.strokeWidth as number | undefined,
-        fill: attrs.fill as string | undefined,
-        closed: attrs.closed as boolean | undefined,
-        cornerRadius: attrs.cornerRadius as number | undefined,
-        text: attrs.text as string | undefined,
-        fontSize: attrs.fontSize as number | undefined,
-        fontStyle: attrs.fontStyle as string | undefined,
-      };
-    });
+    const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.find('.objects') ?? [];
+    return layers
+      .flatMap((layer) => layer.find(name))
+      .map((node) => {
+        const attrs = node.getAttrs();
+        return {
+          points: attrs.points as number[] | undefined,
+          dash: attrs.dash as number[] | undefined,
+          stroke: attrs.stroke as string | undefined,
+          strokeWidth: attrs.strokeWidth as number | undefined,
+          fill: attrs.fill as string | undefined,
+          closed: attrs.closed as boolean | undefined,
+          cornerRadius: attrs.cornerRadius as number | undefined,
+          text: attrs.text as string | undefined,
+          fontSize: attrs.fontSize as number | undefined,
+          fontStyle: attrs.fontStyle as string | undefined,
+        };
+      });
   }, className);
-}
-
-/** RGBA of a pixel on the objects layer, in board coordinates. */
-function objectPixel(page: Page, x: number, y: number) {
-  return page.evaluate(
-    ([px, py]) => {
-      const canvas = document.querySelectorAll<HTMLCanvasElement>('.konvajs-content canvas')[1];
-      const context = canvas?.getContext('2d');
-      if (!canvas || !context) throw new Error('no objects layer');
-      const ratio = canvas.width / canvas.getBoundingClientRect().width;
-      return [...context.getImageData(px * ratio, py * ratio, 1, 1).data];
-    },
-    [x, y] as const,
-  );
 }
 
 /** The flow from 02-board-active.png: Landing → Board, and a dashed arrow to Reconnect. */
@@ -381,10 +370,7 @@ test('a dragged arrow shows while dragging, before it is created', async ({ page
   await page.mouse.move(start.x + 150, start.y, { steps: 6 });
   const draftLines = () =>
     page.evaluate(() => {
-      const layers = (window as unknown as KonvaWindow).Konva.stages[0]?.getLayers() ?? [];
-      const drafts = layers.find(
-        (layer) => (layer as unknown as KonvaNode).getAttrs().name === 'drafts',
-      );
+      const drafts = (window as unknown as KonvaWindow).Konva.stages[0]?.find('.drafts')[0];
       return drafts?.find('Line').length ?? 0;
     });
   await expect.poll(draftLines).toBe(2);

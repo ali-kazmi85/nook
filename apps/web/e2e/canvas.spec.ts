@@ -263,13 +263,14 @@ function outlines(page: Page): Promise<WorldRect[]> {
       };
     }
     const win = window as unknown as {
-      Konva: { stages: { getLayers(): { find(selector: string): Node[] }[] }[] };
+      Konva: { stages: { find(selector: string): { find(selector: string): Node[] }[] }[] };
       __nookTest: TestHooks;
     };
-    const layer = win.Konva.stages[0]?.getLayers()[1];
-    if (!layer) throw new Error('no objects layer');
+    const layers = win.Konva.stages[0]?.find('.objects');
+    if (!layers?.length) throw new Error('no objects layer');
     const camera = win.__nookTest.camera();
-    return [...layer.find('Rect'), ...layer.find('Ellipse')].map((node) => {
+    const nodes = layers.flatMap((layer) => [...layer.find('Rect'), ...layer.find('Ellipse')]);
+    return nodes.map((node) => {
       const rect = node.getClientRect({ skipShadow: true });
       const kind =
         node.getClassName() === 'Ellipse' ? 'ellipse' : node.getAttr('stroke') ? 'rect' : 'note';
