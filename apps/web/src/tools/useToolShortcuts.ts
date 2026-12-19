@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { toolShortcut } from './shortcuts';
 import type { ToolId } from './tools';
 
@@ -10,14 +10,18 @@ export interface ToolShortcutOptions {
   onTool(tool: ToolId): void;
 }
 
-/** Window-level tool shortcuts (V, H, P, E, T, S, R, A). */
+/**
+ * Window-level tool shortcuts (V, H, P, E, T, S, R, A). Both effects are layout effects,
+ * so the listener is in place, and sees the latest props, by the time the render that
+ * enables it is on screen: a key pressed as the rail appears is not lost (issue 233).
+ */
 export function useToolShortcuts({ enabled, editing = false, onTool }: ToolShortcutOptions): void {
   const latest = useRef({ editing, onTool });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { editing, onTool };
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
