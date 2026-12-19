@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, lt, lte, notInArray, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import type { Db } from './client';
-import { CorruptSnapshotError, covers, mergeSkippingCorrupt, parses } from './merge';
+import { CorruptSnapshotError, covers, mergeSkippingCorrupt, usableSnapshot } from './merge';
 import { boardSnapshots, boardUpdates, boards, type Board } from './schema';
 
 export type { Board };
@@ -18,7 +18,10 @@ export interface BoardState {
   tail: number;
   /** Total bytes of those updates. */
   tailBytes: number;
-  /** Seqs of tail updates left out of `update` because they don't parse as Yjs updates. */
+  /**
+   * Seqs of tail updates left out of `update` because they don't parse as Yjs updates, or
+   * make the merge throw or the merged state fail to apply (#145).
+   */
   corrupt: number[];
   /**
    * `upto_seq` of a stored snapshot that was corrupt, so `update` was rebuilt from its
@@ -30,7 +33,7 @@ export interface BoardState {
 export interface CompactResult {
   /** Tail rows folded into the snapshot (corrupt ones included). */
   rows: number;
-  /** Seqs of tail rows skipped because they don't parse; kept in the table, below the snapshot. */
+  /** Seqs of tail rows skipped as corrupt (see `BoardState.corrupt`); kept in the table. */
   corrupt: number[];
   /** `upto_seq` of a corrupt snapshot this compaction rebuilt (#143), or null. */
   corruptSnapshot: number | null;
@@ -106,7 +109,7 @@ interface SnapshotRow {
   previousForSeq: number | null;
 }
 
-/** Rows in (`after`, `upto`] a compaction deletes, except `keep` (rows that don't parse). */
+/** Rows in (`after`, `upto`] a compaction deletes, except `keep` (corrupt rows). */
 interface DeleteRange {
   after: number;
   upto: number;
@@ -166,16 +169,16 @@ async function rowsAfter(db: Db, boardId: string, after: number, upto?: number) 
     .orderBy(asc(boardUpdates.seq));
 }
 
-/** The previous generation's state, if there is one and it parses. */
-async function parsedPreviousState(db: Db, boardId: string): Promise<Uint8Array | null> {
+/** The previous generation's state, if there is one and it parses and applies (#145). */
+async function usablePreviousState(db: Db, boardId: string): Promise<Uint8Array | null> {
   const [row] = await db
     .select({ state: boardSnapshots.previousState })
     .from(boardSnapshots)
     .where(eq(boardSnapshots.boardId, boardId));
-  return row?.state && parses(row.state) ? row.state : null;
+  return row?.state && usableSnapshot(row.state) ? row.state : null;
 }
 
-/** `base` (if any) and `tail` merged, or null if `base` doesn't parse. */
+/** `base` (if any) and `tail` merged, or null if `base` doesn't parse or apply. */
 function merged(
   base: Uint8Array | undefined,
   tail: { seq: number; update: Uint8Array }[],
@@ -194,16 +197,17 @@ function merged(
 }
 
 /**
- * Snapshot plus tail. A snapshot that doesn't parse is replaced by its previous
- * generation plus every row after it, which compaction keeps for one cycle (#143).
+ * Snapshot plus tail. A snapshot that doesn't parse or doesn't apply (#145) is replaced
+ * by its previous generation plus every row after it, which compaction keeps for one
+ * cycle (#143).
  *
  * `compacting`: the snapshot row is locked, and the rows the compaction may delete
  * (`deletable`) are checked first: the snapshot must cover them merged onto the previous
- * generation. A snapshot that parses but fails the check is replaced the same way,
- * before the loss could become permanent. When coverage can't be proved (no previous
- * generation that parses) or the snapshot can't be rebuilt (after an old-code
- * compaction), the rows stay and the compaction goes ahead (`keptAfter`). Only a
- * snapshot that doesn't parse, with no previous generation to rebuild it from, throws.
+ * generation. A usable snapshot that fails the check is replaced the same way, before
+ * the loss could become permanent. When coverage can't be proved (no usable previous
+ * generation) or the snapshot can't be rebuilt (after an old-code compaction), the rows
+ * stay and the compaction goes ahead (`keptAfter`). Only a snapshot that isn't usable,
+ * with no usable previous generation to rebuild it from, throws.
  */
 async function readState(db: Db, boardId: string, compacting: boolean): Promise<ReadResult> {
   const query = db
@@ -241,13 +245,13 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
     if (read) return result(read);
     throw new CorruptSnapshotError(snapshot.uptoSeq);
   }
-  const previous = await parsedPreviousState(db, boardId);
-  // Coverage can't be proved without a previous generation that parses: keep the rows.
+  const previous = await usablePreviousState(db, boardId);
+  // Coverage can't be proved without a usable previous generation: keep the rows.
   if (read && previous === null) return result(read, { keptAfter: range.after });
   if (previous === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
   const between = await rowsAfter(db, boardId, range.after, range.upto);
   if (read) {
-    // `previous` parses, so this merge can't fail.
+    // `previous` is usable, so this merge can't fail.
     const expected = mergeSkippingCorrupt([previous], between) as {
       update: Uint8Array;
       corrupt: number[];
@@ -259,7 +263,7 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
     // snapshot can't be rebuilt: keep the rows.
     if (upto === null) return result(read, { keptAfter: range.after });
   }
-  // `previous` parses, so this merge can't fail.
+  // `previous` is usable, so this merge can't fail.
   const rebuilt = merged(previous, [...between, ...tail], snapshot.uptoSeq, snapshot.uptoSeq);
   return result(rebuilt as BoardState);
 }
