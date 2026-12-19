@@ -440,6 +440,57 @@ describe('gateway storing queued updates together (#141)', () => {
     expect(a.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
   });
 
+  /**
+   * A batch of a valid update from `a2` and a bad one from a raw socket, behind an
+   * append in flight, while the log sink throws on `failing`, the bad update's report.
+   * After `a2` reconnects, its update must be stored.
+   */
+  async function acceptedThenThrow(bad: Uint8Array, failing: string) {
+    const store = new HeldStore();
+    const board = store.addBoard('room');
+    let throwing = false;
+    const url = await instance(store, {
+      log: (event) => {
+        if (throwing && event.event === failing) throw new Error('log sink broke');
+      },
+    });
+    const a = await joined(url);
+    const a2 = await joined(url);
+    const raw = await connect(url);
+    addNote(a.doc, 'seed');
+    await a2.until(() => noteTexts(a2.doc).includes('seed'));
+    await inFlight(store, a, 'in flight');
+    addNote(a2.doc, 'accepted');
+    await settle();
+    raw.ws.send(updateFrame(bad));
+    await settle();
+    throwing = true;
+
+    store.release();
+    await a2.until(() => a2.closes.length > 0, 2_000);
+    expect(a2.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
+    throwing = false;
+    await a2.connect(url);
+    await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toContain('accepted'), {
+      timeout: 2_000,
+    });
+    expect(noteTexts(store.docOf(board.id))).toEqual(['accepted', 'in flight', 'seed']);
+    raw.ws.close();
+  }
+
+  it('stores an accepted update after a log sink throws on a later malformed one in its batch', async () => {
+    await acceptedThenThrow(new Uint8Array([0xff, 0xff, 0xff]), 'update_rejected');
+  });
+
+  it('stores an accepted update after a log sink throws on a later re-sync in its batch', async () => {
+    const writer = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    writer.on('update', (update: Uint8Array) => updates.push(update));
+    addNote(writer, 'skipped');
+    addNote(writer, 'after a gap');
+    await acceptedThenThrow(updates[1] as Uint8Array, 'update_resync');
+  });
+
   it('keeps storing when a log sink fails both reports of a flush before a reload', async () => {
     await flushWithFailingLog(['doc_update', 'update_fail']);
   });

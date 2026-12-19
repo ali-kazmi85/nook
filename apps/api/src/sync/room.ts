@@ -499,6 +499,9 @@ export class Room {
       try {
         await this.handleUpdates(taken.batch);
       } catch (error) {
+        // The live doc may hold updates of this batch that were never stored. Dropping it
+        // means the senders' re-sync brings them back, and then they are stored.
+        this.invalidate();
         // Keep the queue alive (and the room releasable) whatever went wrong.
         this.failBatch(taken.batch, error);
       }
