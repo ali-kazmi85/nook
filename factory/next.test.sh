@@ -4,16 +4,35 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/bin" "$tmp/events"
+mkdir "$tmp/bin" "$tmp/events" "$tmp/state"
 # `gh api …/issues/<n>/events` serves $FAKE_EVENTS/<n>.json ([] when absent), fails when
 # FAKE_EVENTS_FAIL is set, prints non-JSON with exit 0 when FAKE_EVENTS_GARBAGE is set,
 # and logs each such call to $FAKE_CALLS. `gh issue list --label factory:proposals` serves
 # $FAKE_TRACKER ([] when absent: no tracker issue) and fails when FAKE_TRACKER_FAIL is set.
+# For the lanes picker's claims (factory/lanes.sh): `gh issue edit <n> --add-label` records
+# <n> in $FAKE_STATE/claimed, `gh issue comment <n> --body <b>` keeps the comment and prints
+# its URL, `gh api …/issues/<n>/comments` serves the kept comments, and `gh issue list
+# --label factory:in-progress` lists the open issues in progress or claimed. (factory/
+# lanes.test.ts tests claims and races in depth, against a fuller fake.)
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 if [[ "$*" == *"--label factory:proposals"* ]]; then
   [[ -z "${FAKE_TRACKER_FAIL:-}" ]] || { echo 'HTTP 502' >&2; exit 1; }
   if [[ -f "$FAKE_TRACKER" ]]; then cat "$FAKE_TRACKER"; else echo '[]'; fi
+elif [[ "$1 $2 $4" == "issue edit --add-label" ]]; then echo "$3" >> "$FAKE_STATE/claimed"
+elif [[ "$1 $2" == "issue edit" ]]; then :
+elif [[ "$1 $2" == "issue comment" ]]; then
+  f="$FAKE_STATE/comments-$3.json"; [[ -f "$f" ]] || echo '[]' > "$f"
+  id=$((1000 + $(cat "$FAKE_STATE"/comments-*.json | jq -s 'map(length) | add')))
+  jq -c --argjson id "$id" --arg b "$5" '. + [{id: $id, created_at: "2026-12-20T10:00:00Z", body: $b}]' "$f" > "$f.new"
+  mv "$f.new" "$f"; echo "https://github.com/o/r/issues/$3#issuecomment-$id"
+elif [[ "$1" == api && "$2" == */comments* ]]; then
+  n=$(sed -E 's#.*/issues/([0-9]+)/comments.*#\1#' <<<"$2")
+  if [[ -f "$FAKE_STATE/comments-$n.json" ]]; then cat "$FAKE_STATE/comments-$n.json"; else echo '[]'; fi
+elif [[ "$*" == *"--label factory:in-progress"* ]]; then
+  jq -c --argjson claimed "[$(paste -sd, "$FAKE_STATE/claimed" 2>/dev/null)]" \
+    'map(select((.labels | map(.name) | index("factory:in-progress")) or (.number as $n | $claimed | index($n)))
+         | {number, labels})' "$FAKE_OPEN"
 elif [[ "$1" == api ]]; then
   n=$(sed -E 's#.*/issues/([0-9]+)/events.*#\1#' <<<"$2"); echo "$n" >> "$FAKE_CALLS"
   [[ -z "${FAKE_EVENTS_FAIL:-}" ]] || exit 1
@@ -45,11 +64,13 @@ tracker_header='Improvements the factory proposes.
 **How to act on a proposal**
 - **Approve:** tick its box.
 - **Reject:** strike the title through (`~~title~~`). The next run moves it to *Rejected*.'
-run() { # closed-json: runs next.sh on $tmp/open.json; after 10 s its whole process group is killed, so a hang fails
-  : > "$tmp/calls"
-  PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED="$1" FAKE_EVENTS="$tmp/events" FAKE_CALLS="$tmp/calls" FAKE_TRACKER="$tmp/tracker.json" \
+run() { # closed-json [next.sh args…]: runs next.sh on $tmp/open.json; after 10 s its whole process group is killed, so a hang fails
+  : > "$tmp/calls"; rm -f "$tmp/state/"*
+  local closed=$1; shift
+  PATH="$tmp/bin:$PATH" FAKE_OPEN="$tmp/open.json" FAKE_CLOSED="$closed" FAKE_EVENTS="$tmp/events" FAKE_CALLS="$tmp/calls" FAKE_TRACKER="$tmp/tracker.json" \
+    FAKE_STATE="$tmp/state" FACTORY_CLAIM_SETTLE=0 \
     perl -e '$p = fork // die; if (!$p) { setpgrp; exec @ARGV } $SIG{ALRM} = sub { kill "KILL", -$p; exit 124 };
-      alarm 10; waitpid $p, 0; exit($? >> 8)' "$here/next.sh" || echo "next.sh exited $?"
+      alarm 10; waitpid $p, 0; exit($? >> 8)' "$here/next.sh" "$@" || echo "next.sh exited $?"
   rm -f "$tmp/events/"* "$tmp/tracker.json"
 }
 check() { # name expected-substring closed-json issue-json…
@@ -190,6 +211,68 @@ tracker '- [ ] **R18** · process · Evidence below' '  - #68: an unclosed' '   
 fails_loudly "an unclosed code fence fails loudly" 'unclosed code fence in issue #99'
 tracker_body ''
 fails_loudly "an empty tracker body fails loudly" 'no "## Pending" heading in issue #99'
+
+# The priority barrier on a lanes refill (#276): nothing of a lower priority starts while a
+# higher-priority ready issue waits for an open lane. Each case is held lane #3 (area:web,
+# in progress) and the exact answer of `next.sh --lanes <n> --holding 3`.
+refill() { # name lanes expected-json issue-json…: the whole answer, then " | claimed:" and the issues claimed
+  local name=$1 n=$2 want=$3; shift 3
+  local list; list=$(IFS=,; echo "$*")
+  echo "[$(issue 3 'area:web factory:in-progress'),$list]" > "$tmp/open.json"
+  local out claimed
+  out=$(run '[]' --lanes "$n" --holding 3 2>&1)
+  claimed=$({ sort -n "$tmp/state/claimed" 2>/dev/null || true; } | tr '\n' ' ')
+  out="$out | claimed: $claimed"
+  if [[ "$out" == "$want" ]]; then echo "ok   $name"; else echo "FAIL $name: got $out, want $want"; fails=$((fails+1)); fi
+}
+lane() { printf '{"status":"ready","number":%s,"title":"t%s","criteria":false}' "$1" "$1"; }
+refill "a waiting p2 that runs alone, beside an open lane → no p3 starts; waiting names it" 3 \
+  '{"status":"lanes","lanes":[],"overlapping":[4],"lost":[],"waiting":[{"number":4,"priority":"p2","reason":"runs alone"}]} | claimed: ' \
+  "$(issue 4 area:factory)" "$(issue 5 'area:api factory:p3')" "$(issue 7 'area:qa factory:p3')"
+refill "an unlabelled p2 runs alone too → no p3 starts" 2 \
+  '{"status":"lanes","lanes":[],"overlapping":[4],"lost":[],"waiting":[{"number":4,"priority":"p2","reason":"runs alone"}]} | claimed: ' \
+  "$(issue 4 '')" "$(issue 5 'area:api factory:p3')"
+refill "a p2 that overlaps an open lane's area → no lanes" 2 \
+  '{"status":"lanes","lanes":[],"overlapping":[4],"lost":[],"waiting":[{"number":4,"priority":"p2","reason":"shares area:web with #3"}]} | claimed: ' \
+  "$(issue 4 'area:web')" "$(issue 5 'area:api factory:p3')"
+refill "a p2 sharing the open lane's e2e port block → no lanes" 2 \
+  '{"status":"lanes","lanes":[],"overlapping":[1203],"lost":[],"waiting":[{"number":1203,"priority":"p2","reason":"shares an e2e port block with #3"}]} | claimed: ' \
+  "$(issue 1203 'area:api')" "$(issue 5 'area:qa factory:p3')"
+refill "a p2 waiting on a resumed lane that runs alone → no p3 starts" 3 \
+  '{"status":"lanes","lanes":[{"status":"resume","number":6,"title":"t6","criteria":false}],"overlapping":[4],"lost":[],"waiting":[{"number":4,"priority":"p2","reason":"#6 runs alone"}]} | claimed: ' \
+  "$(issue 6 'area:infra factory:in-progress')" "$(issue 4 'area:api')" "$(issue 5 'area:qa factory:p3')"
+refill "a p1 that overlaps waits; a p2 that fits doesn't start" 3 \
+  '{"status":"lanes","lanes":[],"overlapping":[8],"lost":[],"waiting":[{"number":8,"priority":"p1","reason":"shares area:web with #3"}]} | claimed: ' \
+  "$(issue 8 'area:web factory:p1')" "$(issue 4 'area:api')"
+refill "a p2 that fits → started" 2 \
+  "{\"status\":\"lanes\",\"lanes\":[$(lane 4)],\"overlapping\":[],\"lost\":[],\"waiting\":[]} | claimed: 4 " \
+  "$(issue 4 'area:api')" "$(issue 5 'area:qa factory:p3')"
+refill "two fitting issues at the top priority → both started" 3 \
+  "{\"status\":\"lanes\",\"lanes\":[$(lane 4),$(lane 6)],\"overlapping\":[],\"lost\":[],\"waiting\":[]} | claimed: 4 6 " \
+  "$(issue 4 'area:api')" "$(issue 6 'area:qa')" "$(issue 5 'area:perf factory:p3')"
+refill "a p2 that fits starts beside a p2 that waits; no p3 starts" 4 \
+  "{\"status\":\"lanes\",\"lanes\":[$(lane 6)],\"overlapping\":[4],\"lost\":[],\"waiting\":[{\"number\":4,\"priority\":\"p2\",\"reason\":\"shares area:web with #3\"}]} | claimed: 6 " \
+  "$(issue 4 'area:web')" "$(issue 6 'area:api')" "$(issue 5 'area:qa factory:p3')"
+refill "a p1 that fits starts; a p2 that waits stops the p3s" 4 \
+  "{\"status\":\"lanes\",\"lanes\":[$(lane 8)],\"overlapping\":[4],\"lost\":[],\"waiting\":[{\"number\":4,\"priority\":\"p2\",\"reason\":\"runs alone\"}]} | claimed: 8 " \
+  "$(issue 8 'area:api factory:p1')" "$(issue 4 'area:factory')" "$(issue 5 'area:qa factory:p3')"
+refill "nothing of higher priority waiting → lower priorities fill the free lanes, as before" 4 \
+  "{\"status\":\"lanes\",\"lanes\":[$(lane 4),$(lane 5)],\"overlapping\":[],\"lost\":[],\"waiting\":[]} | claimed: 4 5 " \
+  "$(issue 4 'area:api')" "$(issue 5 'area:qa factory:p3')"
+refill "only lower priorities ready → they start beside the open lane, as before" 3 \
+  "{\"status\":\"lanes\",\"lanes\":[$(lane 5),$(lane 7)],\"overlapping\":[],\"lost\":[],\"waiting\":[]} | claimed: 5 7 " \
+  "$(issue 5 'area:api factory:p3')" "$(issue 7 'area:qa factory:p3')"
+refill "an overlapping p2 skipped, then every free lane filled at p2 → nothing waits" 2 \
+  "{\"status\":\"lanes\",\"lanes\":[$(lane 6)],\"overlapping\":[4],\"lost\":[],\"waiting\":[]} | claimed: 6 " \
+  "$(issue 4 'area:web')" "$(issue 6 'area:api')" "$(issue 5 'area:qa factory:p3')"
+refill "a crashed run's p3 still resumes while a p2 waits" 3 \
+  '{"status":"lanes","lanes":[{"status":"resume","number":9,"title":"t9","criteria":false}],"overlapping":[4],"lost":[],"waiting":[{"number":4,"priority":"p2","reason":"runs alone"}]} | claimed: ' \
+  "$(issue 9 'area:qa factory:p3 factory:in-progress')" "$(issue 4 'area:factory')" "$(issue 5 'area:api factory:p3')"
+echo "[$(issue 3 'area:web factory:in-progress'),$(issue 4 'area:web factory:p1'),$(issue 5 'area:api factory:p3')]" > "$tmp/open.json"
+out=$(run '[]' --lanes 2 2>&1)
+if [[ "$out" == "{\"status\":\"lanes\",\"lanes\":[{\"status\":\"resume\",\"number\":3,\"title\":\"t3\",\"criteria\":false},$(lane 5)],\"overlapping\":[4],\"lost\":[]}" ]]; then
+  echo "ok   the first pick of a run has no barrier and no waiting field"
+else echo "FAIL first pick: $out"; fails=$((fails+1)); fi
 
 echo '[]' > "$tmp/open.json"
 out=$(run '[]')

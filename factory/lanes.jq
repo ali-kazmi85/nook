@@ -21,7 +21,8 @@ def overlaps($a; $b):
 # its areas. Or the final answer when nothing could start: empty or blocked, as next.sh.
 # $held (a refill, #192): the issues this run's live lanes hold. Each takes up one of the
 # $want lanes and never resumes; each must be open and in progress, or the answer is an
-# error, since a held issue the picker can't see could be handed out again.
+# error, since a held issue the picker can't see could be handed out again. A refill also
+# raises the priority barrier (#276, see take).
 def start($closed; $want; $held):
   sort_by(.number) as $open
   | ($open | map(select(in_progress))) as $wip
@@ -37,17 +38,35 @@ def start($closed; $want; $held):
                   | map({status: "resume", number, title, criteria: criteria})),
           taken: ($wip | map({number, labels: labels})),
           ready: $ready,
-          overlapping: []}
+          overlapping: [],
+          barrier: ($held | length > 0),
+          waiting: []}
     end;
 
+# Why ready issue $c can't start beside the issues in $taken (it overlaps one of them).
+def overlap_reason($c; $taken):
+  if $c.labels | alone then "runs alone"
+  else first($taken[] | select(overlaps(.; $c))) as $t
+    | if $t.labels | alone then "#\($t.number) runs alone"
+      elif $t.number % 1200 == $c.number % 1200 then "shares an e2e port block with #\($t.number)"
+      else "shares \(first($c.labels | areas | .[] | select(. as $x | $t.labels | index($x) != null))) with #\($t.number)"
+      end
+  end;
+
 # Fills free lanes from the ready issues at effective priority $eff, best first (rank),
-# skipping those that overlap an issue already held or picked.
+# skipping those that overlap an issue already held or picked. With the barrier up (a
+# refill, #276), issues skipped here while a lane is still free afterwards go to "waiting":
+# nothing of a lower priority starts while they wait, so the caller stops filling.
 def take($eff; $times):
-  reduce (.ready | map(select(.eff == $eff)) | rank($times))[] as $c (.;
+  reduce (.ready | map(select(.eff == $eff)) | rank($times))[] as $c (. + {skipped: []};
     if (.lanes | length) >= .want then .
-    elif any(.taken[]; overlaps(.; $c)) then .overlapping += [$c.number]
+    elif any(.taken[]; overlaps(.; $c)) then
+      .overlapping += [$c.number]
+      | .skipped += [{number: $c.number, priority: "p\($eff)", reason: overlap_reason($c; .taken)}]
     else .lanes += [$c | picked] | .taken += [{number: $c.number, labels: $c.labels}]
-    end);
+    end)
+  | if .barrier and (.lanes | length) < .want then .waiting = .skipped else . end
+  | del(.skipped);
 
 # Claim comments: "<!-- factory-claim:<token> -->" and "<!-- factory-release:<token> -->",
 # each at the start of a comment body.
