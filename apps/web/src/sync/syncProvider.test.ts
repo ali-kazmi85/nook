@@ -49,10 +49,14 @@ describe('SyncProvider', () => {
     });
   }
 
-  /** Opens the latest socket and completes the handshake from a server holding `server`. */
+  /**
+   * Opens the latest socket and completes the handshake from a server holding `server`:
+   * its sync step 1, as the gateway sends on join, then its step 2.
+   */
   function connect(server = new Y.Doc()) {
     const socket = latest();
     socket.open();
+    socket.receive(syncFrame((e) => syncProtocol.writeSyncStep1(e, server)));
     socket.receive(syncFrame((e) => syncProtocol.writeSyncStep2(e, server)));
     return socket;
   }
@@ -93,7 +97,6 @@ describe('SyncProvider', () => {
     server.getMap('board').set('theirs', 2);
     start();
     const socket = connect(server);
-    socket.receive(syncFrame((e) => syncProtocol.writeSyncStep1(e, server)));
     applySent(socket, server);
 
     expect(doc.getMap('board').toJSON()).toEqual({ mine: 1, theirs: 2 });
