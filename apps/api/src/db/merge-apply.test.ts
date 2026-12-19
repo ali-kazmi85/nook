@@ -247,6 +247,60 @@ describe('mergeSkippingCorrupt when a merge of rows that parse throws (#145)', (
     });
   }
 
+  it('blames the later row when an earlier one fails only once that later row is present', () => {
+    // No real pair was found (#145 review), so the merge fails only with both X and Y in it.
+    const rows = Array.from({ length: 5 }, (_, i) => board(1, `c${i}-`).rows[0] as Row);
+    const [x, y] = [rows[1] as Row, rows[3] as Row];
+    vi.mocked(Y.mergeUpdates).mockImplementation((inputs) => {
+      if (inputs.includes(x.update) && inputs.includes(y.update)) throw new Error('merge failed');
+      return realMerge(inputs);
+    });
+
+    const result = merge(
+      [],
+      rows.map((r, i) => ({ seq: i + 1, update: r.update })),
+    );
+
+    // Y is reported and left out; X is kept, folded into the state.
+    expect(result.corrupt).toEqual([4]);
+    expect(covers(result.update, x.update)).toBe(true);
+    expect(covers(result.update, y.update)).toBe(false);
+  });
+
+  it('AC3: k offenders cost one check plus a bisection each, merging one kept state with the rest', () => {
+    const n = 32;
+    const offenders = [3, 11, 20, 29];
+    const tail = Array.from({ length: n }, (_, i) => ({
+      seq: i + 1,
+      update: (board(1, `c${i}-`).rows[0] as Row).update,
+    }));
+    // Rows that parse but whose merge throws, so they reach the bisection.
+    const poison = new Set(offenders.map((i) => (tail[i] as Row).update));
+    vi.mocked(Y.mergeUpdates).mockImplementation((inputs) => {
+      if (inputs.some((u) => poison.has(u))) throw new Error('merge failed');
+      return realMerge(inputs);
+    });
+    vi.clearAllMocks();
+
+    const result = merge([], tail);
+
+    expect(result.corrupt).toEqual(offenders.map((i) => i + 1));
+    const calls = vi.mocked(Y.mergeUpdates).mock.calls;
+    // The one-pass merge and the base check, then per offender one check of every
+    // remaining row and at most ceil(log2(rows)) bisection steps, then the final merge.
+    const k = offenders.length;
+    expect(calls.length).toBeLessThanOrEqual(2 + k * (1 + Math.ceil(Math.log2(n))) + 1);
+    // Each merge after the base check takes one kept state and rows not yet checked, so the
+    // final one is the kept state and the rows after the last offender.
+    const last = offenders.at(-1) as number;
+    expect(calls.at(-1)?.[0]).toHaveLength(1 + (n - 1 - last));
+    for (const [inputs] of calls.slice(2)) expect(inputs.length).toBeLessThanOrEqual(1 + n);
+    const firstOffender = offenders[0] as number;
+    const afterFirst = calls.slice(2 + 1 + Math.ceil(Math.log2(n)));
+    for (const [inputs] of afterFirst) expect(inputs.length).toBeLessThanOrEqual(n - firstOffender);
+    expect(textsOf(result.update)).toHaveLength(n - k);
+  });
+
   it('AC4: a snapshot whose merge throws is reported', () => {
     const snapshot = Y.encodeStateAsUpdate(board(2).doc);
     poisonMerges([snapshot]);

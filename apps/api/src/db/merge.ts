@@ -72,8 +72,15 @@ export function usableSnapshot(state: Uint8Array): boolean {
  * scratch apply, with no per-row work.
  *
  * Otherwise rows that don't parse are dropped, and each remaining offender is the row
- * that ends the shortest failing prefix, found by bisection: about log2(rows) merges and
- * applies per offender. `kept`, the base and the rows accepted so far, always applies.
+ * that ends the shortest failing prefix, found by bisection. The base and the rows
+ * accepted so far are kept as one merged update that applies, so each step merges and
+ * applies it with at most the remaining rows: per offender, one check of all of them and
+ * about log2(rows) bisection steps. All of it runs synchronously, and no row is given up
+ * to save time: a slow load beats a board missing valid rows (ADR-012, cost).
+ *
+ * The blamed row is the one whose arrival makes the state fail, so when an earlier row
+ * fails only once a later valid row is present, the later one is blamed and the earlier
+ * one kept. Skipped rows are never deleted, so an operator can still recover it.
  */
 export function mergeSkippingCorrupt(
   base: Uint8Array[],
@@ -81,29 +88,34 @@ export function mergeSkippingCorrupt(
 ): { update: Uint8Array; corrupt: number[] } | null {
   const clean = usable([...base, ...tail.map((r) => r.update)]);
   if (clean) return { update: clean, corrupt: [] };
-  if (!usable(base)) return null;
+  let kept = usable(base);
+  if (!kept) return null;
   const corrupt: number[] = [];
   let rest = tail.filter((row) => {
     if (parses(row.update)) return true;
     corrupt.push(row.seq);
     return false;
   });
-  const kept = [...base];
-  const withRows = (count: number) =>
-    usable([...kept, ...rest.slice(0, count).map((r) => r.update)]);
   for (;;) {
+    const state: Uint8Array = kept;
+    const withRows = (count: number) =>
+      usable([state, ...rest.slice(0, count).map((r) => r.update)]);
     const all = withRows(rest.length);
     if (all) return { update: all, corrupt: corrupt.sort((a, b) => a - b) };
     // `kept` with no rows of `rest` applies, and with all of them doesn't: find the
-    // shortest failing prefix.
+    // shortest failing prefix, keeping the merged state of the longest one that applies.
     let good = 0;
     let bad = rest.length;
+    let goodState: Uint8Array = state;
     while (bad - good > 1) {
       const mid = (good + bad) >> 1;
-      if (withRows(mid)) good = mid;
-      else bad = mid;
+      const merged = withRows(mid);
+      if (merged) {
+        good = mid;
+        goodState = merged;
+      } else bad = mid;
     }
-    kept.push(...rest.slice(0, good).map((r) => r.update));
+    kept = goodState;
     corrupt.push((rest[good] as { seq: number }).seq);
     rest = rest.slice(bad);
   }

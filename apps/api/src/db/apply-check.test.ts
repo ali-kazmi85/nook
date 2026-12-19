@@ -260,13 +260,18 @@ describe.skipIf(!databaseUrl)('compaction and loads check the merged state appli
     expect(noteTexts(doc)).toEqual(noteTexts(b.doc));
   });
 
-  it('AC6: appends racing compactions and loads lose no valid row while rows that fail to apply arrive', async () => {
+  it('AC6: appends racing compactions and loads lose no valid row, and every load holds the full board, while rows that fail to apply arrive', async () => {
     const b = await board();
     const writers = [new Y.Doc(), new Y.Doc()];
     const expected = new Y.Doc();
     const bad: number[] = [];
     let writing = true;
     let loads = 0;
+    let loadsSkipping = 0;
+    /** Texts of valid rows whose append has resolved, so every later load must hold them. */
+    const committed: string[] = [];
+    const reported = new Set<number>();
+    const loadErrors: unknown[] = [];
     const compacting = Promise.all(
       [0, 1].map(async () => {
         while (writing) {
@@ -277,9 +282,19 @@ describe.skipIf(!databaseUrl)('compaction and loads check the merged state appli
     );
     const loading = (async () => {
       while (writing) {
-        const state = await loadBoardState(handle.db, b.id);
-        expect(applies(state.update)).toBe(true);
-        loads += 1;
+        const before = [...committed];
+        try {
+          const state = await loadBoardState(handle.db, b.id);
+          expect(applies(state.update)).toBe(true);
+          const doc = new Y.Doc();
+          Y.applyUpdate(doc, state.update);
+          expect(noteTexts(doc)).toEqual(expect.arrayContaining(before));
+          for (const seq of state.corrupt) reported.add(seq);
+          if (state.corrupt.length > 0) loadsSkipping += 1;
+          loads += 1;
+        } catch (error) {
+          loadErrors.push(error);
+        }
       }
     })();
     try {
@@ -291,6 +306,7 @@ describe.skipIf(!databaseUrl)('compaction and loads check the merged state appli
             const update = Y.encodeStateAsUpdate(doc, before);
             Y.applyUpdate(expected, update);
             await appendUpdate(handle.db, b.id, update);
+            committed.push(`w${w}-${i}`);
           }
         }),
         (async () => {
@@ -307,7 +323,12 @@ describe.skipIf(!databaseUrl)('compaction and loads check the merged state appli
     }
     await compact(handle.db, b.id);
 
+    expect(loadErrors).toEqual([]);
     expect(loads).toBeGreaterThan(0);
+    expect(loadsSkipping).toBeGreaterThan(0);
+    // Loads skip only the rows that fail to apply (a bad row's seq is pushed after its
+    // append resolves, so this is checked once every append is done).
+    for (const seq of reported) expect(bad).toContain(seq);
     expect(await loadedTexts(b.id)).toEqual(noteTexts(expected));
     expect(await loadedTexts(b.id)).toHaveLength(200);
     expect(await snapshotTexts(b.id)).toEqual(noteTexts(expected));

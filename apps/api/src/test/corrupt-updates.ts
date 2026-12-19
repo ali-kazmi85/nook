@@ -32,7 +32,7 @@ export function appliesAfter(context: Uint8Array[], update: Uint8Array): boolean
  * The first corruption of `update` that parses but doesn't apply, merged after each of
  * `contexts` (alone for an empty context): the rows #145 is about.
  */
-export function unappliable(update: Uint8Array, contexts: Uint8Array[][] = [[]]): Uint8Array {
+function unappliable(update: Uint8Array, contexts: Uint8Array[][] = [[]]): Uint8Array {
   for (const bytes of corruptions(update)) {
     if (parses(bytes) && contexts.every((context) => !appliesAfter(context, bytes))) return bytes;
   }
