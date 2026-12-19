@@ -12,7 +12,7 @@ build if a target is missed again.
 | Initial load (§5.1) | < 3 s on broadband | **0.53–0.63 s** to a typeable landing page (production, 5 cold visits, 4x CPU throttle: 0.56–0.63 s); 0.31 s locally (0.45 s at 3x CPU) | production, read-only; `load.perf.spec.ts` |
 | JS bundle budget (§5.1, CI) | in place | landing page **99.3 KB** of 120 KB gzipped; board page **261.0 KB** of 300 KB | `scripts/bundle-budget.mjs`, every build |
 | Board load, 500 objects (§5.1) | < 2 s | **0.92 s** from navigation start to the board Live and drawn (1.12 s at 3x CPU) | local, `load.perf.spec.ts` |
-| Sync latency P95 (§5.1, §10) | < 200 ms | **P95 66–73 ms**, P50 59 ms, over 60 updates with 40 ms round trips on each side | local, `syncLatency.perf.spec.ts` |
+| Sync latency P95 (§5.1, §10) | < 200 ms | **P95 66–101 ms**, P50 59–66 ms, over 60 updates with 40 ms round trips on each side | local, `syncLatency.perf.spec.ts` |
 | Canvas interaction, 1,000 objects (§5.1) | 60 FPS | **60 FPS** panning with all on screen and at 50% (CI's last main run, and locally unthrottled); 44.6 FPS at 3x CPU throttle, against the spec's 30 FPS floor | `canvas.perf.spec.ts` |
 | Remote change while 430 strokes are on screen | no long task | longest task **0 ms** | `remoteUpdate.perf.spec.ts` |
 
