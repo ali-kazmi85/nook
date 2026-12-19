@@ -17,8 +17,8 @@ import * as encoding from 'lib0/encoding';
 import { describe, expect, it, vi } from 'vitest';
 import { messageYjsSyncStep2, messageYjsUpdate, readSyncMessage } from 'y-protocols/sync';
 import * as Y from 'yjs';
-import { syncStep2Frame } from './protocol';
-import { syncStep2Frames } from './step2';
+import { syncStep2Frame, updateFrame } from './protocol';
+import { catchUpFrames, syncStep2Frames } from './step2';
 
 const splitFails = vi.hoisted(() => ({ next: false }));
 vi.mock('@nook/shared', async (original) => {
@@ -416,3 +416,39 @@ function concurrentHistory(rand: () => number, noteLength: number, bulk = 0) {
     Y.applyUpdate(client, Y.encodeStateAsUpdate(writers[0] ?? server));
   return { server, client };
 }
+
+describe('catchUpFrames (#175)', () => {
+  it.each([0.3, 3])(
+    'cuts a %d MB catch-up like a step 2, every frame a sync update of at most 1 MB',
+    (mb) => {
+      const server = docOfClient(1);
+      const behindAt = Y.encodeStateVector(server);
+      addNotes(
+        server,
+        new Array<number>(Math.ceil((mb * 1_000_000) / 10_030)).fill(MAX_TEXT_LENGTH),
+      );
+      const client = new Y.Doc();
+      const frames = catchUpFrames(server, behindAt, vi.fn());
+      if (mb > 1) expect(frames.length).toBeGreaterThan(2);
+      else expect(frames.length).toBe(1);
+      for (const frame of frames) expect(frame.byteLength).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+      expect(receive(client, frames).every((step) => step === messageYjsUpdate)).toBe(true);
+      expect(board(client)).toEqual(board(server));
+    },
+  );
+
+  it('sends the diff whole as one update when the splitter throws', () => {
+    const server = docOfClient(1);
+    addNotes(server, new Array<number>(200).fill(MAX_TEXT_LENGTH));
+    const onSplitFail = vi.fn();
+    splitFails.next = true;
+    try {
+      const frames = catchUpFrames(server, new Uint8Array([0]), onSplitFail);
+      const whole = updateFrame(Y.encodeStateAsUpdate(server));
+      expect(frames.map((frame) => frame.byteLength)).toEqual([whole.byteLength]);
+      expect(onSplitFail).toHaveBeenCalledOnce();
+    } finally {
+      splitFails.next = false;
+    }
+  });
+});

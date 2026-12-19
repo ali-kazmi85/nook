@@ -115,4 +115,42 @@ describe('SocketOutbox (#24)', () => {
     outbox.abandonStep1(ws);
     expect(outbox.beginStep1(ws)).toBe(true);
   });
+
+  it('knows a socket holds the board only once it was sent a step 2 (#175)', () => {
+    const outbox = new SocketOutbox(MAX_BUFFERED_BYTES);
+    const ws = new SlowSocket();
+    expect(outbox.hasBoard(ws)).toBe(false);
+    expect(outbox.beginStep1(ws)).toBe(true);
+    outbox.abandonStep1(ws);
+    expect(outbox.hasBoard(ws)).toBe(false);
+    expect(sendStep2(outbox, ws, 100)).toBe(true);
+    expect(outbox.hasBoard(ws)).toBe(true);
+  });
+
+  it(`takes catch-ups from the step 1 budget (#175): ${STEP1_ANSWERS_PER_MINUTE} after the first answer, then one per refill`, () => {
+    let now = 0;
+    const outbox = new SocketOutbox(MAX_BUFFERED_BYTES, () => now);
+    const ws = new SlowSocket();
+    expect(outbox.takeCatchUp(ws)).toBe(false);
+    expect(sendStep2(outbox, ws, 100)).toBe(true);
+    ws.drain(100);
+    for (let i = 0; i < STEP1_ANSWERS_PER_MINUTE; i++) expect(outbox.takeCatchUp(ws)).toBe(true);
+    expect(outbox.takeCatchUp(ws)).toBe(false);
+    expect(outbox.beginStep1(ws)).toBe(false);
+    now += 60_000 / STEP1_ANSWERS_PER_MINUTE;
+    expect(outbox.takeCatchUp(ws)).toBe(true);
+  });
+
+  it('counts a catch-up as the step 2 in flight (#175)', () => {
+    const outbox = new SocketOutbox(MAX_BUFFERED_BYTES);
+    const ws = new SlowSocket();
+    outbox.sendCatchUp(ws, 10 * MB);
+    ws.queue(10 * MB);
+    expect(outbox.step2InFlight(ws)).toBe(10 * MB);
+    expect(send(outbox, ws, 4 * MB - 1)).toBe(true);
+    expect(send(outbox, ws, 2)).toBe(false);
+    ws.drain(10 * MB);
+    expect(outbox.step2InFlight(ws)).toBe(0);
+    expect(outbox.beginStep1(ws)).toBe(true);
+  });
 });
