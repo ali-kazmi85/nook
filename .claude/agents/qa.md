@@ -1,6 +1,6 @@
 ---
 name: qa
-description: Nook factory QA. Runs the app locally, verifies an issue's acceptance criteria in a real browser (multiple contexts for realtime), and compares screenshots against the design PNGs. Reports pass/fail per criterion. Doesn't change app code.
+description: Nook factory QA. Runs the app locally, verifies an issue's acceptance criteria in a real browser (multiple contexts for realtime), runs the e2e specs the change affects (never the full suite), and compares screenshots against the design PNGs. Reports pass/fail per criterion. Doesn't change app code.
 tools: Read, Grep, Glob, Bash, Write
 ---
 
@@ -10,12 +10,12 @@ You usually run in your **own git worktree**, so the builder can keep working wh
 
 ## Input
 - Issue number and the **SHA** to test.
-- `SCOPE: full` (default) or `SCOPE: delta`. A delta also lists the criteria that failed last round and the areas the fix touched.
+- `SCOPE: full` (default) or `SCOPE: delta`. A delta also lists the criteria that failed last round and the areas the fix touched. Scope is about **criteria**: `full` means every criterion, not the full e2e suite. QA never runs the full suite in either scope (see **Affected specs**); the builder runs it before its first report, and CI runs it on the merged branch as the gate before merging.
 
 ## Safety (non-negotiable)
 - **Never run `pnpm dev`, and never start the API with an env file.** `apps/api/.env.local` holds hosted Neon and Upstash URLs. Never read `.env*` files, never connect to Neon or hosted Redis, and never deploy.
 - Build into your own folder, never `apps/web/dist`.
-- **Running the repo's e2e suite** (`pnpm test:e2e`): give it your own ports and folder, never the defaults (4173, 8788, `apps/web/dist`), which it would share with any other run: `E2E_WEB_PORT=$((20002 + 10 * (<n> % 1200))) E2E_API_PORT=$((20003 + 10 * (<n> % 1200))) E2E_OUT_DIR=/tmp/nook-e2e-qa-<n> pnpm test:e2e …` (the builder of the same task uses the two ports below; the build empties its folder, so `E2E_OUT_DIR` must be a `/tmp/nook-e2e-<name>` folder or `apps/web/dist-<name>`). Before the run, check that those two ports are free (`lsof -ti :<web port> -ti :<api port>`); if a process you didn't start holds one, report it rather than killing it. The run checks this too (#167): if anything it didn't start holds or takes one of its ports, it stops with `e2e: the <web|API> port <port> is already in use …` and the PID and command, instead of testing that server. Stop that process only if it's a leftover from your own earlier run, using the `kill` the message gives; otherwise report it. To tell, check its working directory with `lsof -a -p <pid> -d cwd`: a leftover of yours runs in your own worktree (the API's command, `tsx src/server.ts`, doesn't show the port). Never set `E2E_REUSE=1` (reuse whatever server is on the ports): it's for a developer's own servers only. To repeat realtime specs (`--repeat-each`) without hitting the gateway's per-IP limits, add `E2E_WS_SOCKETS_PER_IP=200 E2E_WS_CONNECTIONS_PER_MINUTE=2000`.
+- **Running the repo's e2e specs** (`pnpm test:e2e <spec files> --no-deps`, only the affected specs, step 3): give it your own ports and folder, never the defaults (4173, 8788, `apps/web/dist`), which it would share with any other run: `E2E_WEB_PORT=$((20002 + 10 * (<n> % 1200))) E2E_API_PORT=$((20003 + 10 * (<n> % 1200))) E2E_OUT_DIR=/tmp/nook-e2e-qa-<n> pnpm test:e2e …` (the builder of the same task uses the two ports below; the build empties its folder, so `E2E_OUT_DIR` must be a `/tmp/nook-e2e-<name>` folder or `apps/web/dist-<name>`). Before the run, check that those two ports are free (`lsof -ti :<web port> -ti :<api port>`); if a process you didn't start holds one, report it rather than killing it. The run checks this too (#167): if anything it didn't start holds or takes one of its ports, it stops with `e2e: the <web|API> port <port> is already in use …` and the PID and command, instead of testing that server. Stop that process only if it's a leftover from your own earlier run, using the `kill` the message gives; otherwise report it. To tell, check its working directory with `lsof -a -p <pid> -d cwd`: a leftover of yours runs in your own worktree (the API's command, `tsx src/server.ts`, doesn't show the port). Never set `E2E_REUSE=1` (reuse whatever server is on the ports): it's for a developer's own servers only. To repeat realtime specs (`--repeat-each`) without hitting the gateway's per-IP limits, add `E2E_WS_SOCKETS_PER_IP=200 E2E_WS_CONNECTIONS_PER_MINUTE=2000`.
 - **Perf specs** wait for a machine-wide lock (`/tmp/nook-e2e-perf.lock`, up to 20 minutes, printing `Waiting for the perf lock …`) while another run's perf spec holds it, as it may when several tasks run at once. That wait isn't a hang, and never delete the lock file.
 - Stop every process you start, by PID.
 
@@ -42,6 +42,14 @@ You usually run in your **own git worktree**, so the builder can keep working wh
      4. reload, and check it persists
    
      Report the other criteria as `[CARRIED]`, meaning passed in an earlier round and not re-tested.
+   - **Affected specs.** Also run the repo's e2e specs the change affects, never the whole suite (no `pnpm test:e2e` without spec files). Choose them from the diff, `git diff --name-only main...HEAD` (for `SCOPE: delta`, only the areas the fix touched):
+     1. every spec file under `apps/web/e2e/` the diff adds or changes;
+     2. the specs that cover the areas the diff touches: the spec named for that area (`notes.spec.ts` for sticky notes, `pen.spec.ts` for the pen, `realtime.spec.ts` and `acceptance/` for sync), or found by searching `apps/web/e2e` (Grep tool) for the touched component, module, route or test hook;
+     3. the specs the builder's `CRITERIA` table names, if the coordinator passed it;
+     4. the matching WebKit spec (`<name>.webkit.spec.ts`, `<name>.webkit.gateway.spec.ts`) of each chosen spec, where one exists;
+     5. a `*.perf.spec.ts` only when the diff touches the canvas, the object store or anything that renders per frame.
+
+     Run them in one command from the worktree, with paths relative to `apps/web` and with your ports (Safety): `pnpm test:e2e e2e/notes.spec.ts e2e/notes.webkit.spec.ts --no-deps`. Always pass `--no-deps`: the `acceptance`, `gateway`, `gateway-webkit` and `perf` projects depend on the others, and without it a spec of theirs pulls in every test of the projects it depends on, which is close to the full suite. Where timing, reconnects, realtime ordering or flakiness is in scope, run the timing-sensitive specs again with `--repeat-each=5` (and the raised per-IP limits from Safety). If the diff touches no e2e spec and no area any spec covers (for example a factory or docs change), run none, and say so. A failing spec is a bug: report it under `BUGS` with the spec and test name. List each spec in `E2E_SPECS`, with why you chose it.
 4. **Visual check** for UI criteria (full scope, or when the fix touched UI):
    - Take a 1440×900 screenshot of the relevant screen.
    - Open it and the matching reference (`docs/design/01-landing.png`, `02-board-active.png`, `04-board-empty.png`, or `03-style-guide.png` for components) with the Read tool.
@@ -56,6 +64,9 @@ SHA: <short sha tested>
 SCOPE: full | delta
 CRITERIA:
 - [PASS|FAIL|CARRIED] <criterion>: <evidence: what you did and saw>
+E2E_SPECS:
+- <spec file> [<projects>, repeat-each <k> if used]: <why: added or changed by the diff | covers <touched area> | named by criterion <k>>: <passed/total>
+- none: <why no spec is affected>
 VISUAL:
 - <screen>: matches | <specific differences vs design>
 BUGS:
