@@ -59,16 +59,21 @@ const board = (doc: Y.Doc) => ({
   sv: Y.decodeStateVector(Y.encodeStateVector(doc)),
 });
 
-/** The room's estimate of the board's size: its encoded state. */
 const sizeOf = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc).byteLength;
 
-/** The answer to a step 1 at `stateVector`, with the board size given or measured. */
-function answer(
-  server: Y.Doc,
-  stateVector: Uint8Array,
-  { boardBytes = sizeOf(server), onSplitFail = vi.fn() } = {},
-): Uint8Array[] {
-  return syncStep2Frames(server, stateVector, { boardBytes, onSplitFail });
+/** The answer to a step 1 at `stateVector`. */
+const answer = (server: Y.Doc, stateVector: Uint8Array, onSplitFail = vi.fn()) =>
+  syncStep2Frames(server, stateVector, onSplitFail);
+
+/**
+ * `frames` is the one step 2 sent before #152, byte for byte. Compared as a count, sizes
+ * and a byte check, since a failing deep equality of megabyte arrays takes minutes to
+ * report.
+ */
+function expectOneStep2(frames: Uint8Array[], server: Y.Doc, stateVector: Uint8Array) {
+  const whole = syncStep2Frame(Y.encodeStateAsUpdate(server, stateVector));
+  expect(frames.map((frame) => frame.byteLength)).toEqual([whole.byteLength]);
+  expect(Buffer.from(frames[0] ?? []).equals(Buffer.from(whole))).toBe(true);
 }
 
 /** No structs or deletions waiting for something the doc lacks. */
@@ -90,7 +95,7 @@ function union(client: Y.Doc, server: Y.Doc): Y.Doc {
 /** Checks the answer to `client`'s step 1 brings it to `server`'s board, step 2 last. */
 function expectAnswer(server: Y.Doc, client: Y.Doc) {
   const onSplitFail = vi.fn();
-  const frames = answer(server, Y.encodeStateVector(client), { onSplitFail });
+  const frames = answer(server, Y.encodeStateVector(client), onSplitFail);
   const expected = union(client, server);
   const steps = receive(client, frames);
   // Synced only on the last frame: every earlier one is a plain update.
@@ -103,10 +108,36 @@ function expectAnswer(server: Y.Doc, client: Y.Doc) {
   return frames;
 }
 
-/** A board of notes whose fresh joiner's step 2 frame is exactly `bytes`. */
-function boardWithStep2Of(bytes: number): Y.Doc {
+/**
+ * `notes` notes of `textLength` characters, each moved twice (x and y) by each of
+ * `movers` other clients: runs of replaced prop values, which the splitter rewrites
+ * with a copy of the current value, so its pieces add up to far more than the diff.
+ */
+function movedBoard(notes: number, movers: number, textLength: number): Y.Doc {
+  const server = docOfClient(1);
+  const ids = addNotes(server, new Array<number>(notes).fill(textLength));
+  for (let m = 0; m < movers; m++) {
+    const mover = docOfClient(100 + m);
+    Y.applyUpdate(mover, Y.encodeStateAsUpdate(server));
+    for (const id of ids) {
+      updateObject(mover, id, { x: 1.5 + m, y: 2.5 + m });
+      updateObject(mover, id, { x: 3.25 + m, y: 4.75 + m });
+    }
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(mover, Y.encodeStateVector(server)));
+  }
+  return server;
+}
+
+/**
+ * A board whose fresh joiner's step 2 frame is exactly `bytes`: notes only, or (with
+ * `moved`) 2,900 short notes moved by 5 clients, padded with notes to the size.
+ */
+function boardWithStep2Of(bytes: number, moved = false): Y.Doc {
+  const base = moved ? Y.encodeStateAsUpdate(movedBoard(2_900, 5, 20)) : null;
   const build = (lengths: number[]) => {
-    const doc = docOfClient(1);
+    // Client 2 adds the padding: a doc taking in client 1's own history would change id.
+    const doc = docOfClient(base ? 2 : 1);
+    if (base) Y.applyUpdate(doc, base);
     addNotes(doc, lengths);
     return doc;
   };
@@ -114,6 +145,13 @@ function boardWithStep2Of(bytes: number): Y.Doc {
     syncStep2Frame(Y.encodeStateAsUpdate(build(lengths))).byteLength;
   return build(lengthsForSize(bytes, size));
 }
+
+/** Bytes of the pieces the splitter cuts the whole board into. */
+const piecesBytes = (doc: Y.Doc) =>
+  splitStateAsUpdate(doc, Y.encodeStateVector(new Y.Doc())).reduce(
+    (sum, piece) => sum + piece.byteLength,
+    0,
+  );
 
 /** A small seeded PRNG (mulberry32), so failures reproduce. */
 function random(seed: number) {
@@ -126,39 +164,58 @@ function random(seed: number) {
   };
 }
 
-/** Board size estimates the room may hold: exact, far too small, far too large. */
-const estimates = [
-  ['measured', undefined],
-  ['too small', 0],
-  ['too large', Number.MAX_SAFE_INTEGER],
+const shapes = [
+  ['notes', false],
+  ['notes moved by 5 other clients', true],
 ] as const;
 
 describe('syncStep2Frames (#152)', () => {
-  it.each(estimates)(
-    `sends a step 2 whose frame is exactly ${MAX_MESSAGE_BYTES} bytes as one frame, byte for byte as before (estimate %s)`,
-    (_, boardBytes) => {
-      const server = boardWithStep2Of(MAX_MESSAGE_BYTES);
+  it.each(shapes)(
+    `sends a step 2 whose frame is exactly ${MAX_MESSAGE_BYTES} bytes as one frame, byte for byte as before (%s)`,
+    (_, moved) => {
+      const server = boardWithStep2Of(MAX_MESSAGE_BYTES, moved);
       const empty = Y.encodeStateVector(new Y.Doc());
 
-      const frames = answer(server, empty, { boardBytes });
+      const frames = answer(server, empty);
 
-      expect(frames).toEqual([syncStep2Frame(Y.encodeStateAsUpdate(server, empty))]);
+      expectOneStep2(frames, server, empty);
       expect(frames[0]?.byteLength).toBe(MAX_MESSAGE_BYTES);
     },
   );
 
-  it.each(estimates)(
-    'sends one a byte over in pieces, updates first and the step 2 last (estimate %s)',
-    (_, boardBytes) => {
-      const server = boardWithStep2Of(MAX_MESSAGE_BYTES + 1);
+  it.each(shapes)(
+    'sends one a byte over in pieces, updates first and the step 2 last (%s)',
+    (_, moved) => {
+      const server = boardWithStep2Of(MAX_MESSAGE_BYTES + 1, moved);
       const client = new Y.Doc();
 
-      const frames = answer(server, Y.encodeStateVector(client), { boardBytes });
+      const frames = answer(server, Y.encodeStateVector(client));
 
       expect(frames.length).toBeGreaterThan(1);
       expect(stepOf(frames[0] ?? new Uint8Array())).toBe(messageYjsUpdate);
       expect(receive(client, frames).at(-1)).toBe(messageYjsSyncStep2);
       expect(board(client)).toEqual(board(server));
+    },
+  );
+
+  // Review of #152: boards whose diff fits one frame but whose pieces add up to far
+  // more, since the splitter rewrites every run of replaced values. Each must still go
+  // as one step 2. The pieces' size is checked too: it shows the splitter's rewrite ran
+  // on these docs (it doesn't on a doc from a second copy of Yjs).
+  it.each([
+    [3_000, 5, 20],
+    [3_100, 5, 20],
+    [2_400, 8, 30],
+  ])(
+    'sends %i notes moved by %i clients (text %i) as one step 2 when it fits, however large the pieces',
+    (notes, movers, textLength) => {
+      const server = movedBoard(notes, movers, textLength);
+      const empty = Y.encodeStateVector(new Y.Doc());
+      const whole = syncStep2Frame(Y.encodeStateAsUpdate(server, empty));
+      expect(whole.byteLength).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+      expect(piecesBytes(server)).toBeGreaterThan(MAX_MESSAGE_BYTES + 64 * 1024);
+
+      expectOneStep2(answer(server, empty), server, empty);
     },
   );
 
@@ -172,9 +229,9 @@ describe('syncStep2Frames (#152)', () => {
     expect(frames.length).toBeGreaterThanOrEqual(38);
     for (const frame of frames)
       expect(frame.byteLength).toBeLessThanOrEqual(MAX_UPDATE_PIECE_BYTES + 8);
-    // A reconnect of a client that has it all: the room's estimate says 20 MB, the diff is tiny.
+    // A reconnect of a client that has it all, on a 20 MB board: the diff is tiny.
     const synced = Y.encodeStateVector(server);
-    expect(answer(server, synced)).toEqual([syncStep2Frame(Y.encodeStateAsUpdate(server, synced))]);
+    expectOneStep2(answer(server, synced), server, synced);
   });
 
   it('answers a client that holds nothing new, or all of it, with one step 2', () => {
@@ -185,25 +242,18 @@ describe('syncStep2Frames (#152)', () => {
 
     for (const client of [synced, new Y.Doc()]) {
       const sv = Y.encodeStateVector(client);
-      for (const [, boardBytes] of estimates) {
-        expect(answer(server, sv, { boardBytes })).toEqual([
-          syncStep2Frame(Y.encodeStateAsUpdate(server, sv)),
-        ]);
-      }
+      expectOneStep2(answer(server, sv), server, sv);
     }
   });
 
-  it.each(estimates)(
-    'throws on a state vector that does not decode, as before (estimate %s)',
-    (_, boardBytes) => {
-      const server = boardWithStep2Of(MAX_MESSAGE_BYTES + 1);
-      const onSplitFail = vi.fn();
-      for (const sv of [Uint8Array.of(5), Uint8Array.of(0xff, 0xff, 0xff), Uint8Array.of(2, 1)]) {
-        expect(() => answer(server, sv, { boardBytes, onSplitFail })).toThrow();
-      }
-      expect(onSplitFail).not.toHaveBeenCalled();
-    },
-  );
+  it('throws on a state vector that does not decode, as before, without reporting a split failure', () => {
+    const server = boardWithStep2Of(MAX_MESSAGE_BYTES + 1);
+    const onSplitFail = vi.fn();
+    for (const sv of [Uint8Array.of(5), Uint8Array.of(0xff, 0xff, 0xff), Uint8Array.of(2, 1)]) {
+      expect(() => answer(server, sv, onSplitFail)).toThrow();
+    }
+    expect(onSplitFail).not.toHaveBeenCalled();
+  });
 
   it('sends the whole diff as one step 2 and reports it when the splitter throws', () => {
     const server = boardWithStep2Of(MAX_MESSAGE_BYTES + 1);
@@ -211,9 +261,9 @@ describe('syncStep2Frames (#152)', () => {
     const onSplitFail = vi.fn();
     splitFails.next = true;
     try {
-      const frames = answer(server, empty, { onSplitFail });
+      const frames = answer(server, empty, onSplitFail);
 
-      expect(frames).toEqual([syncStep2Frame(Y.encodeStateAsUpdate(server, empty))]);
+      expectOneStep2(frames, server, empty);
       expect(onSplitFail).toHaveBeenCalledWith(
         expect.objectContaining({ message: 'splitter bug' }),
       );
