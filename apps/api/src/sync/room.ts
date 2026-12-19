@@ -432,14 +432,17 @@ export class Room {
     this.doc = null;
     const reload = stored.then(() => this.load());
     this.loading = reload;
-    reload.then(
-      (fresh) => {
-        const missed = newIn(doc, Y.encodeStateAsUpdate(fresh, Y.encodeStateVector(doc)));
-        doc.destroy();
-        if (missed) this.broadcast(updateFrame(missed));
-      },
-      () => doc.destroy(),
-    );
+    reload
+      .then(
+        (fresh) => {
+          const missed = newIn(doc, Y.encodeStateAsUpdate(fresh, Y.encodeStateVector(doc)));
+          if (missed) this.broadcast(updateFrame(missed));
+        },
+        // `load` logs a failed load and closes the sockets.
+        () => undefined,
+      )
+      .catch((error: unknown) => this.log({ event: 'update_fail', ...errorSummary(error) }))
+      .finally(() => doc.destroy());
   }
 
   private async answerSyncStep1(ws: WebSocket, stateVector: Uint8Array): Promise<void> {
