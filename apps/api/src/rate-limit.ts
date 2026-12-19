@@ -24,15 +24,28 @@ export const BOARD_CREATIONS_PER_IP: RateLimit = { limit: 20, windowMs: 60_000 }
 /** ADR-007: REST requests per IP. */
 export const REST_REQUESTS_PER_IP: RateLimit = { limit: 120, windowMs: 60_000 };
 
-/** In-process sliding-window log, for local dev and tests (no `REDIS_URL`). */
+/**
+ * In-process sliding-window log: the limiter without `REDIS_URL`, the fallback when
+ * Redis fails, and the per-instance beacon limit (#27). Bounded by the clients seen in
+ * the last window: at most once a window, a hit sweeps out every key whose newest hit
+ * has left it, so one-off addresses don't stay for the life of the instance. `hits` is
+ * a parameter only so tests can see what is kept.
+ */
 export function createMemoryRateLimiter(
   { limit, windowMs }: RateLimit,
   now: () => number = Date.now,
+  hits: Map<string, number[]> = new Map(),
 ): RateLimiter {
-  const hits = new Map<string, number[]>();
+  let sweptAt = now();
   return {
     async hit(key) {
       const t = now();
+      if (t - sweptAt >= windowMs) {
+        sweptAt = t;
+        for (const [other, times] of hits) {
+          if ((times.at(-1) ?? -Infinity) <= t - windowMs) hits.delete(other);
+        }
+      }
       const recent = (hits.get(key) ?? []).filter((at) => at > t - windowMs);
       const allowed = recent.length < limit;
       if (allowed) recent.push(t);

@@ -70,6 +70,38 @@ const rate = { limit: 3, windowMs: 1_000 };
 
 slidingWindowContract('memory rate limiter', (now) => createMemoryRateLimiter(rate, now));
 
+describe('memory rate limiter memory', () => {
+  it('forgets a key once its window has passed, on the next hit by anyone', async () => {
+    let t = 1_000_000;
+    const hits = new Map<string, number[]>();
+    const limiter = createMemoryRateLimiter({ limit: 5, windowMs: 60_000 }, () => t, hits);
+    // One-off clients, each seen once and never again.
+    for (let i = 0; i < 100; i++) await limiter.hit(`one-off-${i}`);
+    t += 30_000;
+    await limiter.hit('regular');
+    expect(hits.size).toBe(101);
+
+    // The first hit after the window has passed sweeps everyone whose newest hit is older.
+    t += 30_001;
+    await limiter.hit('regular');
+    expect([...hits.keys()]).toEqual(['regular']);
+  });
+
+  it('keeps a key with a hit still inside the window, and its count', async () => {
+    let t = 1_000_000;
+    const hits = new Map<string, number[]>();
+    const limiter = createMemoryRateLimiter({ limit: 2, windowMs: 60_000 }, () => t, hits);
+    await limiter.hit('a');
+    t += 59_000;
+    await limiter.hit('a');
+    t += 2_000;
+    await limiter.hit('b');
+    expect(hits.has('a')).toBe(true);
+    expect(await limiter.hit('a')).toBe(true);
+    expect(await limiter.hit('a')).toBe(false);
+  });
+});
+
 describe.skipIf(!redisUrl)('redis rate limiter (local REDIS_URL)', () => {
   const connections: Redis[] = [];
   const connection = () => {
