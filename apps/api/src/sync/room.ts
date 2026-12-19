@@ -463,12 +463,7 @@ export class Room {
     const doc = await this.ready().catch(() => null);
     let frames: Uint8Array[] | null = null;
     try {
-      if (doc) {
-        frames = syncStep2Frames(doc, stateVector, {
-          boardBytes: this.stateBytes,
-          onSplitFail: this.logSplitFail,
-        });
-      }
+      if (doc) frames = syncStep2Frames(doc, stateVector, this.logSplitFail);
     } catch {
       ws.close(SyncCloseCode.invalidMessage, 'invalid state vector');
     }
