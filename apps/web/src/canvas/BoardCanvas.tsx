@@ -38,10 +38,10 @@ import { useSelectionPresence } from '@/presence/useSelectionPresence';
 import { discardIfEmpty } from '@/tools/text';
 import { DEFAULT_TOOL, toolById, type ToolContext, type ToolId } from '@/tools/tools';
 import { DotGrid } from './DotGrid';
-import { DraftLayer } from './DraftLayer';
 import { isTypingTarget, zoomShortcut } from './gestures';
 import { NOTE_FONT, ObjectShape } from './ObjectShape';
-import { RemoteSelectionLayer } from './RemoteSelectionLayer';
+import { OverlayLayer } from './OverlayLayer';
+import { createLayerSplitter } from './layerSplit';
 import { createListStabilizer } from './stableList';
 import { SelectionLayer } from './SelectionLayer';
 import { SelectionToolbar } from './SelectionToolbar';
@@ -97,6 +97,11 @@ export interface BoardCanvasProps {
   onEdit?(id: string): void;
   onStopEditing?(reason: StopEditingReason): void;
   /**
+   * The doc is still loading (until the first sync): what arrives is the board as found,
+   * drawn settled rather than as recent changes (`createLayerSplitter`).
+   */
+  loading?: boolean;
+  /**
    * Shown over the canvas while the board has no objects and nothing is being drawn
    * here, inside the canvas element so its non-button parts still reach the tools.
    */
@@ -148,6 +153,7 @@ export function BoardCanvas({
   editingId = null,
   onEdit = ignore,
   onStopEditing = ignore,
+  loading = false,
   empty = null,
 }: BoardCanvasProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -289,19 +295,33 @@ export function BoardCanvas({
 
   useEffect(() => exposeCameraForTests(camera), [camera]);
 
-  const [stableVisible] = useState(() => createListStabilizer<BoardObject>());
-  const visible = useMemo(() => {
-    if (!size) return stableVisible([]);
+  /** The world area drawn: the viewport and a margin. New whenever the camera or size is. */
+  const area = useMemo(() => {
+    if (!size) return null;
     const view = visibleWorldBounds(camera, size);
     const margin = CULL_MARGIN / camera.zoom;
-    const area = {
+    return {
       minX: view.minX - margin,
       minY: view.minY - margin,
       maxX: view.maxX + margin,
       maxY: view.maxY + margin,
     };
-    return stableVisible(drawn.filter((object) => intersects(cachedObjectBounds(object), area)));
-  }, [drawn, camera, size, stableVisible]);
+  }, [camera, size]);
+  const [stableVisible] = useState(() => createListStabilizer<BoardObject>());
+  const visible = useMemo(
+    () =>
+      stableVisible(
+        area ? drawn.filter((object) => intersects(cachedObjectBounds(object), area)) : [],
+      ),
+    [drawn, area, stableVisible],
+  );
+  const [splitLayers] = useState(() => createLayerSplitter());
+  // A new doc (a reset hands one over) or the end of loading is a new view: all settles.
+  const view = useMemo(() => ({ area, doc, loading }), [area, doc, loading]);
+  const layers = useMemo(
+    () => splitLayers({ drawn, visible, view, loading }),
+    [splitLayers, drawn, visible, view, loading],
+  );
 
   const outlines = useMemo(
     () => remoteOutlines(visible, remoteSelections),
@@ -317,22 +337,33 @@ export function BoardCanvas({
       {size && (
         <Stage width={size.width} height={size.height}>
           <DotGrid camera={camera} size={size} />
-          <Layer
-            x={camera.x}
-            y={camera.y}
-            scaleX={camera.zoom}
-            scaleY={camera.zoom}
-            listening={false}
-          >
-            <ObjectList
-              objects={visible}
-              detail={detail}
-              editingId={editing?.id ?? null}
-              textKey={fontsVersion}
-            />
-          </Layer>
-          <DraftLayer camera={camera} draft={draft} remote={remote} shape={shapeDraft} />
-          <RemoteSelectionLayer camera={camera} outlines={outlines} />
+          {/* Recently changed objects get a canvas of their own, so a change to one
+              doesn't redraw every other object (issue 177, `createLayerSplitter`). */}
+          {(['settled', 'live'] as const).map((band) => (
+            <Layer
+              key={band}
+              name={`objects ${band}`}
+              x={camera.x}
+              y={camera.y}
+              scaleX={camera.zoom}
+              scaleY={camera.zoom}
+              listening={false}
+            >
+              <ObjectList
+                objects={layers[band]}
+                detail={detail}
+                editingId={editing?.id ?? null}
+                textKey={fontsVersion}
+              />
+            </Layer>
+          ))}
+          <OverlayLayer
+            camera={camera}
+            draft={draft}
+            remote={remote}
+            shape={shapeDraft}
+            outlines={outlines}
+          />
           {canEdit && (
             <SelectionLayer
               doc={doc}
