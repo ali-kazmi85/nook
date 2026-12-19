@@ -15,12 +15,12 @@ test('12 MB over a 3 Mbit/s link goes Live on the first socket, with no heartbea
   browser,
 }) => {
   test.setTimeout(120_000);
-  const slug = await seededBoard(mb(12));
+  const board = await seededBoard(mb(12));
 
-  const { page, sockets } = await joinSlowly(browser, slug, 'Slow', (_page, context) =>
+  const { page, sockets } = await joinSlowly(browser, board.slug, 'Slow', (_page, context) =>
     pacedLink(context, 3),
   );
 
-  await expectLiveFirstTime(page, sockets, mb(12));
+  await expectLiveFirstTime(page, sockets, mb(12), board);
   await page.context().close();
 });

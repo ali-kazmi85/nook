@@ -19,7 +19,7 @@ const MB = 1_000_000;
  * A stored board of about `bytes`: `NOTES` short notes on screen, padded with meta
  * strings, which nothing renders, so the canvas stays cheap however large the board.
  */
-export async function seededBoard(bytes: number): Promise<string> {
+export async function seededBoard(bytes: number): Promise<SeededBoard> {
   const slug = await createBoard();
   const doc = new Y.Doc();
   const ids = addNotes(doc, new Array<number>(NOTES).fill(8));
@@ -37,7 +37,17 @@ export async function seededBoard(bytes: number): Promise<string> {
     });
   }
   await storeUpdate(slug, Y.encodeStateAsUpdate(doc));
-  return slug;
+  return { slug, metaEntries: meta.size };
+}
+
+/**
+ * A seeded board: its slug, and how many meta strings it holds. Those were written
+ * last, so they arrive in the last pieces: a client holding all of them got the whole
+ * board, not just the notes in the first piece.
+ */
+export interface SeededBoard {
+  slug: string;
+  metaEntries: number;
 }
 
 /** Megabytes, as the issue's table gives board sizes. */
@@ -86,7 +96,9 @@ export async function joinSlowly(
     sessionStorage.setItem('nook:display-name', n);
     const closes: number[] = [];
     const log: string[] = [];
-    Object.assign(window, { __closes: closes, __statusLog: log });
+    // The meta entries the doc held each time the top bar turned Live.
+    const metaAtLive: number[] = [];
+    Object.assign(window, { __closes: closes, __statusLog: log, __metaAtLive: metaAtLive });
     const close = WebSocket.prototype.close;
     WebSocket.prototype.close = function (code?: number, reason?: string) {
       if (code !== undefined) closes.push(code);
@@ -94,12 +106,25 @@ export async function joinSlowly(
     };
     new MutationObserver(() => {
       const status = document.querySelector('header [data-status]')?.getAttribute('data-status');
-      if (status && log.at(-1) !== status) log.push(status);
+      if (!status || log.at(-1) === status) return;
+      log.push(status);
+      const hooks = (window as unknown as { __nookTest?: { metaEntries(): number } }).__nookTest;
+      if (status === 'live' && hooks) metaAtLive.push(hooks.metaEntries());
     }).observe(document, { subtree: true, childList: true, attributes: true });
   }, name);
   await page.goto(`/b/${slug}`);
   return { page, sockets };
 }
+
+/** How many meta entries the page's doc holds now. */
+export const metaEntries = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __nookTest: { metaEntries(): number } }).__nookTest.metaEntries(),
+  );
+
+/** The meta entries the doc held each time the top bar turned Live. */
+export const metaAtLive = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __metaAtLive: number[] }).__metaAtLive.slice());
 
 /** The statuses the page's top bar showed, in order, repeats collapsed. */
 export const statusLog = (page: Page) =>
@@ -151,9 +176,18 @@ export async function pacedLink(context: BrowserContext, mbps: number): Promise<
   });
 }
 
-/** The client went Live on its first socket, never gave up on it, and holds the notes. */
-export async function expectLiveFirstTime(page: Page, sockets: SocketLog, minBytes: number) {
+/**
+ * The client went Live on its first socket, never gave up on it, and held the whole
+ * board when it did: the notes, and every meta string, which come last.
+ */
+export async function expectLiveFirstTime(
+  page: Page,
+  sockets: SocketLog,
+  minBytes: number,
+  board: SeededBoard,
+) {
   await expect(pill(page)).toHaveText('Live', { timeout: 90_000 });
+  expect(await metaAtLive(page)).toEqual([board.metaEntries]);
   expect(await sockets.clientCloses()).not.toContain(SyncCloseCode.deadSocket);
   expect(sockets.opened).toBe(1);
   expect(await statusLog(page)).not.toContain('offline');

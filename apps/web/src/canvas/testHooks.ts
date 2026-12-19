@@ -3,6 +3,7 @@ import {
   getObjectsMap,
   getObjectsSorted,
   getObjectText,
+  META_KEY,
   type BoardObject,
   type NewBoardObject,
 } from '@nook/shared';
@@ -23,6 +24,8 @@ export interface NookTestHooks {
   createObjects(objects: readonly NewBoardObject[]): string[];
   /** The board's objects as the doc holds them, back to front. */
   objects(): BoardObject[];
+  /** How many entries the doc's meta map holds (seeded padding that arrives last; issue 152). */
+  metaEntries(): number;
   camera(): Camera;
   /** Ids of the selected objects. */
   selection(): readonly string[];
@@ -82,6 +85,10 @@ function install(): void {
     objects() {
       if (!doc) throw new Error('No board is open');
       return getObjectsSorted(doc);
+    },
+    metaEntries() {
+      if (!doc) throw new Error('No board is open');
+      return doc.getMap(META_KEY).size;
     },
     camera() {
       if (!camera) throw new Error('No canvas is mounted');
