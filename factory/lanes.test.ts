@@ -1282,6 +1282,26 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     });
   });
 
+  it('a lost #42 drops only waits naming #42, never one naming #4', async () => {
+    const dir = repo({
+      issues: [
+        { number: 4, labels: ['area:web', ip] },
+        { number: 42, labels: ['area:api'] },
+        { number: 44, labels: ['area:api'] },
+        { number: 46, labels: ['area:web'] },
+        { number: 7, labels: ['area:perf', 'factory:p3'] },
+      ],
+      fail: { 'edit:42': true },
+    });
+    expect(await refill(dir, 4, '4')).toEqual({
+      status: 'lanes',
+      lanes: [],
+      overlapping: [44, 46],
+      lost: [42],
+      waiting: [{ number: 46, priority: 'p2', reason: 'shares area:web with #4' }],
+    });
+  });
+
   it('a run whose higher-priority run-alone issue waits makes no lower-priority refill, and the next run starts it', async () => {
     const dir = repo({
       issues: [
