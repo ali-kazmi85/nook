@@ -360,6 +360,36 @@ describe('Room: a receiver that falls behind is caught up, not closed (#175)', (
     );
   });
 
+  it('sends no step 2 to a socket that fell behind while its step 1 waited on a reload', async () => {
+    const { store, board, bus, events, room } = await setup();
+    const receiver = await synced(room);
+    const doc = docOfClient(7);
+    const updates = notes(doc, 30, 2_000);
+    // Another instance stored these before publishing them (ADR-003).
+    await store.append(board.id, updates, 'there');
+    const isStep2 = (data: Uint8Array) => data[0] === 0 && data[1] === 1;
+    expect(receiver.received.filter(isStep2)).toHaveLength(1);
+
+    // A second step 1 (a modified client): it waits for the reload the room starts here.
+    room['invalidate']();
+    room.receive(receiver.ws, syncStep1Frame(Y.encodeStateVector(new Y.Doc())));
+    // Meanwhile the link stops reading, and the published updates put it behind.
+    receiver.socket.reading = false;
+    for (const update of updates) {
+      void bus.publish(boardChannel(board.id), { origin: 'there', data: updateFrame(update) });
+    }
+    expect(count(events, 'ws_behind')).toBe(1);
+    const sentWhileBehind = receiver.received.length;
+    await room.ready();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(receiver.received.length).toBe(sentWhileBehind);
+    expect(receiver.received.filter(isStep2)).toHaveLength(1);
+    await resume(receiver, events);
+    expect(objectsOf(docOf(receiver.received))).toBe(objectsOf(doc));
+    expect(receiver.closes).toEqual([]);
+  });
+
   it('refuses a sync step 1 from a behind socket (4429), like one while a step 2 drains', async () => {
     const { events, room } = await setup();
     const receiver = await synced(room);

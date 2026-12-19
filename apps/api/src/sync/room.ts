@@ -483,7 +483,8 @@ export class Room {
       this.outbox.abandonStep1(ws);
       return;
     }
-    if (ws.readyState !== ws.OPEN) return this.outbox.abandonStep1(ws);
+    // Behind since it asked, so it is sent nothing: its catch-up brings the board instead.
+    if (ws.readyState !== ws.OPEN || this.behind.has(ws)) return this.outbox.abandonStep1(ws);
     // A step 2 in pieces (#152) counts as one in flight, and nothing else is sent between them.
     const bytes = frames.reduce((sum, frame) => sum + frame.byteLength, 0);
     if (!this.outbox.sendStep2(ws, bytes)) return this.dropSlow(ws, 'cap');
