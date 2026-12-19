@@ -193,3 +193,18 @@ test('drafts, remote selections and the local selection fit in five layers', asy
   expect(await layerCount(bob)).toBeLessThanOrEqual(5);
   await carol.mouse.up();
 });
+
+test('a small board opens, and reopens, with every object settled', async ({ browser }) => {
+  const relay = createRelay('redraw-load');
+  for (const x of [100, 400, 700]) createObject(relay.doc, note(x, 100));
+  const bob = await relay.join(browser, 'Bob');
+  await expect.poll(() => drawnObjects(bob)).toBe(3);
+  expect(await layerShapes(bob, 'Rect')).toEqual({ settled: 3, live: 0 });
+
+  // Reopened: the offline cache loads first, then the first sync.
+  await bob.reload();
+  await expect(bob.getByRole('banner').getByRole('status')).toHaveText('Live');
+  await expect.poll(() => drawnObjects(bob)).toBe(3);
+  expect(await layerShapes(bob, 'Rect')).toEqual({ settled: 3, live: 0 });
+  await expect.poll(() => objectPixel(bob, 200, 200)).toEqual(BUTTER);
+});

@@ -97,6 +97,11 @@ export interface BoardCanvasProps {
   onEdit?(id: string): void;
   onStopEditing?(reason: StopEditingReason): void;
   /**
+   * The doc is still loading (until the first sync): what arrives is the board as found,
+   * drawn settled rather than as recent changes (`createLayerSplitter`).
+   */
+  loading?: boolean;
+  /**
    * Shown over the canvas while the board has no objects and nothing is being drawn
    * here, inside the canvas element so its non-button parts still reach the tools.
    */
@@ -148,6 +153,7 @@ export function BoardCanvas({
   editingId = null,
   onEdit = ignore,
   onStopEditing = ignore,
+  loading = false,
   empty = null,
 }: BoardCanvasProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -310,9 +316,11 @@ export function BoardCanvas({
     [drawn, area, stableVisible],
   );
   const [splitLayers] = useState(() => createLayerSplitter());
+  // A new doc (a reset hands one over) or the end of loading is a new view: all settles.
+  const view = useMemo(() => ({ area, doc, loading }), [area, doc, loading]);
   const layers = useMemo(
-    () => splitLayers({ drawn, visible, view: area }),
-    [splitLayers, drawn, visible, area],
+    () => splitLayers({ drawn, visible, view, loading }),
+    [splitLayers, drawn, visible, view, loading],
   );
 
   const outlines = useMemo(

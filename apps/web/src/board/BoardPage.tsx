@@ -135,6 +135,7 @@ export function BoardPage({ slug }: { slug: string }) {
             editingId={editingId}
             onEdit={setEditingId}
             onStopEditing={stopEditing}
+            loading={!loaded}
             empty={
               interactive &&
               loaded && <EmptyBoard slug={slug} title={title} onToolChange={setTool} />

@@ -5,6 +5,7 @@ import type { Bounds } from './camera';
 import {
   createLayerSplitter,
   LIVE_BUDGET,
+  PAINT_MARGIN,
   objectWeight,
   splitLayers,
   type LayerSplit,
@@ -38,6 +39,23 @@ function stroke(id: string, z: string, x: number, y: number, points = 10): Board
     points: Array.from({ length: points * 2 }, (_, i) => (i % 2 ? 0 : i)),
     color: 'ink',
     width: 3,
+  };
+}
+
+/** A short arrow from (x, y): four coordinates. */
+function arrow(id: string, z: string, x: number, y: number): BoardObject {
+  return {
+    id,
+    z,
+    type: 'arrow',
+    x,
+    y,
+    rotation: 0,
+    points: [0, 0, 20, 10],
+    color: 'ink',
+    dashed: false,
+    startArrowhead: false,
+    endArrowhead: true,
   };
 }
 
@@ -80,6 +98,12 @@ describe('objectWeight', () => {
   it('weighs strokes, lines and arrows by their points, and other objects alike', () => {
     expect(objectWeight(stroke('s', 'a0', 0, 0, 2_000))).toBe(2_000);
     expect(objectWeight(note('n', 'a0', 0, 0))).toBe(objectWeight(note('m', 'a1', 9, 9, 400)));
+  });
+
+  it('weighs a short stroke or an arrow no less than a note', () => {
+    const floor = objectWeight(note('n', 'a0', 0, 0));
+    expect(objectWeight(stroke('s', 'a0', 0, 0, 2))).toBe(floor);
+    expect(objectWeight(arrow('a', 'a0', 0, 0))).toBe(floor);
   });
 });
 
@@ -130,10 +154,10 @@ function expectDrawOrderKept(visible: readonly BoardObject[], split: LayerSplit)
   expect(order(split.settled)).toEqual([...order(split.settled)].sort((a, b) => a - b));
   expect(order(split.live)).toEqual([...order(split.live)].sort((a, b) => a - b));
   const grown = (b: Bounds): Bounds => ({
-    minX: b.minX - 16,
-    minY: b.minY - 16,
-    maxX: b.maxX + 16,
-    maxY: b.maxY + 16,
+    minX: b.minX - PAINT_MARGIN,
+    minY: b.minY - PAINT_MARGIN,
+    maxX: b.maxX + PAINT_MARGIN,
+    maxY: b.maxY + PAINT_MARGIN,
   });
   for (const live of split.live) {
     const liveBounds = grown(cachedObjectBounds(live));
@@ -308,6 +332,52 @@ describe('createLayerSplitter', () => {
     expect([...next.settled]).toEqual(strokes);
   });
 
+  it('settles everything while the doc loads, and when loading ends', () => {
+    const split = createLayerSplitter();
+    const loadedView = { camera: 1 };
+    const few = strokes.slice(0, 3);
+    expect(split({ drawn: [], visible: [], view, loading: true })).toEqual({
+      settled: [],
+      live: [],
+    });
+    // The cache, then the first sync, bring the board in: all of it settled.
+    expect(split({ drawn: few, visible: few, view, loading: true })).toEqual({
+      settled: few,
+      live: [],
+    });
+    expect(split({ drawn: strokes, visible: strokes, view, loading: true }).live).toEqual([]);
+    // Loading ends (a new view), in the same render as the last of it arriving.
+    const loaded = [...strokes, note('last', zKey(60), 0, 0)];
+    const done = split({ drawn: loaded, visible: loaded, view: loadedView });
+    expect(done).toEqual({ settled: loaded, live: [] });
+    const added = note('new', zKey(61), 0, 0);
+    const after = split({
+      drawn: [...loaded, added],
+      visible: [...loaded, added],
+      view: loadedView,
+    });
+    expect(after.live).toEqual([added]);
+  });
+
+  it('keeps the live layer to a bounded number of objects: 3,000 arrows pasted, one dragged', () => {
+    const split = createLayerSplitter();
+    split({ drawn: [], visible: [], view });
+    const arrows = Array.from({ length: 3_000 }, (_, i) =>
+      arrow(`a${i}`, zKey(i), (i % 60) * 100, Math.floor(i / 60) * 100),
+    );
+    // No more live objects than notes fit in the budget.
+    const most = LIVE_BUDGET / objectWeight(note('n', 'a0', 0, 0));
+    expect(split({ drawn: arrows, visible: arrows, view }).live.length).toBeLessThanOrEqual(most);
+    let dragged = arrows[1_500] as BoardObject;
+    for (let frame = 0; frame < 5; frame++) {
+      dragged = moved(dragged, 3);
+      const drawn = arrows.map((object) => (object.id === dragged.id ? dragged : object));
+      const next = split({ drawn, visible: drawn, view });
+      expect(next.live.length).toBeLessThanOrEqual(most);
+      expect(ids(next.live)).toContain(dragged.id);
+    }
+  });
+
   for (let seed = 1; seed <= SEEDS; seed++) {
     it(`seed ${seed}: keeps the drawing order and the budget over a session`, () => {
       const rng = random(seed);
@@ -318,10 +388,28 @@ describe('createLayerSplitter', () => {
         return randomObject(rng, `o${next}`, zKey(next));
       });
       let currentView = {};
+      let back = 0;
+      const loadingSteps = Math.floor(rng() * 4);
       const split = createLayerSplitter(budget);
       for (let step = 0; step < 40; step++) {
         const op = rng();
-        if (op < 0.3) {
+        if (op < 0.1 && objects.length > 0) {
+          // Bring to front or send to back: z changes, nothing moves.
+          const index = Math.floor(rng() * objects.length);
+          const changes = 1 + Math.floor(rng() * 3);
+          objects = objects
+            .map((object, i) => {
+              if (i < index || i >= index + changes) return object;
+              if (rng() < 0.5) return { ...object, z: zKey(++next) };
+              back++;
+              return { ...object, z: `0${String(99_999 - back).padStart(5, '0')}` };
+            })
+            .sort((a, b) => (a.z < b.z ? -1 : 1));
+        } else if (op < 0.2 && objects.length > 0) {
+          // Changed in place (a recolor, a text edit): same bounds, a new object.
+          const index = Math.floor(rng() * objects.length);
+          objects = objects.map((object, i) => (i === index ? { ...object } : object));
+        } else if (op < 0.4) {
           next++;
           objects = [...objects, randomObject(rng, `o${next}`, zKey(next))];
         } else if (op < 0.65 && objects.length > 0) {
@@ -337,8 +425,10 @@ describe('createLayerSplitter', () => {
           currentView = {};
         }
         const visible = objects.filter(() => rng() < 0.9);
-        const result = split({ drawn: objects, visible, view: currentView });
+        const loading = step < loadingSteps;
+        const result = split({ drawn: objects, visible, view: currentView, loading });
         expectDrawOrderKept(visible, result);
+        if (loading) expect(result.live).toEqual([]);
         const weight = result.live.reduce((sum, o) => sum + objectWeight(o), 0);
         expect(weight).toBeLessThanOrEqual(budget);
       }
