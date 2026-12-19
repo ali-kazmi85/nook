@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { deferReactWork } from './lateEffects';
+import { holdReactWorkWhenRailShows } from './lateEffects';
 import { click, drag, objects, onBoard, openBoard } from './selectionBoard';
 
 /**
@@ -60,7 +60,7 @@ test('a dragged shape takes a label, then becomes a dashed ellipse (WebKit)', as
 test('a shortcut the moment the rail shows reaches the tools, even when effects run late (WebKit)', async ({
   page,
 }) => {
-  await deferReactWork(page);
+  await holdReactWorkWhenRailShows(page);
   await openBoard(page, 'shapes');
   await page.keyboard.press('r');
   await drag(page, [300, 200], [510, 276]);

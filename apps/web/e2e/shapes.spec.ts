@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
-import { deferReactWork } from './lateEffects';
+import { holdReactWorkWhenRailShows } from './lateEffects';
 import { objectPixel } from './objectLayers';
 import { click, drag, objects, onBoard, openBoard, seed, selection } from './selectionBoard';
 
@@ -171,7 +171,7 @@ test('the toolbar switches a shape to an ellipse and back, and toggles dashed', 
 test('a shortcut the moment the rail shows reaches the tools, even when effects run late', async ({
   page,
 }) => {
-  await deferReactWork(page);
+  await holdReactWorkWhenRailShows(page);
   await openBoard(page, 'shapes');
   await page.keyboard.press('r');
   await drag(page, [300, 200], [510, 276]);
