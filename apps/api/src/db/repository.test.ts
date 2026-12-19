@@ -108,6 +108,15 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     await handle.close();
   });
 
+  /** The board's stored rows, by seq. */
+  async function storedSeqs(boardId: string): Promise<number[]> {
+    const rows = await handle.db
+      .select({ seq: boardUpdates.seq })
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, boardId));
+    return rows.map((r) => r.seq).sort((a, b) => a - b);
+  }
+
   it('getBoardBySlug returns undefined for an unknown slug', async () => {
     expect(await getBoardBySlug(handle.db, uniqueSlug('missing'))).toBeUndefined();
   });
@@ -153,14 +162,18 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     expect(contentOf(docFrom(state.update))).toEqual(contentOf(new Y.Doc()));
   });
 
-  it('compaction yields an identical doc state and removes the compacted rows', async () => {
+  it('compaction yields an identical doc state; the next one removes the rows it compacted (#143)', async () => {
     const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('compact'), 'Compact');
     const { doc, updates } = recordingDoc();
     editBoard(doc);
     for (const u of updates) await appendUpdate(handle.db, board.id, u);
     const before = await loadBoardState(handle.db, board.id);
 
-    expect(await compact(handle.db, board.id)).toEqual({ rows: updates.length, corrupt: [] });
+    expect(await compact(handle.db, board.id)).toEqual({
+      rows: updates.length,
+      corrupt: [],
+      corruptSnapshot: null,
+    });
 
     const after = await loadBoardState(handle.db, board.id);
     expect(after.seq).toBe(before.seq);
@@ -169,18 +182,27 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     expect(contentOf(docFrom(after.update))).toEqual(contentOf(doc));
     expect(Y.encodeStateVector(docFrom(after.update))).toEqual(Y.encodeStateVector(doc));
 
-    const remaining = await handle.db
-      .select()
-      .from(boardUpdates)
-      .where(eq(boardUpdates.boardId, board.id));
-    expect(remaining).toHaveLength(0);
+    const stored = async () => (await storedSeqs(board.id)).length;
+    // Kept for one more cycle, behind the empty previous generation.
+    expect(await stored()).toBe(updates.length);
     const [snapshot] = await handle.db
       .select()
       .from(boardSnapshots)
       .where(eq(boardSnapshots.boardId, board.id));
     expect(snapshot?.uptoSeq).toBe(before.seq);
+    expect(snapshot?.previousUptoSeq).toBe(0);
+    expect(snapshot?.previousForSeq).toBe(before.seq);
 
     expect((await compact(handle.db, board.id)).rows).toBe(0);
+    expect(await stored()).toBe(updates.length);
+
+    doc.getMap(META_KEY).set('title', 'Next');
+    const next = await appendUpdate(handle.db, board.id, updates.at(-1) as Uint8Array);
+    expect((await compact(handle.db, board.id)).rows).toBe(1);
+    expect(await storedSeqs(board.id)).toEqual([next]);
+    expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
+      contentOf(doc),
+    );
   });
 
   it('keeps updates appended after a compaction and folds them into the next one', async () => {
@@ -291,40 +313,33 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     await expect(compact(handle.db, board.id)).resolves.toEqual({
       rows: updates.length + 2,
       corrupt: [garbage, truncated],
+      corruptSnapshot: null,
     });
     const after = await loadBoardState(handle.db, board.id);
     expect(after.corrupt).toEqual([]);
     expect(contentOf(docFrom(after.update))).toEqual(contentOf(doc));
-    // Kept for inspection, below the snapshot.
-    const kept = async () =>
-      (
-        await handle.db
-          .select({ seq: boardUpdates.seq })
-          .from(boardUpdates)
-          .where(eq(boardUpdates.boardId, board.id))
-      )
-        .map((r) => r.seq)
-        .sort((a, b) => a - b);
-    expect(await kept()).toEqual([garbage, truncated]);
+    // Every row stays for one more cycle (#143).
+    expect(await storedSeqs(board.id)).toHaveLength(updates.length + 2);
 
-    // A later compaction deletes only its own range, so the kept rows survive it.
+    // The next compaction deletes the rows the snapshot now covers, but the corrupt ones
+    // stay for inspection, below the snapshot; so does every row after them.
     doc.getMap(META_KEY).set('title', 'Later');
-    await appendUpdate(handle.db, board.id, updates.at(-1) as Uint8Array);
-    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [] });
-    expect(await kept()).toEqual([garbage, truncated]);
+    const later = await appendUpdate(handle.db, board.id, updates.at(-1) as Uint8Array);
+    await expect(compact(handle.db, board.id)).resolves.toEqual({
+      rows: 1,
+      corrupt: [],
+      corruptSnapshot: null,
+    });
+    expect(await storedSeqs(board.id)).toEqual([garbage, truncated, later]);
+    // And the one after that only deletes its own range.
+    doc.getMap(META_KEY).set('title', 'Latest');
+    const latest = await appendUpdate(handle.db, board.id, updates.at(-1) as Uint8Array);
+    await compact(handle.db, board.id);
+    expect(await storedSeqs(board.id)).toEqual([garbage, truncated, latest]);
     expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
       contentOf(doc),
     );
   });
-
-  /** The board's stored rows, by seq. */
-  async function storedSeqs(boardId: string): Promise<number[]> {
-    const rows = await handle.db
-      .select({ seq: boardUpdates.seq })
-      .from(boardUpdates)
-      .where(eq(boardUpdates.boardId, boardId));
-    return rows.map((r) => r.seq).sort((a, b) => a - b);
-  }
 
   it('a board whose only row is corrupt loads empty, and compaction keeps the row (#23)', async () => {
     const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('lone'), 'Lone');
@@ -338,7 +353,11 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     const state = await loadBoardState(handle.db, board.id);
     expect(contentOf(docFrom(state.update))).toEqual(contentOf(new Y.Doc()));
 
-    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [corrupt] });
+    await expect(compact(handle.db, board.id)).resolves.toEqual({
+      rows: 1,
+      corrupt: [corrupt],
+      corruptSnapshot: null,
+    });
     expect(await storedSeqs(board.id)).toEqual([corrupt]);
     const [snapshot] = await handle.db
       .select()
@@ -367,7 +386,11 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
       contentOf(doc),
     );
-    await expect(compact(handle.db, board.id)).resolves.toEqual({ rows: 1, corrupt: [corrupt] });
+    await expect(compact(handle.db, board.id)).resolves.toEqual({
+      rows: 1,
+      corrupt: [corrupt],
+      corruptSnapshot: null,
+    });
     expect(await storedSeqs(board.id)).toEqual([corrupt]);
     expect(contentOf(docFrom((await loadBoardState(handle.db, board.id)).update))).toEqual(
       contentOf(doc),
