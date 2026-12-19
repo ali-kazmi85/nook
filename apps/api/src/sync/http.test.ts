@@ -83,4 +83,27 @@ describe('WebSocket gateway function server', () => {
     }
     await expect(connect(`ws://${base}/api/sync/no-such-board`, ip)).rejects.toThrow('429');
   });
+
+  it.skipIf(!databaseUrl)('checks Origin as the Vercel environment allows (ADR-013)', async () => {
+    const base = await listen({
+      DATABASE_URL: databaseUrl,
+      VERCEL: '1',
+      SYNC_ALLOWED_ORIGINS: 'https://listed.example',
+      VERCEL_BRANCH_URL: 'nook-git-x-team.vercel.app',
+    });
+    const join = (headers: Record<string, string>) =>
+      connect(`ws://${base}/api/sync/no-such-board`, {
+        'x-forwarded-for': `192.0.2.${Math.floor(Math.random() * 250)}`,
+        ...headers,
+      });
+
+    // Admitted past the origin check: the board lookup answers 404.
+    const forwarded = { origin: 'https://nook.example', 'x-forwarded-host': 'nook.example' };
+    await expect(join(forwarded)).rejects.toThrow('404');
+    await expect(join({ origin: 'https://listed.example' })).rejects.toThrow('404');
+    await expect(join({ origin: 'https://nook-git-x-team.vercel.app' })).rejects.toThrow('404');
+    await expect(join({})).rejects.toThrow('404');
+    await expect(join({ origin: 'https://evil.example' })).rejects.toThrow('403');
+    await expect(join({ origin: 'http://localhost:5173' })).rejects.toThrow('403');
+  });
 });

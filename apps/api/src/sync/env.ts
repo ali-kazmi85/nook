@@ -12,6 +12,7 @@ import {
   type GatewayOptions,
   type SyncGateway,
 } from './gateway';
+import { originPolicyFromEnv } from './origin';
 import { createSocketSlotsOn } from './socket-slots';
 import { createDbStore } from './store';
 import type { GatewayIpLimits } from './test-limits';
@@ -26,7 +27,8 @@ export const PRODUCTION_IP_LIMITS: GatewayIpLimits = {
  * The gateway wired to `DATABASE_URL` and (optionally) `REDIS_URL`. Without a
  * database there is nowhere to persist updates, so sync is disabled (null).
  * Closing the gateway gives back its socket slots and closes its database, bus and
- * Redis connections. `limits` replaces the per-IP limits; only the local server passes
+ * Redis connections. Browser origins are checked as `originPolicyFromEnv` reads them
+ * (ADR-013). `limits` replaces the per-IP limits; only the local server passes
  * it (`testGatewayLimits`).
  */
 export function createGatewayFromEnv(
@@ -56,6 +58,7 @@ export function createGatewayFromEnv(
     connectionLimiter,
     maxSocketsPerIp: limits.maxSocketsPerIp,
     socketSlots,
+    originPolicy: originPolicyFromEnv(env),
     ...options,
   });
   return {
