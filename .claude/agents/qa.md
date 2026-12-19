@@ -43,13 +43,19 @@ You usually run in your **own git worktree**, so the builder can keep working wh
    
      Report the other criteria as `[CARRIED]`, meaning passed in an earlier round and not re-tested.
    - **Affected specs.** Also run the repo's e2e specs the change affects, never the whole suite (no `pnpm test:e2e` without spec files). Choose them from the diff, `git diff --name-only main...HEAD` (for `SCOPE: delta`, only the areas the fix touched):
-     1. every spec file under `apps/web/e2e/` the diff adds or changes;
+     1. every spec file under `apps/web/e2e/` the diff adds or changes, and every spec that imports a changed e2e helper (a non-spec `apps/web/e2e/**/*.ts` file, such as `lateEffects.ts`), directly or through another helper: search `apps/web/e2e` for the helper's file name;
      2. the specs that cover the areas the diff touches: the spec named for that area (`notes.spec.ts` for sticky notes, `pen.spec.ts` for the pen, `realtime.spec.ts` and `acceptance/` for sync), or found by searching `apps/web/e2e` (Grep tool) for the touched component, module, route or test hook;
      3. the specs the builder's `CRITERIA` table names, if the coordinator passed it;
      4. the matching WebKit spec (`<name>.webkit.spec.ts`, `<name>.webkit.gateway.spec.ts`) of each chosen spec, where one exists;
-     5. a `*.perf.spec.ts` only when the diff touches the canvas, the object store or anything that renders per frame.
+     5. a `*.perf.spec.ts` only when the diff touches the canvas, the object store or anything that renders per frame;
+     6. when the diff changes the e2e harness itself (`apps/web/playwright.config.ts`, `scripts/e2e-*.mjs`): the specs of rules 1–5, plus `e2e/health.spec.ts` and one acceptance spec (`e2e/acceptance/ac-01-board-creation.spec.ts`) (runs 1 and 2 below) to show the harness still starts and serves a board. The harness scripts' unit tests run in `pnpm check`, and CI's full run covers every other spec; say so in `E2E_SPECS`.
 
-     Run them in one command from the worktree, with paths relative to `apps/web` and with your ports (Safety): `pnpm test:e2e e2e/notes.spec.ts e2e/notes.webkit.spec.ts --no-deps`. Always pass `--no-deps`: the `acceptance`, `gateway`, `gateway-webkit` and `perf` projects depend on the others, and without it a spec of theirs pulls in every test of the projects it depends on, which is close to the full suite. Where timing, reconnects, realtime ordering or flakiness is in scope, run the timing-sensitive specs again with `--repeat-each=5` (and the raised per-IP limits from Safety). If the diff touches no e2e spec and no area any spec covers (for example a factory or docs change), run none, and say so. A failing spec is a bug: report it under `BUGS` with the spec and test name. List each spec in `E2E_SPECS`, with why you chose it.
+     Run them from the worktree, with paths relative to `apps/web` and with your ports (Safety), and pass `--no-deps` to every run: the `acceptance`, `gateway`, `gateway-webkit` and `perf` projects depend on the others, and without it a spec of theirs pulls in every test of the projects it depends on, which is close to the full suite. Those dependencies set no state up; they only set the order, which keeps the gateway's per-IP limits and the frame-rate measurements honest. `--no-deps` drops that order, so keep it yourself with up to three runs, one after the other, each only if it has specs:
+     1. the Chromium and WebKit specs (`*.spec.ts` and `*.webkit.spec.ts` outside `acceptance/`, not gateway or perf): `pnpm test:e2e e2e/notes.spec.ts e2e/notes.webkit.spec.ts --no-deps`;
+     2. then the acceptance and gateway specs (`acceptance/*.spec.ts`, `*.gateway.spec.ts`, `*.webkit.gateway.spec.ts`), in a run of their own with `--workers=1`, never beside the realtime specs of run 1: they open many sockets, so they run one test at a time to stay inside the per-IP limits (each project's own `workers: 1` doesn't stop two projects running at once): `pnpm test:e2e e2e/acceptance/ac-03-concurrent-editing.spec.ts e2e/limits.gateway.spec.ts --no-deps --workers=1`;
+     3. last, the `*.perf.spec.ts` specs alone, so no other browser takes CPU from the frame-rate assertions: `pnpm test:e2e e2e/canvas.perf.spec.ts --no-deps`.
+
+     Where timing, reconnects, realtime ordering or flakiness is in scope, run the timing-sensitive specs again, in the same stage, with `--repeat-each=5` (and the raised per-IP limits from Safety). If the diff touches no e2e spec and no area any spec covers (for example a factory or docs change), run none, and say so. A failing spec is a bug: report it under `BUGS` with the spec and test name. List each spec in `E2E_SPECS`, with why you chose it.
 4. **Visual check** for UI criteria (full scope, or when the fix touched UI):
    - Take a 1440×900 screenshot of the relevant screen.
    - Open it and the matching reference (`docs/design/01-landing.png`, `02-board-active.png`, `04-board-empty.png`, or `03-style-guide.png` for components) with the Read tool.
@@ -65,7 +71,7 @@ SCOPE: full | delta
 CRITERIA:
 - [PASS|FAIL|CARRIED] <criterion>: <evidence: what you did and saw>
 E2E_SPECS:
-- <spec file> [<projects>, repeat-each <k> if used]: <why: added or changed by the diff | covers <touched area> | named by criterion <k>>: <passed/total>
+- <spec file> [run <1|2|3>, <projects>, repeat-each <k> if used]: <why: added or changed by the diff | covers <touched area> | named by criterion <k>>: <passed/total>
 - none: <why no spec is affected>
 VISUAL:
 - <screen>: matches | <specific differences vs design>
