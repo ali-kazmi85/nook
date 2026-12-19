@@ -83,7 +83,7 @@ describe('gateway on a board whose snapshot is corrupt (#143)', () => {
     const board = store.addBoard('room');
     const writer = new Y.Doc();
     for (const text of ['kept', 'also kept']) addNote(writer, text);
-    await store.append(board.id, Y.encodeStateAsUpdate(writer), 'seed');
+    await store.append(board.id, [Y.encodeStateAsUpdate(writer)], 'seed');
     store.loadsFind = found;
     return { store, board };
   }

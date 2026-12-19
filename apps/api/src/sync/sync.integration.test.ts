@@ -14,7 +14,7 @@ import { Redis } from 'ioredis';
 import { compactIdleBoards, createDbIdleCompactor } from '../cron/compact-idle';
 import { createRedisBus, createRedisBusFromClients, type Bus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
-import { createDbStore } from './store';
+import { createDbStore, type BoardStore } from './store';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
 
@@ -536,11 +536,16 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     const background: Promise<unknown>[] = [];
     const first = await instance({ compactAfter: 3, waitUntil: (p) => void background.push(p) });
     const a = await joined(first, slug);
-    for (const text of ['one', 'two', 'three', 'four', 'five', 'six', 'seven']) {
-      addNote(a.doc, text);
+    // Two compactions, one after the other: updates that arrive together are stored
+    // together (#141), and a compaction already running doesn't start another.
+    for (const [round, texts] of [
+      ['one', 'two', 'three'],
+      ['four', 'five', 'six', 'seven'],
+    ].entries()) {
+      for (const text of texts) addNote(a.doc, text);
+      await vi.waitFor(() => expect(background.length).toBe(round + 1));
+      await Promise.all(background);
     }
-    await vi.waitFor(() => expect(background.length).toBeGreaterThanOrEqual(2));
-    await Promise.all(background);
     addNote(a.doc, 'tail');
     const expected = await vi.waitFor(async () => {
       const content = await storedContent(id);
@@ -594,7 +599,30 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
 
   it('delivers updates to a client on another instance in < 200 ms at P95', async () => {
     const { slug } = await board();
-    const [first, second] = [await instance(), await instance()];
+    // Stage timings and the gateways' events, printed if the latency is over budget
+    // (#141): a slow store, a slow or failed PUBLISH (#128) and a stalled runner each
+    // leave a different trace.
+    const appendMs: number[] = [];
+    const publishMs: number[] = [];
+    const events: Record<string, unknown>[] = [];
+    const db = createDbStore(handle.db);
+    const store: BoardStore = {
+      ...db,
+      append: (...args) => timed(appendMs, () => db.append(...args)),
+    };
+    const timedBus = () => {
+      const bus = createRedisBus(redisUrl ?? '');
+      const publish = bus.publish.bind(bus);
+      bus.publish = (...args) => timed(publishMs, () => publish(...args));
+      return bus;
+    };
+    const log = (event: Record<string, unknown>) => {
+      if (event.event !== 'doc_update') events.push(event);
+    };
+    const [first, second] = [
+      await instance({ bus: timedBus(), store, log }),
+      await instance({ bus: timedBus(), store, log }),
+    ];
     const a = await joined(first, slug);
     const b = await joined(second, slug);
     const sentAt = new Map<string, number>();
@@ -616,9 +644,38 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     }
     await b.until(() => latencies.length === samples);
 
-    const sorted = [...latencies].sort((x, y) => x - y);
-    const p95 = sorted[Math.ceil(samples * 0.95) - 1] ?? Infinity;
-    console.log(JSON.stringify({ event: 'sync_latency_p95', p95_ms: Math.round(p95 * 10) / 10 }));
+    const p95 = percentile(latencies, 0.95);
+    console.log(JSON.stringify({ event: 'sync_latency_p95', p95_ms: round(p95) }));
+    if (p95 >= 200) {
+      console.log(
+        JSON.stringify({
+          event: 'sync_latency_detail',
+          latencies_ms: latencies.map(round),
+          appends: appendMs.length,
+          append_p95_ms: round(percentile(appendMs, 0.95)),
+          append_max_ms: round(percentile(appendMs, 1)),
+          publish_p95_ms: round(percentile(publishMs, 0.95)),
+          publish_max_ms: round(percentile(publishMs, 1)),
+          events,
+        }),
+      );
+    }
     expect(p95).toBeLessThan(200);
   });
 });
+
+async function timed<T>(into: number[], run: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  try {
+    return await run();
+  } finally {
+    into.push(performance.now() - started);
+  }
+}
+
+function percentile(values: number[], p: number): number {
+  const sorted = [...values].sort((x, y) => x - y);
+  return sorted[Math.ceil(sorted.length * p) - 1] ?? Infinity;
+}
+
+const round = (ms: number) => Math.round(ms * 10) / 10;
