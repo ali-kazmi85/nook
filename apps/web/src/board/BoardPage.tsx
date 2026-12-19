@@ -66,12 +66,6 @@ export function BoardPage({ slug }: { slug: string }) {
   // Editing needs a board that can still take changes; looking around doesn't.
   const interactive = open && !readOnly;
   const status = useBoardSync(slug, board, state.status === 'ready', syncRejected, replaceDoc);
-  // A doc swapped in after a refusal (issue 148) may not hold the object being edited.
-  const [editedDoc, setEditedDoc] = useState(doc);
-  if (editedDoc !== doc) {
-    setEditedDoc(doc);
-    setEditingId(null);
-  }
   // Others' presence is known once the board has synced (the gateway sends it first),
   // so this participant's color can avoid theirs. Without the gateway, nobody else is here.
   const [synced, setSynced] = useState(false);

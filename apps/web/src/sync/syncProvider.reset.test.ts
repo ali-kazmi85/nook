@@ -300,4 +300,92 @@ describe('SyncProvider after a refused change', () => {
     applySent(socket, server);
     expect(board(server)).toEqual({ theirs: 1, mine: 6 });
   });
+
+  describe('over every close the gateway can send', () => {
+    const codes = [
+      1000,
+      1006,
+      SyncCloseCode.tooLarge,
+      SyncCloseCode.slowConsumer,
+      SyncCloseCode.rotate,
+      SyncCloseCode.invalidMessage,
+      SyncCloseCode.deadSocket,
+      SyncCloseCode.updateRejected,
+      SyncCloseCode.rateLimited,
+      SyncCloseCode.persistFailed,
+      SyncCloseCode.loadFailed,
+      4999,
+    ];
+    const reasons = ['', 'text-too-long', 'board-too-large', 'Board-Too-Large', ' ', 'ünknown ✓'];
+    const cases = codes.flatMap((code) =>
+      reasons.flatMap((reason) => [true, false].map((dirty) => ({ code, reason, dirty }))),
+    );
+
+    it.each(cases)('close $code "$reason", doc dirty: $dirty', ({ code, reason, dirty }) => {
+      start(dirty ? undefined : { receiveOnly: false, status: null });
+      refuse(() => undefined, code, reason);
+      vi.advanceTimersByTime(20_000);
+      const rollsBack =
+        [SyncCloseCode.updateRejected, SyncCloseCode.tooLarge].includes(code) && dirty;
+      const fetch = latest();
+      const reply = connect();
+      expect(reply).toBe(fetch);
+      expect(resets).toHaveLength(rollsBack ? 1 : 0);
+      // Receive-only only for exactly the size-limit reason of a 4422.
+      const receiveOnly = code === SyncCloseCode.updateRejected && reason === 'board-too-large';
+      if (rollsBack) expect(resets[0]?.receiveOnly).toBe(receiveOnly);
+      else expect(sentKinds(reply).includes('sync 1')).toBe(!receiveOnly);
+    });
+  });
+
+  it('retries the fetch after an unreadable frame, and still hands over', () => {
+    const frame = Uint8Array.of(SyncMessage.sync, 9);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    start();
+    refuse(() => doc.getMap('board').set('refused', 3));
+    const fetch = latest();
+    fetch.open();
+    fetch.receive(frame);
+    expect(fetch.closedWith).toBe(SyncCloseCode.invalidMessage);
+    expect(resets).toEqual([]);
+    vi.advanceTimersByTime(4_000);
+    expect(sockets).toHaveLength(3);
+    connect();
+    expect(board(resets[0]?.doc ?? new Y.Doc())).toEqual({ theirs: 1 });
+    warn.mockRestore();
+  });
+
+  it('hands over a doc whose truncated step 2 Yjs skipped, and the next handshake fills it', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    start();
+    refuse(() => doc.getMap('board').set('refused', 3));
+    const fetch = latest();
+    fetch.open();
+    fetch.receive(Uint8Array.of(SyncMessage.sync, syncProtocol.messageYjsSyncStep2, 40, 1));
+    const [reset] = resets;
+    if (!reset) throw new Error('no reset');
+    expect(board(reset.doc)).toEqual({});
+    provider.destroy();
+
+    doc = reset.doc;
+    awareness.destroy();
+    awareness = new Awareness(doc);
+    start({ receiveOnly: reset.receiveOnly, status: reset.status });
+    connect();
+    expect(board(doc)).toEqual({ theirs: 1 });
+    error.mockRestore();
+  });
+
+  it('ignores heartbeat replies and unknown frame types while fetching', () => {
+    start();
+    refuse(() => doc.getMap('board').set('refused', 3));
+    const fetch = latest();
+    fetch.open();
+    fetch.receive(Uint8Array.of(SyncMessage.heartbeat));
+    fetch.receive(Uint8Array.of(77));
+    expect(fetch.closedWith).toBeNull();
+    expect(sentKinds(fetch)).toEqual(['step1']);
+    connect();
+    expect(resets).toHaveLength(1);
+  });
 });

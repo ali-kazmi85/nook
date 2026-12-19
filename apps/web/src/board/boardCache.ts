@@ -187,14 +187,13 @@ export class BoardCache implements FetchTarget {
     this.watch(transaction);
     const store = transaction.objectStore(UPDATES);
     store.clear();
-    const added = store.add(Y.encodeStateAsUpdate(this.doc));
-    added.onsuccess = () => {
-      this._dbref = Number(added.result) + 1;
-      this._dbsize = 1;
-    };
+    store.add(Y.encodeStateAsUpdate(this.doc));
     transaction.commit();
     return new Promise((resolve) => {
-      transaction.addEventListener('complete', () => resolve());
+      transaction.addEventListener('complete', () => {
+        this._dbsize = 1;
+        resolve();
+      });
       // `watch` has detached the cache.
       transaction.addEventListener('abort', () => resolve());
     });

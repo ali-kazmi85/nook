@@ -2,6 +2,7 @@ import { getObjectsMap, getObjectText, MAX_TEXT_LENGTH } from '@nook/shared';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { boardObjects } from './boardState';
 import { createBoard, hasLocalDb, NO_DB_REASON, storedBoard } from './database';
+import { stack } from './participants';
 
 /**
  * A change the gateway refused is rolled back on its sender's side (#148): the sender
@@ -106,6 +107,12 @@ test('a refused note is rolled back for its sender, sent once, and stays gone af
   expect(since.filter((status) => status === 'reconnecting').length).toBeLessThanOrEqual(1);
   expect(since).not.toContain('offline');
   await expect(alice.getByRole('banner').getByRole('status')).toHaveText('Live');
+  // Her presence moved to the new doc: each sees the other, once.
+  for (const page of [alice, bob]) {
+    await expect(stack(page)).toHaveAccessibleName(/^2 here: /);
+    await expect(stack(page)).toHaveAccessibleName(/Alice/);
+    await expect(stack(page)).toHaveAccessibleName(/Bob/);
+  }
 
   // Her undo history went with the old doc: nothing to undo, so nothing can come back.
   await expect(undoButton(alice)).toBeDisabled();
