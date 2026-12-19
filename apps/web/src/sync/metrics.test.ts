@@ -128,6 +128,8 @@ describe('landedOnBoard', () => {
     ['/b/%E0%A4%A', '/b/retro'],
     ['/b/retro', '/'],
     ['/elsewhere', '/b/retro'],
+    ['/_styleguide', '/_styleguide'],
+    ['/_styleguide', '/b/retro'],
   ])('does not count a page opened on %s and showing %s', (landed, current) => {
     expect(landedOnBoard(landed, current)).toBe(false);
   });
