@@ -463,6 +463,78 @@ describe('BoardCache', () => {
   });
 });
 
+describe('BoardCache replacing what was stored (issue 148)', () => {
+  /** A doc holding just `text`, as the gateway's state fetched after a refusal. */
+  function serverDoc(text: string) {
+    const doc = new Y.Doc();
+    type(doc, text);
+    return doc;
+  }
+
+  async function replaceWith(name: string, doc: Y.Doc) {
+    const onUnavailable = vi.fn();
+    const cache = await attachBoardCache(name, doc, onUnavailable, true);
+    if (!cache) throw new Error('could not open');
+    await cache.loaded;
+    return { cache, doc, onUnavailable };
+  }
+
+  it('loads nothing stored, and leaves only the new doc for the next session', async () => {
+    const name = freshName();
+    const old = await openCache(name);
+    type(old.doc, 'refused ');
+    old.cache.destroy();
+
+    const { cache, doc, onUnavailable } = await replaceWith(name, serverDoc('server'));
+    expect(doc.getText('note').toString()).toBe('server');
+    type(doc, 'later ');
+    cache.destroy();
+    expect(await reopened(name)).toBe('later server');
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it('removes writes the previous cache still had queued', async () => {
+    const name = freshName();
+    const old = await openCache(name);
+    type(old.doc, 'refused ');
+    // No wait for the write: the replacement's transaction comes after it.
+    old.cache.destroy();
+    const { cache } = await replaceWith(name, serverDoc('server'));
+    cache.destroy();
+    expect(await reopened(name)).toBe('server');
+  });
+
+  it('merges the stored updates later as usual', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const name = freshName();
+      const old = await openCache(name);
+      type(old.doc, 'refused ');
+      old.cache.destroy();
+      const { cache, doc } = await replaceWith(name, serverDoc('server'));
+      expect(cache._dbsize).toBe(1);
+      for (let i = 0; i < PREFERRED_TRIM_SIZE; i++) type(doc, 'x');
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(cache._dbsize).toBe(1));
+      cache.destroy();
+      expect(await reopened(name)).toBe(`${'x'.repeat(PREFERRED_TRIM_SIZE)}server`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('detaches, and still settles, when the replacement aborts', async () => {
+    const name = freshName();
+    const old = await openCache(name);
+    type(old.doc, 'refused ');
+    old.cache.destroy();
+    abortNextCommit();
+    const { cache, doc, onUnavailable } = await replaceWith(name, serverDoc('server'));
+    expect(doc.getText('note').toString()).toBe('server');
+    await expectDetachedAndEditing(name, cache, doc, onUnavailable);
+  });
+});
+
 describe('attachBoardCache', () => {
   it('stays in memory, and says so, without IndexedDB', async () => {
     vi.stubGlobal('indexedDB', undefined);

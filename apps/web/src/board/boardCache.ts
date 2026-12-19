@@ -16,16 +16,20 @@ const TRIM_DELAY_MS = 1000;
  * closing first. It never rejects. An open queued behind another tab's delete or
  * upgrade (blocked) just waits, and the board doesn't wait for it: if the board has
  * closed by the time it opens, the connection is closed again.
+ *
+ * With `replace`, whatever the cache held is thrown away and `doc` stored instead,
+ * rather than loaded into it (issue 148).
  */
 export async function attachBoardCache(
   name: string,
   doc: Y.Doc,
   onUnavailable: () => void,
+  replace = false,
 ): Promise<BoardCache | null> {
   let db: IDBDatabase | null = null;
   try {
     db = typeof indexedDB === 'undefined' ? null : await openCacheDatabase(name);
-    if (db && !doc.isDestroyed) return new BoardCache(db, doc, onUnavailable);
+    if (db && !doc.isDestroyed) return new BoardCache(db, doc, onUnavailable, replace);
   } catch (error) {
     console.warn('The offline copy of this board is unavailable:', error);
   }
@@ -78,6 +82,12 @@ type FetchTarget = Pick<IndexeddbPersistence, 'db' | 'doc' | '_dbref' | '_dbsize
  * every write is a transaction of its own whose abort detaches the cache, and nothing
  * thrown while writing leaves the doc's `update` listener.
  *
+ * A cache made to `replace` what was stored (after the gateway refused a change this
+ * doc's predecessor held, issue 148) loads nothing: in one transaction it deletes every
+ * stored update and stores the doc's state, so a reload can't bring the refused change
+ * back. Read-write transactions on a store run in the order they were made, also
+ * across connections, so writes the previous cache queued land before the deletion.
+ *
  * Once detached it never writes or applies anything again, and it isn't re-attached
  * for this doc. The next page load opens the cache afresh; what it holds then merges
  * into the doc as Yjs updates, so it can't overwrite anything newer.
@@ -98,6 +108,7 @@ export class BoardCache implements FetchTarget {
     db: IDBDatabase,
     doc: Y.Doc,
     private readonly onUnavailable: () => void,
+    replace = false,
   ) {
     this.db = db;
     this.doc = doc;
@@ -108,11 +119,13 @@ export class BoardCache implements FetchTarget {
       this.fail(new DOMException('The database is changing in another tab', 'AbortError'));
     doc.on('update', this.store);
     this.loaded = this.guard(() =>
-      fetchUpdates(this.target(), (store) => {
-        this.watch(store.transaction);
-        // As y-indexeddb does: what the doc got before loading is stored too.
-        store.add(Y.encodeStateAsUpdate(doc));
-      }).then(() => undefined),
+      replace
+        ? this.replaceStored()
+        : fetchUpdates(this.target(), (store) => {
+            this.watch(store.transaction);
+            // As y-indexeddb does: what the doc got before loading is stored too.
+            store.add(Y.encodeStateAsUpdate(doc));
+          }).then(() => undefined),
     );
   }
 
@@ -166,6 +179,25 @@ export class BoardCache implements FetchTarget {
         };
       }),
     );
+  }
+
+  /** Deletes every stored update and stores the doc's state instead, in one transaction. */
+  private replaceStored(): Promise<void> {
+    const transaction = this.db.transaction(UPDATES, 'readwrite');
+    this.watch(transaction);
+    const store = transaction.objectStore(UPDATES);
+    store.clear();
+    const added = store.add(Y.encodeStateAsUpdate(this.doc));
+    added.onsuccess = () => {
+      this._dbref = Number(added.result) + 1;
+      this._dbsize = 1;
+    };
+    transaction.commit();
+    return new Promise((resolve) => {
+      transaction.addEventListener('complete', () => resolve());
+      // `watch` has detached the cache.
+      transaction.addEventListener('abort', () => resolve());
+    });
   }
 
   /** A failed request aborts its transaction; a failed commit (quota) does too. */

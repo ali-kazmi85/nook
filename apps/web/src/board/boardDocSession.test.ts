@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 import { BoardDocSession, type DocAttachment } from './boardDocSession';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve));
@@ -73,5 +74,53 @@ describe('BoardDocSession', () => {
     session.getSnapshot().doc.getMap('objects').set('a', 1);
     expect(session.getSnapshot().doc.getMap('objects').get('a')).toBe(1);
     close();
+  });
+
+  describe('replacing the doc (issue 148)', () => {
+    it('destroys the old doc, awareness and attachment, and attaches the new doc to replace', async () => {
+      const attachments: DocAttachment[] = [];
+      const attach = vi.fn(async () => {
+        const attachment = { destroy: vi.fn() };
+        attachments.push(attachment);
+        return attachment;
+      });
+      const session = new BoardDocSession(attach);
+      const onChange = vi.fn();
+      const close = session.subscribe(onChange);
+      await flush();
+      const old = session.getSnapshot();
+      const oldAwarenessDestroyed = vi.fn();
+      old.awareness.on('destroy', oldAwarenessDestroyed);
+
+      const fresh = new Y.Doc();
+      session.replace(fresh);
+      const next = session.getSnapshot();
+      expect(next.doc).toBe(fresh);
+      expect(next.awareness.doc).toBe(fresh);
+      expect(next.awareness.clientID).toBe(fresh.clientID);
+      expect(old.doc.isDestroyed).toBe(true);
+      expect(oldAwarenessDestroyed).toHaveBeenCalled();
+      expect(attachments[0]?.destroy).toHaveBeenCalledOnce();
+      expect(attach.mock.calls).toEqual([
+        [old.doc, false],
+        [fresh, true],
+      ]);
+      expect(onChange).toHaveBeenCalledOnce();
+
+      await flush();
+      close();
+      expect(fresh.isDestroyed).toBe(true);
+      expect(attachments[1]?.destroy).toHaveBeenCalledOnce();
+    });
+
+    it('destroys a doc handed over after the board closed', () => {
+      const attach = vi.fn(async () => null);
+      const session = new BoardDocSession(attach);
+      session.subscribe(() => undefined)();
+      const fresh = new Y.Doc();
+      session.replace(fresh);
+      expect(fresh.isDestroyed).toBe(true);
+      expect(attach).toHaveBeenCalledOnce();
+    });
   });
 });
