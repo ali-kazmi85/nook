@@ -27,6 +27,7 @@ describe('SyncProvider when splitting fails', () => {
     doc,
     awareness,
     environment: new FakeEnvironment(),
+    onReset: () => undefined,
     createSocket: (url) => {
       const socket = new FakeSocket(url);
       sockets.push(socket);

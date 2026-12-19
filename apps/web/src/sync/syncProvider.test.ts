@@ -13,6 +13,8 @@ import {
   STABLE_AFTER_MS,
   SyncProvider,
   type SyncRejection,
+  type SyncReset,
+  type SyncResume,
 } from './syncProvider';
 
 describe('SyncProvider', () => {
@@ -22,13 +24,14 @@ describe('SyncProvider', () => {
   let sockets: FakeSocket[];
   let provider: SyncProvider;
   let rejections: SyncRejection[];
+  let resets: SyncReset[];
   const latest = () => {
     const socket = sockets.at(-1);
     if (!socket) throw new Error('no socket');
     return socket;
   };
 
-  function start() {
+  function start(resumed?: SyncResume) {
     provider = new SyncProvider({
       url: 'ws://nook.test/api/sync/retro',
       doc,
@@ -40,7 +43,9 @@ describe('SyncProvider', () => {
         return socket;
       },
       onRejected: (rejection) => rejections.push(rejection),
+      onReset: (reset) => resets.push(reset),
       random: () => 1,
+      ...(resumed && { resumed }),
     });
   }
 
@@ -61,6 +66,7 @@ describe('SyncProvider', () => {
     environment = new FakeEnvironment();
     sockets = [];
     rejections = [];
+    resets = [];
   });
 
   afterEach(() => {
@@ -234,12 +240,12 @@ describe('SyncProvider', () => {
     expect(provider.getStatus()).toBe('live');
   });
 
-  it('keeps backing off when every socket syncs and is then refused (4422)', () => {
+  it('keeps backing off when every socket syncs and is then refused (4429)', () => {
     start();
     const waits: number[] = [];
     for (let attempt = 0; attempt < 5; attempt += 1) {
       connect();
-      latest().fireClose(SyncCloseCode.updateRejected);
+      latest().fireClose(SyncCloseCode.rateLimited);
       const before = sockets.length;
       let waited = 0;
       while (sockets.length === before) {
@@ -253,7 +259,8 @@ describe('SyncProvider', () => {
   });
 
   it('reports the gateway refusing its frames (4422, 1009, 4429) with code and reason (#24)', () => {
-    start();
+    // A doc holding only the gateway's state: no refusal resets it (issue 148).
+    start({ receiveOnly: false, status: null });
     const closes: [number, string][] = [
       [SyncCloseCode.updateRejected, 'too-many-objects'],
       [SyncCloseCode.tooLarge, ''],
@@ -272,49 +279,9 @@ describe('SyncProvider', () => {
       { code: SyncCloseCode.tooLarge, reason: '' },
       { code: SyncCloseCode.rateLimited, reason: 'rate limited' },
     ]);
-    // A refusal still reconnects, with the usual backoff.
+    // A refusal of an untouched doc still reconnects, with the usual backoff.
     expect(sockets).toHaveLength(closes.length + 1);
-  });
-
-  it('only receives once the board refused a change for its size limit (#24)', () => {
-    start();
-    connect();
-    doc.getMap('board').set('refused', 1);
-    latest().fireClose(SyncCloseCode.updateRejected, 'board-too-large');
-    vi.advanceTimersByTime(20_000);
-
-    const server = new Y.Doc();
-    server.getMap('board').set('theirs', 2);
-    const socket = connect(server);
-    socket.receive(syncFrame((e) => syncProtocol.writeSyncStep1(e, server)));
-    doc.getMap('board').set('later', 3);
-    const peer = new Y.Doc();
-    Y.applyUpdate(peer, Y.encodeStateAsUpdate(server));
-    peer.getMap('board').set('peer', 4);
-    socket.receive(
-      syncFrame((e) =>
-        syncProtocol.writeUpdate(e, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(server))),
-      ),
-    );
-    applySent(socket, server);
-
-    // Others' changes arrive; nothing of this client's doc goes out, step 2 or update.
-    expect(doc.getMap('board').toJSON()).toEqual({ refused: 1, theirs: 2, later: 3, peer: 4 });
-    expect(server.getMap('board').toJSON()).toEqual({ theirs: 2 });
-    expect(socket.updates()).toBe(0);
-    expect(provider.getStatus()).toBe('live');
-  });
-
-  it('keeps sending after a refusal for any other reason', () => {
-    start();
-    connect();
-    latest().fireClose(SyncCloseCode.updateRejected, 'too-many-objects');
-    vi.advanceTimersByTime(20_000);
-    const server = new Y.Doc();
-    const socket = connect(server);
-    doc.getMap('board').set('mine', 1);
-    applySent(socket, server);
-    expect(server.getMap('board').toJSON()).toEqual({ mine: 1 });
+    expect(resets).toEqual([]);
   });
 
   it('resets the backoff once a socket has stayed synced for 10 s', () => {

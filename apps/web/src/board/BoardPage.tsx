@@ -35,7 +35,7 @@ export function BoardPage({ slug }: { slug: string }) {
   const [displayName, setDisplayName] = useState(loadSessionDisplayName);
   const [selfId] = useState(() => participantId());
   const { state, retry, create } = useBoardInfo(slug);
-  const { board, cacheUnavailable } = useBoardDoc(slug);
+  const { board, cacheUnavailable, replaceDoc } = useBoardDoc(slug);
   const { doc, awareness } = board;
   const canvas = useRef<HTMLElement>(null);
   const shell = useRef<HTMLDivElement>(null);
@@ -51,7 +51,7 @@ export function BoardPage({ slug }: { slug: string }) {
     (rejection: SyncRejection) => {
       const notice = syncRejectionNotice(rejection);
       if (notice.readOnly) setReadOnly(true);
-      // Repeats of one refusal (every reconnect resends the change) replace each other.
+      // Repeats replace each other: 4429 resends the change after each reconnect.
       toast.show(notice.message, { tone: 'error', ...(notice.readOnly && { duration: null }) });
     },
     [toast],
@@ -65,7 +65,7 @@ export function BoardPage({ slug }: { slug: string }) {
   }, [open, cacheUnavailable, toast]);
   // Editing needs a board that can still take changes; looking around doesn't.
   const interactive = open && !readOnly;
-  const status = useBoardSync(slug, board, state.status === 'ready', syncRejected);
+  const status = useBoardSync(slug, board, state.status === 'ready', syncRejected, replaceDoc);
   // Others' presence is known once the board has synced (the gateway sends it first),
   // so this participant's color can avoid theirs. Without the gateway, nobody else is here.
   const [synced, setSynced] = useState(false);
