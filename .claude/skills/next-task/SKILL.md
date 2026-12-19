@@ -35,7 +35,7 @@ Run `./factory/next.sh` and act on `status`. If it exits non-zero (it couldn't r
 Launch the `builder` subagent (a **new** instance every task) with: the issue number, the branch name, `criteria` from the picker, and any progress notes from a resumed run. If `criteria` is `false`, tell it to post proposed acceptance criteria on the issue before writing any code, unless the issue already has its own section or a `## Proposed acceptance criteria` comment. Instruct it to implement the issue and report in its format. **Keep its agent id/name.** Follow-up fixes go back to this same builder, so it keeps its context.
 
 Act on its report:
-- `STATUS: BLOCKED` → go to **Blocked** with its `BLOCKED_REASON`.
+- `STATUS: BLOCKED` on an open product decision whose `BLOCKED_REASON` names a reversible option with a safe default (see **Open decisions** below), and every decision it lists is reversible → send it back once: "ship with that default and report it under `DECISIONS`". If it still reports `BLOCKED`, or the reason is anything else → go to **Blocked** with its `BLOCKED_REASON`.
 - `STATUS: DONE` but a gate isn't `pass` (or e2e is `not run` without a good reason) → send it back once: "gates must pass". Still failing → **Blocked**.
 - `STATUS: DONE` but the criteria weren't written down first → send it back once: "report against the written criteria". Still not → **Blocked**. Check:
   - `CRITERIA_SOURCE` is `issue` only if the issue body really has an acceptance-criteria section. Otherwise it's the URL of a `## Proposed acceptance criteria` comment.
@@ -43,6 +43,14 @@ Act on its report:
   - For a comment, the first (not `(amended)`) proposed-criteria comment was created before the branch's first commit. Compare its `created_at` (`gh api repos/{owner}/{repo}/issues/<n>/comments --jq '.[] | select(.body | startswith("## Proposed acceptance criteria")) | .created_at'`, first line) with `git log --reverse --format=%cI main..HEAD | head -1`.
 - `STATUS: DONE` but a `CRITERIA` row has no test, or its Code path cell is neither a `file:symbol` (one per clause) nor `n/a: not a code path` / `n/a: shown by later runs` → send it back once: "every criterion needs a test and a code path confirmed to fail it". Still not → **Blocked**.
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
+- Check every `DECISIONS` item against **Open decisions** below. One that has no safe default or can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`. If it still ships it, go to **Blocked**. Don't file `DECISIONS` here: step 4 files them once, from the builder's final report.
+
+### Open decisions
+**Never ask the owner mid-run**, whether the builder, QA, the reviewer or you meet the decision. Under `/loop` nobody is watching, and a question stalls the run. Sort each open product decision (the PRD, the ADRs and the issue don't settle it) as builder.md's **Open decisions** does:
+- **Reversible, with a safe default** (a config value, or a default from an accepted ADR or the current code; changing it later is a small PR with no data migration and no broken links): ship with the default, record it in the PR, and file a "Decision:" triage issue (step 4). A decision QA or the reviewer raises goes to the builder with the findings, and the builder adds it to its `DECISIONS`. Examples: #53's per-IP socket cap; #184, whether app shortcuts fire while a toolbar control has focus; #130, measure Upstash usage before paying or throttling.
+- **No safe default, or irreversible** (the data model or stored data, public URLs such as the `/b/<slug>` scheme, the wire protocol, deleting data, anything against an accepted ADR, money or account actions): **Blocked**, with the options.
+
+When in doubt, it's the second kind. CLAUDE.md's *When stuck* line ("Don't guess on product decisions the PRD leaves open") is about that second kind: a reversible default taken from the code or an ADR, filed as a decision for the owner, isn't a guess.
 
 ## 3. Verify: QA and review (max 3 rounds)
 QA and the reviewer each run in their **own git worktree**: launch them with `isolation: "worktree"`. They verify a fixed commit while the builder keeps working in the main tree, and they never rebuild a shared `dist`.
@@ -53,7 +61,7 @@ QA and the reviewer each run in their **own git worktree**: launch them with `is
 Each round:
 1. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
    - If the report says `UI_OR_REALTIME: yes`, launch **`qa`** with the issue number and the SHA.
-   - Launch **`reviewer`** with the issue number and the SHA, plus the builder's `INPUT_SPACE` section verbatim unless it's `n/a`.
+   - Launch **`reviewer`** with the issue number and the SHA, plus the builder's `INPUT_SPACE` section verbatim unless it's `n/a`, and its `DECISIONS` verbatim unless `none`, with: "These are reversible defaults the run files as Decision: issues for the owner (see **Open decisions** in the next-task skill). Flag one only if it has no safe default or can't be undone."
    - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff).
    - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
 2. If QA is `PASS` and the reviewer is `APPROVE`:
@@ -73,6 +81,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 ## 4. Ship
 - If QA listed screenshots, have the builder copy the ones worth keeping into `docs/screenshots/` and commit them (`docs(qa): … (#<n>)`). Give it the source path and target name for each.
 - `git push -u origin HEAD`.
+- **File the decisions** once, from the builder's final report: for each `DECISIONS` item, `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. First check for an issue with exactly that title, open or closed, so a resumed run doesn't file it twice: `gh issue list --label factory --state all --limit 500 --json number,title --jq '.[] | select(.title == "Decision: <title>") | .number'`. If it prints a number, use that issue instead of filing. The body gives the options, the trade-off, the default #<n> ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR and the report (step 5). If a CI fix report later adds `DECISIONS` items, file the new ones the same way and add them to the PR body.
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
   - a summary
@@ -80,6 +89,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
   - the gate results
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
+  - **Decisions:** one line per `DECISIONS` item: the default shipped and its "Decision:" issue (`#<k>`). Omit the section if there were none
 - `gh pr checks --watch --fail-fast`. If CI fails, get the failing logs (`gh run view --log-failed`).
   - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot. All-on-screen FPS is usually 38 to 59 for the same code, and occasionally as low as 29 on a slow runner. Playwright already retries once on CI (`retries: 1`), so a failure means two slow samples on the same runner. First re-run the failed job once on a fresh runner (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
   - **Anything else:** send the logs to the builder, push its fix, and watch again.
@@ -104,7 +114,7 @@ Merging to `main` deploys to production (https://nook-dun-five.vercel.app).
 ## 5. Report
 First, remove this run's verifier worktrees. Claude Code creates each one at `.claude/worktrees/agent-<agent id>` and keeps it locked while the session lives. Remove **only the ones for agent ids you launched in this run**, using `git worktree remove -f -f .claude/worktrees/agent-<id>` (the double `-f` overrides the lock), then delete each one's branch (`git branch -D worktree-agent-<id>`, if it exists). Skip any id that has no worktree, since unchanged worktrees are removed automatically. Never remove other worktrees: they may belong to live agents in other sessions.
 
-Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed.
+Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed (follow-ups and "Decision:" issues, each with the default shipped).
 
 **Triage digest:** if 5 or more issues are labelled `factory:triage` (`gh issue list --label factory:triage --state open`), add a digest to the report. Give one line per issue: what it is in plain words, and your recommendation (promote with a priority, keep, or close). The user promotes them in batches. Don't change triage labels yourself.
 
@@ -139,18 +149,18 @@ Then stop. Under `/loop`, the next iteration picks up the next task with a fresh
 
 ## Blocked
 1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
-2. `gh issue comment <n>` stating exactly what's needed (a decision with options, a secret name, an account action, or unresolved findings) and what's done so far.
+2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far. If the builder's last report had `DECISIONS` and step 4 hasn't filed them yet, list them in this comment instead of filing them. If step 4 already filed them, link the filed "Decision:" issues.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
 4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.
 
 ## Lanes (`--lanes N`)
-Only when the run was started with `--lanes N` (N from 2 to 9; start with 2). Without it, the steps above are the whole procedure. A lanes run works on up to N issues at once, one **lane** each, and ends when every lane has shipped, awaits a human merge, or is blocked. Each lane follows steps 2 to 5 as written, except where this section says otherwise.
+Only when the run was started with `--lanes N` (N from 2 to 9; start with 2). Without it, the steps above are the whole procedure. A lanes run works on up to N issues at once, one **lane** each. A lane that closes while others are still open is refilled at once with a new pick (L5, #192), and the run ends when every lane has closed: shipped, awaiting a human merge or blocked, with nothing left for the picker to start beside the lanes still open. Each lane follows steps 2 to 5 as written, except where this section says otherwise.
 
 **Always:**
 - **The main checkout stays on `main`, clean.** Never check a task branch out there, and no builder works there. Run `git` for a lane with `git -C <its worktree>`, and `gh pr …` from its worktree.
 - **One lane, one of each:** an issue, a branch `t/<n>-<slug>`, a worktree at `.claude/lanes/<n>` (absolute path from the main checkout), a builder, and a status file `.claude/lanes/<n>.json`.
 - **Status file:** `{"issue", "branch", "worktree", "phase", "builder", "sha", "round", "ci_attempts", "pr", "started", "updated"}`. `phase` is one of `build`, `verify`, `ready-to-ship`, `shipping`, `merged`, `awaiting-human`, `blocked`, `parked`. Rewrite it at every change, so a crashed run can see where each lane stood.
-- **Log:** append one line per event to `.claude/lanes/lanes.log`: `<UTC ISO time> #<n> <event> <detail>`. Events: `run` (at the start: lanes, picked, overlapping, lost), `start` (resume or ready), `report` (builder report, SHA), `round <k>` (QA and review verdicts), `ci <attempt> pass|fail|rerun`, `update clean|conflict`, `merged <PR>`, `prod ok|broken`, `awaiting-human <PR>`, `blocked <reason>`, `port-clash <details>` (any report that names a port another run held), `checkout <details>` (any damage to a checkout: unknown dirt, a worktree in the wrong state), `closed`. The trial is judged from this file (see `docs/factory.md`).
+- **Log:** append one line per event to `.claude/lanes/lanes.log`: `<UTC ISO time> #<n> <event> <detail>`. Events: `run` (at the start: lanes, picked, overlapping, lost), `start` (resume or ready), `report` (builder report, SHA), `round <k>` (QA and review verdicts), `ci <attempt> pass|fail|rerun`, `update clean|conflict`, `merged <PR>`, `prod ok|broken`, `awaiting-human <PR>`, `blocked <reason>`, `refill` (after a lane closes: held, picked, overlapping, lost, skipped-lost) or `refill failed <why>`, `held-refused <lane> <picker message>` (a held issue the refill's picker refused; see L5), `port-clash <details>` (any report that names a port another run held), `checkout <details>` (any damage to a checkout: unknown dirt, a worktree in the wrong state), `closed`. The trial is judged from this file (see `docs/factory.md`).
 
 ### L1. Pick
 Run step 0. Then run `./factory/next.sh --lanes N` instead of step 1's `./factory/next.sh`:
@@ -172,9 +182,9 @@ A lane that passes step 3 joins the **ship queue** (`phase: ready-to-ship`), in 
 2. **Bring it up to date with `main`:** `git -C <worktree> fetch origin`, then `git -C <worktree> merge --no-edit origin/main`. Merge, never rebase: the branch may already be pushed (a resumed lane was pushed when it blocked or was parked), a merge needs no force push, and the PR is squash-merged anyway.
    - **Clean** (log `update clean`): go on. CI tests the merged branch.
    - **Conflict** (log `update conflict`): `git -C <worktree> merge --abort`, then send the builder: "merge origin/main into your branch, resolve the conflicts, run `pnpm check` and the affected e2e specs, commit and report". Then run one more round of step 3 on its new SHA, with the reviewer on the full diff (no BASE) and, for a UI or realtime lane, QA with `SCOPE: full`. It counts toward the lane's 3 rounds; if the lane has none left, it gets exactly one extra round for the conflict resolution. If that round doesn't pass, the lane is **Blocked**.
-3. Push and open the PR as step 4, from its worktree (`git -C <worktree> push -u origin HEAD`). Watch CI as step 4, logging each attempt.
+3. Push, file the decisions and open the PR as step 4, from its worktree (`git -C <worktree> push -u origin HEAD`). Watch CI as step 4, logging each attempt.
 4. **Factory changes wait for a human,** as step 4 (`git -C <worktree> diff --name-only origin/main...HEAD`). Such a lane ends `awaiting-human` with no merge and no production check, and the next lane ships.
-5. **Merge.** First `git -C <worktree> fetch origin`. If `origin/main` moved since item 2 (a human merged something), repeat item 2, push (`git -C <worktree> push`, a plain push), and wait for CI again; this isn't a failed attempt. Then `gh pr merge <pr> --squash`, **without** `--delete-branch` (the branch is checked out in the lane's worktree, so `gh` can't delete it). Remove `factory:in-progress` as step 4, then `git push origin --delete <branch>` and, in the main checkout, `git pull --ff-only`. Log `merged`.
+5. **Merge.** First `git -C <worktree> fetch origin`. If `origin/main` moved since item 2 (a human merged something), repeat item 2, push (`git -C <worktree> push`, a plain push), and wait for CI again; this isn't a failed attempt. Then `gh pr merge <pr> --squash`, **without** `--delete-branch` (the branch is checked out in the lane's worktree, so `gh` can't delete it), and set `phase: merged` at once (its issue is now closed, so a refill must not hold it, L5). Remove `factory:in-progress` as step 4, then `git push origin --delete <branch>` and, in the main checkout, `git pull --ff-only`. Log `merged`.
 6. **Verify production** as 4b, before the next lane ships, and log `prod`. If production is broken, stop shipping: follow 4b, and **park** every lane that hasn't shipped. Tell its builder to stop, push its branch from its worktree, comment its progress on the issue, keep `factory:in-progress` so the next run resumes it, and set `phase: parked`. Then end the loop.
 7. Close the lane (L5), and ship the next lane in the queue.
 
@@ -190,6 +200,11 @@ Once a lane is `merged`, `awaiting-human` or `blocked`:
 - Remove its worktree with `git worktree remove .claude/lanes/<n>`, **without** `--force`. If git refuses (uncommitted changes), leave it, and log and report it (`checkout` event). For a merged lane, then delete the local branch: `git branch -D <branch>`. Keep the branch of an `awaiting-human` or `blocked` lane; it has been pushed.
 - Never remove any other path: no other lane's worktree, nothing under `.claude/worktrees/` that another lane or session launched, and no `git worktree prune`.
 - Log `closed`, and delete its status file.
+- **Refill** (#192), unless production is broken (L3 item 6) or an earlier refill in this run failed: if any other lane is still open, fill the free lanes now, without waiting for the open ones. If none is, the run is over: go to L6.
+  1. **Run step 0 again, except taking the run lock** (this session already holds it): the clean check and `git pull --ff-only` on the main checkout (which never leaves `main`), then filing approved proposals. Why: the picker answers `preflight` while the tracker has rows to file (#173), so without filing the free lane would stay empty; filing only touches GitHub and the main checkout, which no lane uses, so it can't disturb the open lanes; and an approval gets filed as soon as in a single-lane run.
+  2. Run `./factory/next.sh --lanes N --holding <a,b,…>`, with the issue of every open lane whose phase is `build`, `verify`, `ready-to-ship` or `shipping`, going by phase alone. A `merged` lane (checking production) holds nothing: its issue is closed and its code is on `main` (L3 item 5 sets `merged` right after `gh pr merge`); if no open lane holds an issue, leave `--holding` out (so a lane checking production doesn't count toward N). The held issues take up their lanes and hold their areas: the picker never returns one, and never starts an issue overlapping one. It fills every free lane, including any an earlier refill left empty, and still resumes in-progress issues the run doesn't hold (a crashed earlier run's).
+  3. **Never resume an issue this run lost.** Skip any `resume` entry whose issue this run's `run` or `refill` lines list under `lost`: another picker won it (and may still be working on it), or its claim failed. Leave that lane free (it still holds its areas, since it's in progress), and don't touch its labels or comments. Log `refill` on the issue of the lane that closed, with `held`, the new lanes, `overlapping`, `lost` and `skipped-lost` (`picked none` when no lane opens). Then open a lane for each remaining entry (L2, which logs `start`). With `lanes` empty (or `empty` or `blocked`, which only a pick without `--holding` can answer), the free lanes stay closed until another lane closes and refills.
+  4. If a step-0 check fails, or the picker exits non-zero (an unreadable tracker, or a held issue no longer open and in progress) or answers `preflight` again: log `refill failed <why>`, report it, and don't refill again in this run. The open lanes carry on, and the run ends when they close. For a held issue the picker refused (someone closed it or removed its `factory:in-progress` mid-run), also log `held-refused` on that lane's issue, naming the lane and quoting the picker's message (not a `checkout` event: no checkout was damaged), and add it to the friction log, so the report and 5b show the cause, not just `refill failed`.
 
 ### L6. Report
-When every lane is closed (or parked), report one block per lane, as in step 5, then a line for the run: the lanes, the order they shipped in, and the wall time from the `run` line. The triage digest and **5b. Reflect** run once for the whole run, with friction from every lane, each item naming its lane's issue.
+When every lane is closed (or parked), report one block per lane, as in step 5, then a line for the run: the lanes, the refills (and any left empty), the order they shipped in, and the wall time from the `run` line. The triage digest and **5b. Reflect** run once for the whole run, with friction from every lane, each item naming its lane's issue.
