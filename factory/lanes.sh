@@ -22,6 +22,8 @@
 #                 "runs alone", "#N runs alone", "shares area:x with #N" or "shares an e2e
 #                 port block with #N") while a lane is still free: nothing of a lower priority
 #                 starts while it waits. Resumes come first as before, whatever their priority.
+#                 An entry whose reason names a pick that was then lost is dropped: it can
+#                 start on the next refill (the lower priorities stay unstarted this time).
 # Claims guard the moment of claiming only. Only one coordinator session may run the
 # factory in a checkout (scripts/run-lock.mjs enforces it), since a second one would resume
 # the first one's in-progress issues. Pickers can still race: a session on another machine,
@@ -151,5 +153,10 @@ pick_lanes() {
   jq -c --argjson lost "[$(IFS=,; echo "${lost[*]-}")]" '
     {status: "lanes",
      lanes: [.lanes[] | select(.status == "resume" or (.number as $n | $lost | index($n) | not))],
-     overlapping, lost: $lost} + (if .barrier then {waiting} else {} end)' <<<"$state"
+     overlapping, lost: $lost}
+    + if .barrier then
+        # A wait on a pick that was lost is over: that issue never started.
+        {waiting: [.waiting[] | select((.reason | capture("#(?<n>[0-9]+)").n // null) as $n
+                                       | $n == null or ($lost | index($n | tonumber) | not))]}
+      else {} end' <<<"$state"
 }

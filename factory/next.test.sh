@@ -19,7 +19,8 @@ cat > "$tmp/bin/gh" <<'GH'
 if [[ "$*" == *"--label factory:proposals"* ]]; then
   [[ -z "${FAKE_TRACKER_FAIL:-}" ]] || { echo 'HTTP 502' >&2; exit 1; }
   if [[ -f "$FAKE_TRACKER" ]]; then cat "$FAKE_TRACKER"; else echo '[]'; fi
-elif [[ "$1 $2" == "issue edit" ]]; then echo "$3" >> "$FAKE_STATE/claimed"
+elif [[ "$1 $2 $4" == "issue edit --add-label" ]]; then echo "$3" >> "$FAKE_STATE/claimed"
+elif [[ "$1 $2" == "issue edit" ]]; then :
 elif [[ "$1 $2" == "issue comment" ]]; then
   f="$FAKE_STATE/comments-$3.json"; [[ -f "$f" ]] || echo '[]' > "$f"
   id=$((1000 + $(cat "$FAKE_STATE"/comments-*.json | jq -s 'map(length) | add')))

@@ -1234,6 +1234,54 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     expect(got.waiting).toEqual([{ number: 4, priority: 'p1', reason: 'runs alone' }]);
   });
 
+  it.each([
+    ['its label fails', { 'edit:4': true }],
+    ['its claim comment fails', { 'comment:4': true }],
+  ])(
+    'a wait on a pick that is then lost (%s) is dropped from waiting; the barrier still holds',
+    async (_name, fail) => {
+      const dir = repo({
+        issues: [
+          { number: 3, labels: ['area:web', ip] },
+          { number: 4, labels: ['area:api'] },
+          { number: 6, labels: ['area:api'] },
+          { number: 8, labels: ['area:qa'] },
+          { number: 7, labels: ['area:perf', 'factory:p3'] },
+        ],
+        fail,
+      });
+      // #4 is picked and #8 fits, #6 waits on #4, the p3 is barred; then #4's claim fails.
+      expect(await refill(dir, 4, '3')).toEqual({
+        status: 'lanes',
+        lanes: [{ status: 'ready', number: 8, title: 't8', criteria: false }],
+        overlapping: [6],
+        lost: [4],
+        waiting: [],
+      });
+      expect(labelsOf(readState(dir), 7)).not.toContain(ip);
+    },
+  );
+
+  it('a wait on an issue that did start stays in waiting when another pick is lost', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:api'] },
+        { number: 5, labels: ['area:web'] },
+        { number: 8, labels: ['area:qa'] },
+        { number: 7, labels: ['area:perf', 'factory:p3'] },
+      ],
+      fail: { 'edit:8': true },
+    });
+    expect(await refill(dir, 4, '3')).toEqual({
+      status: 'lanes',
+      lanes: [{ status: 'ready', number: 4, title: 't4', criteria: false }],
+      overlapping: [5],
+      lost: [8],
+      waiting: [{ number: 5, priority: 'p2', reason: 'shares area:web with #3' }],
+    });
+  });
+
   it('a run whose higher-priority run-alone issue waits makes no lower-priority refill, and the next run starts it', async () => {
     const dir = repo({
       issues: [
