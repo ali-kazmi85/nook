@@ -15,11 +15,18 @@ interface Lane {
   criteria: boolean;
   inherited_from?: number;
 }
+interface Waiting {
+  number: number;
+  priority: string;
+  reason: string;
+}
 interface Lanes {
   status: 'lanes';
   lanes: Lane[];
   overlapping: number[];
   lost: number[];
+  /** Refills only (#276). */
+  waiting?: Waiting[];
 }
 
 let gh: Awaited<ReturnType<typeof startFakeGh>>;
@@ -850,15 +857,40 @@ function backlog(seed: number, { wip = true } = {}): Repo {
 }
 
 /** Could this issue start now, by the picker's rules (not in progress, nothing waiting)? */
+function depsOf(i: Issue): number[] {
+  return [...(/^\*\*Depends on:\*\*(.*)$/m.exec(i.body ?? '')?.[1] ?? '').matchAll(/#(\d+)/g)].map(
+    (m) => Number(m[1]),
+  );
+}
+
 function eligible(i: Issue): boolean {
-  const deps = [
-    ...(/^\*\*Depends on:\*\*(.*)$/m.exec(i.body ?? '')?.[1] ?? '').matchAll(/#(\d+)/g),
-  ].map((m) => Number(m[1]));
+  const deps = depsOf(i);
   return (
     !i.labels.some((l) =>
       [ip, 'factory:blocked', 'factory:triage', 'factory:needs-human-merge'].includes(l),
     ) && deps.every((d) => CLOSED.includes(d))
   );
+}
+
+/** An issue's own priority: factory:p1 1, factory:p3 3, otherwise 2. */
+const ownPriority = (i: Issue) =>
+  i.labels.includes('factory:p1') ? 1 : i.labels.includes('factory:p3') ? 3 : 2;
+
+/**
+ * Its effective priority among the open `issues`: the highest of its own and that of every
+ * open issue depending on it, directly or transitively; triage issues pass nothing down.
+ */
+function effective(issues: Issue[], i: Issue): number {
+  const nodes = issues.filter((x) => !x.labels.includes('factory:triage'));
+  const seen = new Set([i.number]);
+  const queue = [i.number];
+  for (let n = queue.shift(); n !== undefined; n = queue.shift())
+    for (const d of nodes)
+      if (!seen.has(d.number) && depsOf(d).includes(n)) {
+        seen.add(d.number);
+        queue.push(d.number);
+      }
+  return Math.min(...nodes.filter((x) => seen.has(x.number)).map(ownPriority));
 }
 
 /** Runs `check` for seeds 1..`count`, four at a time (each spawns two or three pickers). */
@@ -1052,14 +1084,14 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
       issues: held.map((number, i) => ({ number, labels: [`area:a${i}`, ip] })),
     });
     const got = await refill(dir, 9, held.join(','));
-    expect(got).toEqual({ status: 'lanes', lanes: [], overlapping: [], lost: [] });
+    expect(got).toEqual({ status: 'lanes', lanes: [], overlapping: [], lost: [], waiting: [] });
   });
 
   it('a lane that finishes gets a new issue that overlaps no held one, while the held issue is never resumed', async () => {
     const dir = repo({
       issues: [
         { number: 3, labels: ['area:web', ip] },
-        { number: 4, labels: ['area:web', 'factory:p1'] },
+        { number: 4, labels: ['area:web'] },
         { number: 5, labels: ['area:api'] },
         { number: 7, labels: ['area:qa'] },
       ],
@@ -1067,6 +1099,7 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     const got = await refill(dir, 2, '3');
     expect(numbers(got)).toEqual(['5']);
     expect(got.overlapping).toEqual([4]);
+    expect(got.waiting).toEqual([]);
     const s = readState(dir);
     expect(labelsOf(s, 5)).toContain(ip);
     expect(claimsOn(s, 5)[0]?.body).toMatch(
@@ -1142,6 +1175,10 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
       lanes: [],
       overlapping: [5, 7],
       lost: [],
+      waiting: [
+        { number: 5, priority: 'p2', reason: '#3 runs alone' },
+        { number: 7, priority: 'p2', reason: '#3 runs alone' },
+      ],
     });
     expect(writes(readState(dir))).toEqual([]);
   });
@@ -1150,15 +1187,74 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     const dir = repo({
       issues: [
         { number: 3, labels: ['area:web', ip] },
-        { number: 4, labels: ['area:factory', 'factory:p1'] },
+        { number: 4, labels: ['area:factory'] },
         { number: 6, labels: [] },
         { number: 1203, labels: ['area:api'] },
-        { number: 5, labels: ['area:api', 'factory:p3'] },
+        { number: 1301, labels: ['area:qa'] },
       ],
     });
     const got = await refill(dir, 2, '3');
-    expect(numbers(got)).toEqual(['5']);
+    expect(numbers(got)).toEqual(['1301']);
     expect(got.overlapping).toEqual([4, 6, 1203]);
+    expect(got.waiting).toEqual([]);
+  });
+
+  // The priority barrier (#276): a refill starts nothing of a lower priority while a
+  // higher-priority ready issue waits for an open lane.
+  it('a higher-priority issue that overlaps an open lane waits, and nothing of lower priority starts', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:web', 'factory:p1'] },
+        { number: 5, labels: ['area:api'] },
+        { number: 7, labels: ['area:qa', 'factory:p3'] },
+      ],
+    });
+    expect(await refill(dir, 3, '3')).toEqual({
+      status: 'lanes',
+      lanes: [],
+      overlapping: [4],
+      lost: [],
+      waiting: [{ number: 4, priority: 'p1', reason: 'shares area:web with #3' }],
+    });
+    expect(writes(readState(dir))).toEqual([]);
+  });
+
+  it('a waiting issue inherits its dependent\'s priority', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 9, labels: ['area:api', 'factory:p1'], body: '**Depends on:** #4' },
+        { number: 4, labels: ['area:factory', 'factory:p3'] },
+        { number: 5, labels: ['area:qa'] },
+      ],
+    });
+    const got = await refill(dir, 2, '3');
+    expect(got.lanes).toEqual([]);
+    expect(got.waiting).toEqual([{ number: 4, priority: 'p1', reason: 'runs alone' }]);
+  });
+
+  it('a run whose higher-priority run-alone issue waits makes no lower-priority refill, and the next run starts it', async () => {
+    const dir = repo({
+      issues: [
+        { number: 3, labels: ['area:web', ip] },
+        { number: 4, labels: ['area:factory'] },
+        { number: 5, labels: ['area:api', 'factory:p3'] },
+        { number: 7, labels: ['area:qa', 'factory:p3'] },
+      ],
+    });
+    // A lane of a 3-lane run closed while #3's lane is still open: the refill waits.
+    const refilled = await refill(dir, 3, '3');
+    expect(refilled.lanes).toEqual([]);
+    expect(refilled.waiting).toEqual([{ number: 4, priority: 'p2', reason: 'runs alone' }]);
+    expect(writes(readState(dir))).toEqual([]);
+    // #3's lane closes (merged): with no lane open, the run ends. The next run starts #4, alone.
+    const next = repo({ issues: readState(dir).issues.filter((i) => i.number !== 3) });
+    const run = await lanes(next, 3);
+    expect(numbers(run)).toEqual(['4']);
+    expect(run.overlapping).toEqual([5, 7]);
+    expect(run).not.toHaveProperty('waiting');
+    expect(labelsOf(readState(next), 4)).toContain(ip);
   });
 
   it('a held issue claimed by another picker is still ours: no claim, release or label change on it', async () => {
@@ -1294,10 +1390,11 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     return { issues, held, n };
   }
 
-  it(`200 seeds × 1–8 held × 2–9 lanes: a refill holds the run's other lanes, resumes only unheld issues, overlaps nothing and fills what it can`, async () => {
+  it(`200 seeds × 1–8 held × 2–9 lanes: a refill holds the run's other lanes, resumes only unheld issues, overlaps nothing and fills what it can above the priority barrier`, async () => {
     let filled = 0;
     let heldAlone = 0;
     let resumed = 0;
+    let barred = 0;
     await seeds(200, async (seed) => {
       const { issues, held, n } = midRun(3000 + seed);
       if (held.length === 0) return;
@@ -1335,14 +1432,37 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
         for (const h of taken)
           if (h !== p) expect(overlaps(p, h), `${why}: #${p.number} vs #${h.number}`).toBe(false);
       }
-      // A lane left free means every other startable issue overlaps something taken.
-      if (got.lanes.length < free)
-        for (const e of issues.filter(eligible))
-          if (!ready.includes(e))
-            expect(
-              taken.some((h) => overlaps(e, h)),
-              `${why}: #${e.number}`,
-            ).toBe(true);
+      // The priority barrier (#276). A lane left free means every other startable issue
+      // overlaps something taken, or ranks below the issues waiting: those all share one
+      // priority, are exactly the startable issues left at it, and no pick ranks below them.
+      const eff = (i: Issue) => effective(issues, i);
+      const waiting = got.waiting ?? [];
+      expect(got.waiting, why).toBeDefined();
+      if (got.lanes.length === free) expect(waiting, why).toEqual([]);
+      else {
+        const left = issues.filter((e) => eligible(e) && !ready.includes(e));
+        const barrier = waiting.length ? eff(issueOf(issues, only(waiting[0], 'w').number)) : 4;
+        for (const w of waiting) {
+          expect(w.priority, why).toBe(`p${barrier}`);
+          expect(w.reason, why).toMatch(/^(runs alone|#\d+ runs alone|shares (area:\S+|an e2e port block) with #\d+)$/);
+        }
+        for (const p of ready) expect(eff(p), why).toBeLessThanOrEqual(barrier);
+        for (const e of left.filter((x) => eff(x) <= barrier))
+          expect(
+            taken.some((h) => overlaps(e, h)),
+            `${why}: #${e.number}`,
+          ).toBe(true);
+        expect(
+          waiting.map((w) => w.number).sort((x, y) => x - y),
+          why,
+        ).toEqual(
+          left
+            .filter((x) => eff(x) === barrier)
+            .map((x) => x.number)
+            .sort((x, y) => x - y),
+        );
+        if (left.some((x) => eff(x) > barrier && !taken.some((h) => overlaps(x, h)))) barred++;
+      }
       // Only the ready picks changed: the label and one claim each; held issues untouched.
       const s = readState(dir);
       for (const i of issues) {
@@ -1356,6 +1476,8 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     expect(filled).toBeGreaterThanOrEqual(20);
     expect(resumed).toBeGreaterThanOrEqual(20);
     expect(heldAlone).toBeGreaterThanOrEqual(10);
+    // …and refills where the barrier held back an issue that would have fitted.
+    expect(barred).toBeGreaterThanOrEqual(10);
   });
 
   it('20 seeds: a refill racing a whole-run picker never holds one issue twice or overlapping issues', async () => {

@@ -1,7 +1,7 @@
 # The lane picker: sourced by factory/next.sh for `--lanes N` with N from 2 to 9, after the
 # preflight and once $open_json, $closed, $here, $settle and label_times are set. Prints one JSON line:
 #   {"status":"empty"} or {"status":"blocked","open":[…]}, as next.sh; or
-#   {"status":"lanes","lanes":[…],"overlapping":[…],"lost":[…]}
+#   {"status":"lanes","lanes":[…],"overlapping":[…],"lost":[…]}, plus "waiting":[…] on a refill
 # A refill (`--holding A,B,…`, #192) picks for a run whose live lanes still hold issues A, B, …:
 # those fill that many of the N lanes, hold their areas and never come back as resume. Each
 # must be open and in progress; otherwise it fails (exit 1) before claiming anything.
@@ -16,6 +16,12 @@
 #   lost        - ready issues picked but given up: another picker claimed the same issue
 #                 first, or an overlapping one at the same time, or a claim step failed
 #                 (stderr says which)
+#   waiting     - refills only (#276): [{"number","priority","reason"},…], the ready issues
+#                 that left the free lanes idle. A refill fills lanes one effective priority
+#                 at a time, and stops at the first priority where an issue overlaps (reason:
+#                 "runs alone", "#N runs alone", "shares area:x with #N" or "shares an e2e
+#                 port block with #N") while a lane is still free: nothing of a lower priority
+#                 starts while it waits. Resumes come first as before, whatever their priority.
 # Claims guard the moment of claiming only. Only one coordinator session may run the
 # factory in a checkout (scripts/run-lock.mjs enforces it), since a second one would resume
 # the first one's in-progress issues. Pickers can still race: a session on another machine,
@@ -97,8 +103,9 @@ pick_lanes() {
   fi
   # Fill free lanes one effective priority at a time, reading label times only for a tie
   # under an explicit label that still has lanes to fill (as next.sh does for one lane).
+  # On a refill, a priority with an issue waiting (take, lanes.jq) ends the filling.
   for eff in 1 2 3; do
-    jq -e --argjson e "$eff" '(.lanes | length) < .want and any(.ready[]; .eff == $e)' <<<"$state" >/dev/null || continue
+    jq -e --argjson e "$eff" '(.lanes | length) < .want and .waiting == [] and any(.ready[]; .eff == $e)' <<<"$state" >/dev/null || continue
     times='{}'
     if ((eff != 2)) && jq -e --argjson e "$eff" '[.ready[] | select(.eff == $e)] | length > 1' <<<"$state" >/dev/null; then
       times=$(label_times "factory:p$eff" $(jq -r --argjson e "$eff" '[.ready[] | select(.eff == $e) | .sources[]] | unique | .[]' <<<"$state"))
@@ -144,5 +151,5 @@ pick_lanes() {
   jq -c --argjson lost "[$(IFS=,; echo "${lost[*]-}")]" '
     {status: "lanes",
      lanes: [.lanes[] | select(.status == "resume" or (.number as $n | $lost | index($n) | not))],
-     overlapping, lost: $lost}' <<<"$state"
+     overlapping, lost: $lost} + (if .barrier then {waiting} else {} end)' <<<"$state"
 }
