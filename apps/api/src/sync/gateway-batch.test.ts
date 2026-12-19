@@ -325,19 +325,38 @@ describe('gateway storing queued updates together (#141)', () => {
     expect(total(store)).toBe(MAX_BATCH_UPDATES + 44);
   });
 
+  /**
+   * A log sink that throws on every report about the second batch (the first full one,
+   * taken with updates left behind): its doc_updates, then the update_fail about them.
+   */
+  const failingReports =
+    (store: MemoryStore): GatewayOptions['log'] =>
+    (event) => {
+      const report = event.event === 'doc_update' || event.event === 'update_fail';
+      if (report && store.appends.length === 2) throw new Error('log sink broke');
+    };
+
   it('keeps draining an inbox over the limits when a log sink throws on every report of a batch', async () => {
     const store = new HeldStore();
-    // Reports of the first batch fail: its doc_update, then the update_fail about it.
-    const log: GatewayOptions['log'] = (event) => {
-      const report = event.event === 'doc_update' || event.event === 'update_fail';
-      if (report && store.appends.length === 1) throw new Error('log sink broke');
-    };
-    const { raw, b } = await overflow(writerUpdates(MAX_BATCH_UPDATES + 44), store, log);
+    const updates = writerUpdates(MAX_BATCH_UPDATES + 44);
+    const { raw, b } = await overflow(updates, store, failingReports(store));
 
     store.release();
     // The failed report closes the sender; the room is released once the inbox drained.
     await raw.closed;
     await b.until(() => noteTexts(b.doc).length === MAX_BATCH_UPDATES + 44, 3_000);
+    expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
+  });
+
+  it('a closing gateway waits for the updates a failed report left in the inbox', async () => {
+    const store = new HeldStore();
+    const updates = writerUpdates(MAX_BATCH_UPDATES + 44);
+    const { server } = await overflow(updates, store, failingReports(store));
+    const closing = server.close();
+    await settle();
+
+    store.release();
+    await closing;
     expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
   });
 
@@ -367,14 +386,23 @@ describe('gateway storing queued updates together (#141)', () => {
     expect(store.appends).toEqual([1, 1, 1]);
   });
 
-  it('keeps storing after a log sink throws on a batch flushed before a rejected update', async () => {
+  /**
+   * One update in flight, then `before-bad` and a rejected update in one batch, so
+   * `before-bad` is flushed before the reload. Reports in `failing` throw while the
+   * batch is handled: the flush's doc_update, and the update_fail about it.
+   */
+  async function flushWithFailingLog(failing: string[]) {
     const store = new HeldStore();
     const board = store.addBoard('room');
-    let doc_updates = 0;
+    const seen = new Map<string, number>();
     let throwing = false;
     const url = await instance(store, {
       log: (event) => {
-        if (throwing && event.event === 'doc_update' && ++doc_updates === 2) {
+        const name = String(event.event);
+        seen.set(name, (seen.get(name) ?? 0) + 1);
+        // The flush's doc_update is the second while throwing; the first is the one in flight.
+        const nth = name === 'doc_update' ? 2 : 1;
+        if (throwing && failing.includes(name) && seen.get(name) === nth) {
           throw new Error('log sink broke');
         }
       },
@@ -389,19 +417,31 @@ describe('gateway storing queued updates together (#141)', () => {
     await settle();
     rogue.doc.getMap('evil').set('x', 1);
     await settle();
+    seen.clear();
     throwing = true;
 
     store.release();
     await rogue.until(() => rogue.closes.length > 0, 2_000);
-    await vi.waitFor(() => expect(doc_updates).toBeGreaterThan(1));
+    await vi.waitFor(() => expect(seen.get('doc_update')).toBeGreaterThan(1));
+    await settle();
     throwing = false;
     addNote(b.doc, 'later');
-
     await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toContain('later'), {
       timeout: 2_000,
     });
     expect(noteTexts(store.docOf(board.id))).toEqual(['before-bad', 'in flight', 'later', 'seed']);
     expect(b.closes).toEqual([]);
+    return { a };
+  }
+
+  it('closes the sender whose stored update a log sink failed to report, and keeps storing', async () => {
+    const { a } = await flushWithFailingLog(['doc_update']);
+    await a.until(() => a.closes.length > 0, 2_000);
+    expect(a.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
+  });
+
+  it('keeps storing when a log sink fails both reports of a flush before a reload', async () => {
+    await flushWithFailingLog(['doc_update', 'update_fail']);
   });
 });
 
