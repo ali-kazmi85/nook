@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { expect, test, type Page } from '@playwright/test';
+import { RestartableApi } from './acceptance/restartableApi';
 import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
 
 /**
@@ -95,6 +96,33 @@ test('a page on another site cannot open a board socket; the app on its own orig
 
   await page.goto('/');
   expect(await openSocket(page, socketUrl.href)).toBe('open');
+});
+
+test("the API logs the foreign page's refused socket as ws_origin_refused", async ({ page }) => {
+  // An API of the test's own, so its log can be read; the page connects to it directly.
+  const api = await RestartableApi.start();
+  try {
+    const slug = await createBoard();
+    await page.route(`${FOREIGN}/**`, (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>other site</title>' }),
+    );
+    await page.goto(`${FOREIGN}/`);
+    const url = `ws://127.0.0.1:${api.port}/api/sync/${slug}`;
+    expect(await openSocket(page, url)).toBe('refused');
+    await expect
+      .poll(() => api.events().filter((event) => event.event === 'ws_origin_refused'))
+      .toEqual([
+        {
+          event: 'ws_origin_refused',
+          instance: expect.any(String),
+          reason: 'not_allowed',
+          scheme: 'http',
+          host: 'foreign-site.test',
+        },
+      ]);
+  } finally {
+    await api.stop();
+  }
 });
 
 test('the board goes Live from its own origin', async ({ page }) => {

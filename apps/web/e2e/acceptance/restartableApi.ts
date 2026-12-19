@@ -87,6 +87,18 @@ export class RestartableApi {
     throw new Error(`the API did not start:\n${this.output}`);
   }
 
+  /** The structured log events the server printed since it last started, oldest first. */
+  events(): Record<string, unknown>[] {
+    return this.output.split('\n').flatMap((line) => {
+      if (!line.startsWith('{')) return [];
+      try {
+        return [JSON.parse(line) as Record<string, unknown>];
+      } catch {
+        return [];
+      }
+    });
+  }
+
   /** Stops the server (SIGTERM, then SIGKILL after `STOP_MS`) and waits until it has exited. */
   async stop(): Promise<void> {
     if (this.process) await stopChild(this.process, { timeoutMs: STOP_MS });
