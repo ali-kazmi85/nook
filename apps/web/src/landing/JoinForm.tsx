@@ -2,6 +2,7 @@ import { ArrowRight, LockOpen } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { normalizeBoardName } from '@nook/shared';
 import { resolveBoard } from '@/api/boards';
+import { handOffBoard } from '@/api/boardHandoff';
 import { Button } from '@/components/Button';
 import { TextInput } from '@/components/TextInput';
 import { useToast } from '@/components/toaster';
@@ -47,6 +48,7 @@ export function JoinForm() {
       const result = await resolveBoard(validation.boardName, controller.signal);
       if (result.ok) {
         saveDisplayName(validation.displayName);
+        handOffBoard(result.board);
         navigate(boardPath(result.board.slug));
         return;
       }
