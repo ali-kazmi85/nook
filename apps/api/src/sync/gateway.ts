@@ -19,6 +19,7 @@ import {
 } from '../rate-limit';
 import type { Bus } from './bus';
 import { BUS_SUBSCRIBE_RETRY, type BusRetry } from './bus-link';
+import { refuseOrigin, SAME_ORIGIN_ONLY, type OriginPolicy } from './origin';
 import { Room, type GatewayLog } from './room';
 import type { SocketSlots } from './socket-slots';
 import type { BoardRef, BoardStore } from './store';
@@ -105,6 +106,8 @@ export interface GatewayOptions {
   socketSlots?: SocketSlots | null;
   /** Take the client IP from `x-forwarded-for`. Only behind a proxy that sets it (Vercel). */
   trustProxy?: boolean;
+  /** Browser origins allowed besides the request's own host (ADR-013). */
+  originPolicy?: OriginPolicy;
   instanceId?: string;
   rotateAfterMs?: number;
   maxMessageBytes?: number;
@@ -187,6 +190,7 @@ export function createSyncGateway({
   maxSocketsPerIp = MAX_SOCKETS_PER_IP,
   socketSlots = null,
   trustProxy = false,
+  originPolicy = SAME_ORIGIN_ONLY,
   instanceId = randomUUID().slice(0, 8),
   rotateAfterMs = DEFAULT_ROTATE_AFTER_MS,
   maxMessageBytes = MAX_MESSAGE_BYTES,
@@ -319,6 +323,13 @@ export function createSyncGateway({
     req: IncomingMessage,
     socket: Duplex,
   ): Promise<{ board: BoardRef; ip: string } | null> {
+    // First, so an upgrade from another site spends none of the visitor's limits (#149).
+    const refusal = refuseOrigin(req.headers, originPolicy, trustProxy);
+    if (refusal) {
+      log({ event: 'ws_origin_refused', instance: instanceId, ...refusal });
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return null;
+    }
     const slug = parseSyncSlug(req.url);
     if (!slug) {
       rejectUpgrade(socket, 400, 'Bad Request');
