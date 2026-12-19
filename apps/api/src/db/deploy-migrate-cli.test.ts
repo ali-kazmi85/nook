@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { CHILD_TEST_TIMEOUT_MS, runNode } from '../test/run-node';
-import { testDatabaseUrl } from './test-database';
+import pg from 'pg';
+import { MIGRATION_DDL_LOCK_TIMEOUT_MS } from './migrate';
+import {
+  appliedMigrations,
+  holdSnapshotsTableLock,
+  migrateToInit,
+  previousGenerationColumns,
+  testDatabaseUrl,
+  withFreshDatabase,
+} from './test-database';
 
 const databaseUrl = testDatabaseUrl();
 
@@ -66,4 +75,41 @@ describe('db:migrate:deploy (build step)', { timeout: CHILD_TEST_TIMEOUT_MS }, (
     expect(result.stdout).toContain('db migrations: migrating preview database at localhost');
     expect(result.stdout).toContain('db migrations: applied (node-postgres)');
   });
+  it.skipIf(!databaseUrl)(
+    'fails the build within the DDL lock timeout when an app transaction blocks a migration (#51)',
+    async () => {
+      await withFreshDatabase(databaseUrl as string, async (url) => {
+        const client = new pg.Client({ connectionString: url });
+        await client.connect();
+        try {
+          await migrateToInit(client);
+          const blocker = await holdSnapshotsTableLock(url);
+          let result;
+          const started = performance.now();
+          try {
+            result = await runDeployMigrate({
+              VERCEL: '1',
+              VERCEL_ENV: 'preview',
+              DATABASE_URL_UNPOOLED: url,
+            });
+          } finally {
+            await blocker.end();
+          }
+          const elapsed = performance.now() - started;
+          expect(result).toMatchObject({ code: 1, signal: null });
+          expect(elapsed).toBeGreaterThanOrEqual(MIGRATION_DDL_LOCK_TIMEOUT_MS);
+          expect(result.stdout).not.toContain('applied');
+          expect(result.stderr.trim()).toBe(
+            `db migrations: failed at localhost: a migration waited over ${MIGRATION_DDL_LOCK_TIMEOUT_MS} ms for a table lock another session holds; rolled back, no migration applied`,
+          );
+          const { password } = new URL(url);
+          expect(`${result.stdout}${result.stderr}`).not.toContain(`:${password}@`);
+          expect(await appliedMigrations(url)).toBe(1);
+          expect(await previousGenerationColumns(client)).toEqual([]);
+        } finally {
+          await client.end();
+        }
+      });
+    },
+  );
 });
