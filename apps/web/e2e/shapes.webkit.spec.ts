@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { deferReactWork } from './lateEffects';
 import { click, drag, objects, onBoard, openBoard } from './selectionBoard';
 
 /**
@@ -54,4 +55,17 @@ test('a dragged shape takes a label, then becomes a dashed ellipse (WebKit)', as
   await expect
     .poll(() => objects(page))
     .toMatchObject([{ type: 'ellipse', dashed: true, text: 'A label long enough to wrap' }]);
+});
+
+test('a shortcut the moment the rail shows reaches the tools, even when effects run late (WebKit)', async ({
+  page,
+}) => {
+  await deferReactWork(page);
+  await openBoard(page, 'shapes');
+  await page.keyboard.press('r');
+  await drag(page, [300, 200], [510, 276]);
+  await expect.poll(() => objects(page)).toMatchObject([{ type: 'rect', w: 210, h: 76 }]);
+  const at = await onBoard(page, 405, 238);
+  await page.mouse.dblclick(at.x, at.y);
+  await expect(page.getByRole('textbox', { name: 'Shape label' })).toBeFocused();
 });

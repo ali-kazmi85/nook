@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
+import { deferReactWork } from './lateEffects';
 import { objectPixel } from './objectLayers';
 import { click, drag, objects, onBoard, openBoard, seed, selection } from './selectionBoard';
 
@@ -165,6 +166,19 @@ test('the toolbar switches a shape to an ellipse and back, and toggles dashed', 
   await ellipse.click();
   await toolbarButton(page, 'Dashed').click();
   await expect.poll(() => objects(page)).toMatchObject([{ type: 'rect', dashed: false }]);
+});
+
+test('a shortcut the moment the rail shows reaches the tools, even when effects run late', async ({
+  page,
+}) => {
+  await deferReactWork(page);
+  await openBoard(page, 'shapes');
+  await page.keyboard.press('r');
+  await drag(page, [300, 200], [510, 276]);
+  await expect.poll(() => objects(page)).toMatchObject([{ type: 'rect', w: 210, h: 76 }]);
+  const at = await onBoard(page, 405, 238);
+  await page.mouse.dblclick(at.x, at.y);
+  await expect(labelEditor(page)).toBeFocused();
 });
 
 test('double-clicking a shape edits its centred label', async ({ page }) => {
