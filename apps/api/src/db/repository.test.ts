@@ -13,6 +13,7 @@ import {
 import { createDb, type DbHandle } from './client';
 import {
   appendUpdate,
+  appendUpdates,
   compact,
   createBoardIfAbsent,
   getBoardBySlug,
@@ -456,6 +457,60 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
 
     expect(waiting).toMatch(/^select .* for update$/i);
     expect(result).toBeGreaterThan(0);
+  });
+
+  it('appendUpdates waits for the board row lock (ADR-004, #141)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('batch-lock'), 'Lock');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+
+    const { waiting, result } = await waiterOnRowLock(board.id, () =>
+      appendUpdates(handle.db, board.id, updates),
+    );
+
+    expect(waiting).toMatch(/^select .* for update$/i);
+    expect(result).toHaveLength(updates.length);
+  });
+
+  it('appendUpdates stores one row per update in one go, and moves last_seq to the last (#141)', async () => {
+    const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('batch'), 'Batch');
+    const { doc, updates } = recordingDoc();
+    editBoard(doc);
+    await handle.db
+      .update(boards)
+      .set({ updatedAt: new Date(Date.now() - 86_400_000) })
+      .where(eq(boards.id, board.id));
+    const before = Date.now() - 60_000;
+
+    const seqs = await appendUpdates(handle.db, board.id, updates, 'instance-a');
+
+    expect(seqs).toHaveLength(updates.length);
+    expect(seqs).toEqual([...seqs].sort((x, y) => x - y));
+    const stored = await handle.db
+      .select()
+      .from(boardUpdates)
+      .where(eq(boardUpdates.boardId, board.id))
+      .orderBy(boardUpdates.seq);
+    expect(stored.map((row) => row.seq)).toEqual(seqs);
+    expect(stored.map((row) => Buffer.from(row.update))).toEqual(
+      updates.map((u) => Buffer.from(u)),
+    );
+    expect(stored.every((row) => row.origin === 'instance-a')).toBe(true);
+    const after = (await getBoardBySlug(handle.db, board.slug)) as typeof board;
+    expect(after.lastSeq).toBe(seqs.at(-1));
+    expect(after.updatedAt.getTime()).toBeGreaterThan(before);
+    const state = await loadBoardState(handle.db, board.id);
+    expect(state.tail).toBe(updates.length);
+    expect(contentOf(docFrom(state.update))).toEqual(contentOf(doc));
+    // Compaction folds each of them as a row of its own (ADR-004).
+    expect((await compact(handle.db, board.id)).rows).toBe(updates.length);
+  });
+
+  it('appendUpdates refuses a board that does not exist (#141)', async () => {
+    const missing = randomUUID();
+    await expect(appendUpdates(handle.db, missing, [new Uint8Array([0, 0])])).rejects.toThrow(
+      `board ${missing} not found`,
+    );
   });
 
   it('compact waits for the board row lock (ADR-004)', async () => {

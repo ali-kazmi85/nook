@@ -76,6 +76,23 @@ export async function appendUpdate(
   update: Uint8Array,
   origin: string | null = null,
 ): Promise<number> {
+  const [seq] = await appendUpdates(db, boardId, [update], origin);
+  if (seq === undefined) throw new Error('insert into board_updates returned no row');
+  return seq;
+}
+
+/**
+ * Appends one or more Yjs updates in one transaction, one row each, and returns their
+ * seqs in ascending order. Under the board row lock, like {@link appendUpdate}. The gateway
+ * stores the updates that queued up behind an append this way (#141), so a board's
+ * throughput isn't one update per transaction.
+ */
+export async function appendUpdates(
+  db: Db,
+  boardId: string,
+  updates: readonly Uint8Array[],
+  origin: string | null = null,
+): Promise<number[]> {
   return db.transaction(async (tx) => {
     const locked = await tx
       .select({ id: boards.id })
@@ -83,16 +100,20 @@ export async function appendUpdate(
       .where(eq(boards.id, boardId))
       .for('update');
     if (locked.length === 0) throw new Error(`board ${boardId} not found`);
-    const [row] = await tx
+    const rows = await tx
       .insert(boardUpdates)
-      .values({ boardId, update, origin })
+      .values(updates.map((update) => ({ boardId, update, origin })))
       .returning({ seq: boardUpdates.seq });
-    if (!row) throw new Error('insert into board_updates returned no row');
+    const seqs = rows.map((row) => row.seq).sort((x, y) => x - y);
+    const last = seqs.at(-1);
+    if (last === undefined || seqs.length !== updates.length) {
+      throw new Error('insert into board_updates returned too few rows');
+    }
     await tx
       .update(boards)
-      .set({ lastSeq: row.seq, updatedAt: sql`now()` })
+      .set({ lastSeq: last, updatedAt: sql`now()` })
       .where(eq(boards.id, boardId));
-    return row.seq;
+    return seqs;
   });
 }
 
