@@ -3,6 +3,7 @@ import { ChunkErrorBoundary } from '@/ChunkErrorBoundary';
 import { loadChunk } from '@/chunkReload';
 import { LandingPage } from '@/landing/LandingPage';
 import { replacePath, resolveLocation, usePathname } from '@/router';
+import { StyleGuidePage } from '@/styleguide/route';
 import styles from './App.module.css';
 
 // The board pulls in Konva and Yjs; the landing page shouldn't download them.
@@ -33,6 +34,15 @@ export function App() {
       <ChunkErrorBoundary>
         <Suspense fallback={<BoardFallback />}>
           <BoardPage key={route.slug} slug={route.slug} />
+        </Suspense>
+      </ChunkErrorBoundary>
+    );
+  }
+  if (route.name === 'styleguide' && StyleGuidePage) {
+    return (
+      <ChunkErrorBoundary>
+        <Suspense>
+          <StyleGuidePage />
         </Suspense>
       </ChunkErrorBoundary>
     );

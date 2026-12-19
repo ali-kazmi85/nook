@@ -1,12 +1,16 @@
 import { useSyncExternalStore } from 'react';
 import { normalizeBoardName } from '@nook/shared';
+import { STYLEGUIDE_ENABLED } from '@/styleguide/route';
 
-export type Route = { name: 'landing' } | { name: 'board'; slug: string };
+export type Route = { name: 'landing' } | { name: 'board'; slug: string } | { name: 'styleguide' };
+
+/** The dev-only style guide's path (#2). Not under `/b/`, so no board name reaches it. */
+const STYLEGUIDE_PATH = '/_styleguide';
 
 const BOARD_PATH = /^\/b\/([^/]+)\/?$/;
 
 /** Maps a pathname to a route (ADR client architecture: `/` landing, `/b/:slug` board). */
-export function matchRoute(pathname: string): Route {
+export function matchRoute(pathname: string): Exclude<Route, { name: 'styleguide' }> {
   const match = BOARD_PATH.exec(pathname);
   if (!match?.[1]) return { name: 'landing' };
   try {
@@ -30,8 +34,13 @@ export interface ResolvedLocation {
  * Resolves a pathname to the route to render and its canonical path. A board path
  * whose slug isn't normalized (`/b/Design-Sync`) points at the normalized board
  * (ADR-006). Paths that aren't a route, including unusable board names, go to `/`.
+ * `/_styleguide` is a route only where the style guide is enabled; production builds
+ * drop this check and send it to `/` like any other unknown path.
  */
 export function resolveLocation(pathname: string): ResolvedLocation {
+  if (STYLEGUIDE_ENABLED && pathname === STYLEGUIDE_PATH) {
+    return { route: { name: 'styleguide' }, redirect: null };
+  }
   const route = matchRoute(pathname);
   if (route.name === 'board') {
     const name = normalizeBoardName(route.slug);
