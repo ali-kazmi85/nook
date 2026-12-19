@@ -124,6 +124,28 @@ describe('BoardDocSession', () => {
       close();
     });
 
+    it('hands on the predecessor of an attachment that is still pending, or failed', async () => {
+      const first: DocAttachment = { destroy: vi.fn() };
+      const attach = vi
+        .fn<AttachToDoc<DocAttachment>>()
+        .mockResolvedValueOnce(first)
+        .mockImplementationOnce(() => new Promise(() => undefined))
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue(null);
+      const session = new BoardDocSession(attach);
+      const close = session.subscribe(() => undefined);
+      await flush();
+      session.replace(new Y.Doc());
+      // The second attach never opens (blocked): the third still replaces the first.
+      session.replace(new Y.Doc());
+      expect(attach.mock.calls[2]?.[1]?.previous).toBe(first);
+      // The third fails: the fourth still replaces the first.
+      await flush();
+      session.replace(new Y.Doc());
+      expect(attach.mock.calls[3]?.[1]?.previous).toBe(first);
+      close();
+    });
+
     it('destroys a doc handed over after the board closed', () => {
       const attach = vi.fn(async () => null);
       const session = new BoardDocSession(attach);

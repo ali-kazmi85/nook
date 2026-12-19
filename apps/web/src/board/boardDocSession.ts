@@ -30,6 +30,8 @@ function boardDocFor(doc: Y.Doc): BoardDoc {
 /** A doc attached: what it is attached to so far, and what closes it all. */
 interface Attached<A> {
   attachment(): A | null;
+  /** What this attachment was to replace, if it replaces one. */
+  replacing: { previous: A | null } | undefined;
   close(): void;
 }
 
@@ -74,7 +76,9 @@ export class BoardDocSession<A extends DocAttachment> {
       doc.destroy();
       return;
     }
-    const previous = open.attached.attachment();
+    // An attachment still pending, or that failed, never replaced its own predecessor:
+    // this one must, or what that held could come back on a reload.
+    const previous = open.attached.attachment() ?? open.attached.replacing?.previous ?? null;
     open.attached.close();
     this.current = boardDocFor(doc);
     open.attached = this.attachTo(this.current, { previous });
@@ -95,6 +99,7 @@ export class BoardDocSession<A extends DocAttachment> {
     );
     return {
       attachment: () => attachment,
+      replacing,
       close: () => {
         open = false;
         attachment?.destroy();
