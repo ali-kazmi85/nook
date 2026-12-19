@@ -36,7 +36,7 @@ Launch the `builder` subagent (a **new** instance every task) with: the issue nu
 
 Act on its report:
 - `STATUS: BLOCKED` on an open product decision whose `BLOCKED_REASON` names a reversible option with a safe default (see **Open decisions** below), and every decision it lists is reversible → send it back once: "ship with that default and report it under `DECISIONS`". If it still reports `BLOCKED`, or the reason is anything else → go to **Blocked** with its `BLOCKED_REASON`.
-- `STATUS: DONE` but a gate isn't `pass` (or e2e is `not run` without a good reason) → send it back once: "gates must pass". Still failing → **Blocked**.
+- `STATUS: DONE` but a gate isn't `pass` (or e2e is `not run` without a good reason), or this first report's e2e pass isn't a `full` run → send it back once: "gates must pass, with one full `pnpm test:e2e` run before the first report". Still failing → **Blocked**. Fix reports later run only the affected specs (`affected: …`); CI runs the full suite again (step 4).
 - `STATUS: DONE` but the criteria weren't written down first → send it back once: "report against the written criteria". Still not → **Blocked**. Check:
   - `CRITERIA_SOURCE` is `issue` only if the issue body really has an acceptance-criteria section. Otherwise it's the URL of a `## Proposed acceptance criteria` comment.
   - `CRITERIA` match the criteria at that source one for one.
@@ -60,13 +60,13 @@ QA and the reviewer each run in their **own git worktree**: launch them with `is
 
 Each round:
 1. Launch them in parallel. They're independent: they don't edit code, and they have no stake in it.
-   - If the report says `UI_OR_REALTIME: yes`, launch **`qa`** with the issue number and the SHA.
+   - If the report says `UI_OR_REALTIME: yes`, launch **`qa`** with the issue number, the SHA and the builder's `CRITERIA` table (its tests name the specs QA starts from).
    - Launch **`reviewer`** with the issue number and the SHA, plus the builder's `INPUT_SPACE` section verbatim unless it's `n/a`, and its `DECISIONS` verbatim unless `none`, with: "These are reversible defaults the run files as Decision: issues for the owner (see **Open decisions** in the next-task skill). Flag one only if it has no safe default or can't be undone."
-   - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff).
+   - **Round 1:** QA gets `SCOPE: full`, and the reviewer gets no BASE (full diff). `SCOPE: full` means every criterion, not the full e2e suite: QA runs only the affected specs (qa.md), and lists them in `E2E_SPECS`.
    - **Rounds 2 and later:** delta-scope both. QA gets `SCOPE: delta`, the criteria that failed, and the areas the fix touched (from the builder's report). The reviewer gets `BASE: <SHA it last reviewed>` and its previous findings verbatim.
 2. If QA is `PASS` and the reviewer is `APPROVE`:
    - If that QA was `SCOPE: full`, or the task has no QA, go to step 4.
-   - If it was `SCOPE: delta`, run one more QA with `SCOPE: full` on the **same SHA**, with no reviewer. If it passes, go to step 4. If it fails, route its findings (step 3); that counts as a round, so after round 3 it leads to **Blocked**. This way the shipped SHA has always had a full QA.
+   - If it was `SCOPE: delta`, run one more QA with `SCOPE: full` on the **same SHA**, with no reviewer. If it passes, go to step 4. If it fails, route its findings (step 3); that counts as a round, so after round 3 it leads to **Blocked**. This way the shipped SHA has always had a full-scope QA. The full e2e suite on that SHA (merged with `main`) is CI's, the gate in step 4.
 3. Otherwise, route findings to the builder (via **SendMessage** to the saved builder id) as soon as each report arrives. Don't wait for the other verifier: its worktree is pinned to the round's SHA, so the builder can work in parallel.
    - Send the QA `BUGS` and failed criteria, and the reviewer's `MUST-FIX` items, verbatim.
    - Add any `SHOULD-FIX` items you judge cheap and in scope.
@@ -90,7 +90,7 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
   - **Decisions:** one line per `DECISIONS` item: the default shipped and its "Decision:" issue (`#<k>`). Omit the section if there were none
-- `gh pr checks --watch --fail-fast`. If CI fails, get the failing logs (`gh run view --log-failed`).
+- `gh pr checks --watch --fail-fast`. CI runs the full e2e suite, the only full run after the builder's first report (QA runs affected specs only), so it stays the gate: no merge until CI passes. If CI fails, get the failing logs (`gh run view --log-failed`).
   - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot. All-on-screen FPS is usually 38 to 59 for the same code, and occasionally as low as 29 on a slow runner. Playwright already retries once on CI (`retries: 1`), so a failure means two slow samples on the same runner. First re-run the failed job once on a fresh runner (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
   - **Anything else:** send the logs to the builder, push its fix, and watch again.
   - Max 3 attempts (a perf re-run counts), then **Blocked**.
