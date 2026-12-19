@@ -241,6 +241,7 @@ describe('a held claim taking over at a timeout, at the bus cap (#98)', () => {
       instanceId,
       log: (e) => events.push(e),
       maxBufferedBytes: 1024 * 1024,
+      behindStallMs: 25_000,
       compactAfter: 100,
       compactAfterBytes: 1024 * 1024,
       reloadIntervalMs: 0,

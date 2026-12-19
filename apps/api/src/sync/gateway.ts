@@ -17,6 +17,7 @@ import {
   WS_CONNECTIONS_PER_IP,
   type RateLimiter,
 } from '../rate-limit';
+import { BEHIND_STALL_MS } from './behind';
 import type { Bus } from './bus';
 import { BUS_SUBSCRIBE_RETRY, type BusRetry } from './bus-link';
 import { refuseOrigin, SAME_ORIGIN_ONLY, type OriginPolicy } from './origin';
@@ -112,6 +113,8 @@ export interface GatewayOptions {
   rotateAfterMs?: number;
   maxMessageBytes?: number;
   maxBufferedBytes?: number;
+  /** A socket behind whose queue doesn't shrink for this long is closed (#175). */
+  behindStallMs?: number;
   messageBudget?: MessageBudget;
   compactAfter?: number;
   compactAfterBytes?: number;
@@ -195,6 +198,7 @@ export function createSyncGateway({
   rotateAfterMs = DEFAULT_ROTATE_AFTER_MS,
   maxMessageBytes = MAX_MESSAGE_BYTES,
   maxBufferedBytes = MAX_BUFFERED_BYTES,
+  behindStallMs = BEHIND_STALL_MS,
   messageBudget = DEFAULT_MESSAGE_BUDGET,
   compactAfter = COMPACT_AFTER_UPDATES,
   compactAfterBytes = COMPACT_AFTER_BYTES,
@@ -225,6 +229,7 @@ export function createSyncGateway({
         instanceId,
         log,
         maxBufferedBytes,
+        behindStallMs,
         compactAfter,
         compactAfterBytes,
         reloadIntervalMs,

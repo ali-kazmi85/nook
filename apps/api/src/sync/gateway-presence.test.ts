@@ -694,6 +694,7 @@ describe('Room presence timeouts (#98)', () => {
       instanceId: 'here',
       log: quiet,
       maxBufferedBytes: 1024 * 1024,
+      behindStallMs: 25_000,
       compactAfter: 100,
       compactAfterBytes: 1024 * 1024,
       reloadIntervalMs: 0,

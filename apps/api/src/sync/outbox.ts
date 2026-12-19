@@ -31,6 +31,8 @@ interface Step2 {
 export class SocketOutbox {
   private readonly step2 = new WeakMap<BufferedSocket, Step2>();
   private readonly answering = new WeakSet<BufferedSocket>();
+  /** Sockets that were sent a sync step 2, so hold the board (#175). */
+  private readonly answered = new WeakSet<BufferedSocket>();
   private readonly step1Budget = new WeakMap<BufferedSocket, TokenBucket>();
 
   constructor(
@@ -78,7 +80,31 @@ export class SocketOutbox {
     this.answering.delete(ws);
     if (ws.bufferedAmount - this.step2InFlight(ws) > this.maxBufferedBytes) return false;
     this.step2.set(ws, { bytes, after: 0 });
+    this.answered.add(ws);
     return true;
+  }
+
+  /** Whether the socket was sent a sync step 2: only such a socket can be caught up (#175). */
+  hasBoard(ws: BufferedSocket): boolean {
+    return this.answered.has(ws);
+  }
+
+  /**
+   * Whether the socket may be caught up after falling behind (#175): a catch-up costs
+   * encoding a diff of the board, like an answer to a step 1, so it takes one from the
+   * same budget.
+   */
+  takeCatchUp(ws: BufferedSocket): boolean {
+    return this.step1Budget.get(ws)?.take(1) ?? false;
+  }
+
+  /**
+   * Counts a catch-up of `bytes` as the step 2 in flight (#175), so frames sent after it
+   * flow while it downloads. Sent once the socket's queue has drained, so nothing is
+   * queued before it.
+   */
+  sendCatchUp(ws: BufferedSocket, bytes: number): void {
+    this.step2.set(ws, { bytes, after: 0 });
   }
 
   /** Whether any other frame of `bytes` may be queued; if so, it is counted. */
