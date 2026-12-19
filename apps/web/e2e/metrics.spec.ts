@@ -76,3 +76,15 @@ test('a board reached from the landing page reports no load time', async ({ page
   );
   expect(beacon).toEqual({ syncMs: [expect.any(Number)], reconnects: 0 });
 });
+
+for (const path of ['/b/RETRO', '/b/Team%20Retro']) {
+  test(`a tab opened on a hand-typed link (${path}) still reports its load time`, async ({
+    page,
+  }) => {
+    await openBoard(page);
+
+    const beacon = await nextBeacon(page, () => page.goto(path));
+    await expect(page).not.toHaveURL(new RegExp(`${path}$`));
+    expect(beacon.loadMs).toBeGreaterThan(0);
+  });
+}

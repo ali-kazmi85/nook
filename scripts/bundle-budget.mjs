@@ -15,8 +15,8 @@ import { gzipSync } from 'node:zlib';
 const KB = 1024;
 
 /**
- * What each route may load before it renders, gzipped. Measured on #27 at 103 KB and
- * 270 KB; the headroom is about 15 % and 10 %, so a new dependency of any size shows up
+ * What each route may load before it renders, gzipped. Measured on #27 at 99.3 KB and
+ * 261.0 KB; the headroom is about 15 % and 10 %, so a new dependency of any size shows up
  * as a deliberate change to these numbers.
  * @type {Budget[]}
  */

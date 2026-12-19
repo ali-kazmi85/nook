@@ -5,7 +5,7 @@ import {
   type ClientMetrics,
 } from '@nook/shared';
 import { describe, expect, it } from 'vitest';
-import { createMetricsReporter } from './metrics';
+import { createMetricsReporter, landedOnBoard } from './metrics';
 
 function setup({ openedOnBoard = true, now = 1_500 } = {}) {
   const sent: ClientMetrics[] = [];
@@ -105,5 +105,30 @@ describe('createMetricsReporter', () => {
 
     reporter.attach();
     expect(page.watches).toBe(2);
+  });
+});
+
+describe('landedOnBoard', () => {
+  it.each([
+    ['/b/team-retro', '/b/team-retro'],
+    ['/b/team-retro/', '/b/team-retro'],
+    // Hand-typed links the app replaces with the canonical path.
+    ['/b/Team%20Retro', '/b/team-retro'],
+    ['/b/RETRO', '/b/retro'],
+    ['/b/%20%20Retro%20', '/b/retro'],
+    ['/b/caf%C3%A9', '/b/caf%C3%A9'],
+  ])('counts a page opened on %s and showing %s', (landed, current) => {
+    expect(landedOnBoard(landed, current)).toBe(true);
+  });
+
+  it.each([
+    ['/', '/b/retro'],
+    ['/b/other', '/b/retro'],
+    ['/b/RETRO', '/b/retro-2'],
+    ['/b/%E0%A4%A', '/b/retro'],
+    ['/b/retro', '/'],
+    ['/elsewhere', '/b/retro'],
+  ])('does not count a page opened on %s and showing %s', (landed, current) => {
+    expect(landedOnBoard(landed, current)).toBe(false);
   });
 });

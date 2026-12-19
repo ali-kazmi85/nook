@@ -1,5 +1,5 @@
 import type { ClientMetrics } from '@nook/shared';
-import { createMetricsReporter } from './metrics';
+import { createMetricsReporter, landedOnBoard } from './metrics';
 
 /** Where production builds send the client metrics (ADR observability, #27). */
 export const METRICS_URL = '/api/metrics';
@@ -14,10 +14,12 @@ function send(metrics: ClientMetrics): void {
   navigator.sendBeacon(METRICS_URL, JSON.stringify(metrics));
 }
 
-/** Whether this page's navigation landed on the path it shows now (not the landing page). */
+/** Whether this page's navigation landed on the board it shows now (not the landing page). */
 function openedOnBoard(): boolean {
   const [navigation] = performance.getEntriesByType('navigation');
-  return navigation !== undefined && new URL(navigation.name).pathname === location.pathname;
+  return (
+    navigation !== undefined && landedOnBoard(new URL(navigation.name).pathname, location.pathname)
+  );
 }
 
 function onPageHidden(flush: () => void): () => void {

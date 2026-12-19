@@ -1,5 +1,17 @@
 import { MAX_METRIC_MS, MAX_SYNC_SAMPLES, type ClientMetrics } from '@nook/shared';
+import { resolveLocation } from '@/router';
 import type { SyncTiming } from './syncProvider';
+
+/**
+ * Whether a page whose navigation landed on `navigationPath` still shows that board at
+ * `currentPath`. Both go through the router, so a hand-typed link the app replaced with
+ * its canonical path (`/b/Team%20Retro` → `/b/team-retro`) counts as opened on it.
+ */
+export function landedOnBoard(navigationPath: string, currentPath: string): boolean {
+  const landed = resolveLocation(navigationPath).route;
+  const current = resolveLocation(currentPath).route;
+  return landed.name === 'board' && current.name === 'board' && landed.slug === current.slug;
+}
 
 export interface MetricsReporterOptions {
   /** Hands one beacon on: to `/api/metrics` in production, to the console in dev. */
