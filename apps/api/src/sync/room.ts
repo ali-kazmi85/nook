@@ -36,13 +36,13 @@ import {
   encodeAwarenessEntries,
   type AwarenessEntry,
   syncStep1Frame,
-  syncStep2Frame,
   updateFrame,
 } from './protocol';
 import { CorruptSnapshotError } from '../db/merge';
 import type { BoardState } from '../db/repository';
 import { UpdateInbox } from './inbox';
 import { SocketOutbox } from './outbox';
+import { syncStep2Frames } from './step2';
 import { PresenceOwners, type PresenceSource } from './presence-owners';
 import type { BoardRef, BoardStore } from './store';
 
@@ -461,21 +461,25 @@ export class Room {
       return;
     }
     const doc = await this.ready().catch(() => null);
-    let diff: Uint8Array | null = null;
+    let frames: Uint8Array[] | null = null;
     try {
-      if (doc) diff = Y.encodeStateAsUpdate(doc, stateVector);
+      if (doc) frames = syncStep2Frames(doc, stateVector, this.logSplitFail);
     } catch {
       ws.close(SyncCloseCode.invalidMessage, 'invalid state vector');
     }
-    if (!diff) {
+    if (!frames) {
       this.outbox.abandonStep1(ws);
       return;
     }
-    const frame = syncStep2Frame(diff);
     if (ws.readyState !== ws.OPEN) return this.outbox.abandonStep1(ws);
-    if (!this.outbox.sendStep2(ws, frame.byteLength)) return this.dropSlow(ws);
-    ws.send(frame, { binary: true });
+    // A step 2 in pieces (#152) counts as one in flight, and nothing else is sent between them.
+    const bytes = frames.reduce((sum, frame) => sum + frame.byteLength, 0);
+    if (!this.outbox.sendStep2(ws, bytes)) return this.dropSlow(ws);
+    for (const frame of frames) ws.send(frame, { binary: true });
   }
+
+  private readonly logSplitFail = (error: unknown): void =>
+    this.log({ event: 'sync_step2_split_fail', ...errorSummary(error) });
 
   /**
    * Queues the handling of the updates in the inbox: as many as one append takes, all
