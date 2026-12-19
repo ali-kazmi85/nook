@@ -151,6 +151,22 @@ describe('run cap', () => {
     );
   });
 
+  // Review probes (#277 round 2): only a `run lanes=` event starts a run, not `run lanes=`
+  // inside another event's line.
+  it.each([
+    '2026-12-19T10:30:00Z #7 refill run lanes=2 failed',
+    '2026-12-19T10:30:00Z - note run lanes=2 was wrong',
+    '2026-12-19T10:30:00Z #7 reflect run lanes=2',
+    '2026-12-19T10:30:00Z #7 blocked: run lanes=2',
+    '2026-12-19T10:30:00Z run over (lanes=2)',
+    '2026-12-19T10:30:00Z run end lanes=2',
+    '2026-12-19T10:30:00Z #7 refill failed lane-close: no `run lanes=…` line',
+    '2026-12-19T10:30:00Z RUN lanes=2',
+  ])('skips %j as a run start', (other) => {
+    const lines = [runLine(0), ...[1, 2, 3, 4, 5, 6].map((i) => closed(i, i)), other];
+    expect(verdict(lines, 40)).toMatchObject({ closed: 6, refill: false });
+  });
+
   it('refuses a run line whose time is shaped right but is no date', () => {
     expect(() => verdict(['2026-13-45T10:00:00Z run lanes=2', closed(1, 3)], 2)).toThrow(
       /bad time on the run line/,

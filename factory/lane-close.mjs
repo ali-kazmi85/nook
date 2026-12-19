@@ -57,11 +57,14 @@ function field(detail, key) {
  */
 export function laneClose(log, { triage, now }) {
   const raw = log.split(/\r?\n/);
-  // Found on the raw text, so a run line with a bad time fails here instead of being
-  // skipped in favour of an earlier run's.
-  const start = raw.findLastIndex((r) => RUN_LINE.test(r));
-  if (start === -1) throw new Error('no `run lanes=…` line in the log');
+  // A line that parses is a run start only as a `run lanes=…` event; one that doesn't (a bad
+  // time) is matched on its raw text, so it fails below instead of being skipped in favour
+  // of an earlier run's.
   const lines = raw.map(parse);
+  const start = lines.findLastIndex((l, i) =>
+    l === undefined ? RUN_LINE.test(raw[i] ?? '') : l.event === 'run' && /^lanes=/.test(l.detail),
+  );
+  if (start === -1) throw new Error('no `run lanes=…` line in the log');
   const run = lines[start];
   const startedMs = run === undefined ? NaN : Date.parse(run.time);
   if (run === undefined || Number.isNaN(startedMs)) {
