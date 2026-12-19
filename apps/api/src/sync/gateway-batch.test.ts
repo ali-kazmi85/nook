@@ -536,8 +536,9 @@ describe('gateway batching under random edits (#141)', () => {
             if (!held.now) {
               store.hold();
               held.now = true;
+              const started = store.started;
               addNote(editor.doc, `held-${step}`);
-              await vi.waitFor(() => expect(store.started).toBeGreaterThan(0));
+              await vi.waitFor(() => expect(store.started).toBe(started + 1));
             }
             for (let i = 1 + MAX_BATCH_UPDATES + Math.floor(random() * 20); i > 0; i--) {
               addNote(editor.doc, `burst-${step}-${i}`);
