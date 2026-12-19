@@ -404,9 +404,12 @@ test('the board with a shape label open for editing has no axe violations', asyn
   expect(results.violations).toEqual([]);
 });
 
-/** Every selection-toolbar button is really under the pointer at its own centre. */
-async function expectToolbarButtonsTappable(page: Page) {
-  await expect(toolbar(page)).toBeVisible();
+/**
+ * Where the selection toolbar stands: whether it has more than four buttons, the ones
+ * that aren't really under the pointer at their own centre, and the controls (the rail,
+ * the zoom controls) any part of it sits under.
+ */
+async function toolbarLayout(page: Page) {
   const hits = await toolbar(page)
     .getByRole('button')
     .evaluateAll((buttons) =>
@@ -416,21 +419,38 @@ async function expectToolbarButtonsTappable(page: Page) {
         return { name: button.getAttribute('aria-label'), hits: !!hit && button.contains(hit) };
       }),
     );
-  expect(hits.length).toBeGreaterThan(4);
-  for (const hit of hits) expect(hit).toEqual({ name: hit.name, hits: true });
-  // And no part of the toolbar sits under the rail or the zoom controls.
   const bar = await toolbar(page).boundingBox();
-  if (!bar) throw new Error('toolbar not visible');
-  for (const control of [rail(page), page.getByRole('group', { name: 'Zoom' })]) {
+  const overlaps: string[] = [];
+  for (const [name, control] of [
+    ['rail', rail(page)],
+    ['zoom', page.getByRole('group', { name: 'Zoom' })],
+  ] as const) {
     const other = await control.boundingBox();
-    if (!other) throw new Error('control not visible');
     const apart =
-      bar.x >= other.x + other.width ||
-      bar.x + bar.width <= other.x ||
-      bar.y >= other.y + other.height ||
-      bar.y + bar.height <= other.y;
-    expect(apart).toBe(true);
+      !!bar &&
+      !!other &&
+      (bar.x >= other.x + other.width ||
+        bar.x + bar.width <= other.x ||
+        bar.y >= other.y + other.height ||
+        bar.y + bar.height <= other.y);
+    if (!apart) overlaps.push(name);
   }
+  return {
+    moreThanFourButtons: hits.length > 4,
+    untappable: hits.filter((hit) => !hit.hits).map((hit) => hit.name),
+    overlaps,
+  };
+}
+
+/**
+ * Every selection-toolbar button can be tapped, and the toolbar keeps clear of the rail
+ * and the zoom controls. Polled: the toolbar can show before it has settled (#157).
+ */
+async function expectToolbarButtonsTappable(page: Page) {
+  await expect(toolbar(page)).toBeVisible();
+  await expect
+    .poll(() => toolbarLayout(page))
+    .toEqual({ moreThanFourButtons: true, untappable: [], overlaps: [] });
 }
 
 test.describe('at 390x844', () => {

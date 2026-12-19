@@ -26,7 +26,7 @@ type HookedWindow = Window & { __nookTest: Hooks };
 const STROKES = 40;
 
 /** `count` pen strokes of 2,000 points each, at fractional positions as the pen leaves them. */
-function penStrokes(count: number): NewBoardObject[] {
+export function penStrokes(count: number): NewBoardObject[] {
   return Array.from({ length: count }, (_, i) => ({
     type: 'stroke',
     x: 40 + i * 12,
@@ -41,14 +41,14 @@ function penStrokes(count: number): NewBoardObject[] {
 }
 
 /** The bytes these strokes take in the doc: what a reconnect's step 2 carries. */
-function docBytes(objects: NewBoardObject[]): number {
+export function docBytes(objects: NewBoardObject[]): number {
   const doc = new Y.Doc();
   for (const object of objects) createObject(doc, object);
   return Y.encodeStateAsUpdate(doc).byteLength;
 }
 
 /** Draws the strokes one at a time, each its own change, as the pen commits them. */
-async function drawStrokes(page: Page, strokes: NewBoardObject[]): Promise<void> {
+export async function drawStrokes(page: Page, strokes: NewBoardObject[]): Promise<void> {
   await page.evaluate((all) => {
     for (const stroke of all)
       (window as unknown as HookedWindow).__nookTest.createObjects([stroke]);
@@ -66,7 +66,7 @@ async function recolor(page: Page, ...colors: string[]): Promise<void> {
 const noteColor = async (page: Page, id: string) =>
   (await boardObjects(page)).find((object) => object.id === id)?.color;
 
-const strokeCount = async (page: Page) =>
+export const strokeCount = async (page: Page) =>
   (await boardObjects(page)).filter((o) => o.type === 'stroke').length;
 
 /** The tests, for Chromium and WebKit: QA reproduced the stuck backlog in both. */
