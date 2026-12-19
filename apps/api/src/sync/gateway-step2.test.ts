@@ -178,7 +178,7 @@ describe('gateway: a large sync step 2 in pieces (#152)', () => {
 
     await expect.poll(() => events.some((e) => e.event === 'ws_behind')).toBe(true);
     await expect
-      .poll(() => events.find((e) => e.event === 'ws_slow_consumer')?.reason, { timeout: 5_000 })
+      .poll(() => events.find((e) => e.event === 'ws_slow_consumer')?.reason, { timeout: 3_000 })
       .toBe('stalled');
     raw.ws.resume();
     expect((await raw.closed).code).toBe(SyncCloseCode.slowConsumer);
