@@ -28,10 +28,36 @@ const rect = (x: number, y: number) =>
     dashed: false,
   }) as const;
 
+/**
+ * The toolbar's buttons by name, in order. Read it with `expect.poll`: the buttons can
+ * render after the selection is reported, or after the toolbar shows (#157).
+ */
+const buttonNames = (page: Page) =>
+  toolbar(page)
+    .getByRole('button')
+    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
+
 async function box(page: Page) {
   const found = await toolbar(page).boundingBox();
   if (!found) throw new Error('toolbar not visible');
   return found;
+}
+
+/**
+ * The toolbar ends up above the board point (x, y), the top-left corner of the
+ * selection, and aligned with its left edge. Polled: it can show before it is placed (#157).
+ */
+async function expectAbove(page: Page, x: number, y: number) {
+  const corner = await onBoard(page, x, y);
+  await expect
+    .poll(async () => {
+      const placed = await box(page);
+      return {
+        above: placed.y + placed.height < corner.y,
+        alignedLeft: Math.abs(placed.x - corner.x) < 0.5,
+      };
+    })
+    .toEqual({ above: true, alignedLeft: true });
 }
 
 test('shows sticky swatches, Aa, duplicate and delete above a selected note', async ({ page }) => {
@@ -42,18 +68,14 @@ test('shows sticky swatches, Aa, duplicate and delete above a selected note', as
   await click(page, 300, 350);
   const bar = toolbar(page);
   await expect(bar).toBeVisible();
-  const names = await bar
-    .getByRole('button')
-    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
-  expect(names).toEqual(['Butter', 'Peach', 'Sage', 'Sky', 'Font size', 'Duplicate', 'Delete']);
+  await expect
+    .poll(() => buttonNames(page))
+    .toEqual(['Butter', 'Peach', 'Sage', 'Sky', 'Font size', 'Duplicate', 'Delete']);
   await expect(bar.getByRole('button', { name: 'Butter' })).toHaveAttribute('aria-pressed', 'true');
   await expect(bar.getByRole('button', { name: 'Peach' })).toHaveAttribute('aria-pressed', 'false');
 
   // Above the note, aligned with its left edge.
-  const note0 = await onBoard(page, 200, 250);
-  const placed = await box(page);
-  expect(placed.y + placed.height).toBeLessThan(note0.y);
-  expect(placed.x).toBeCloseTo(note0.x, 0);
+  await expectAbove(page, 200, 250);
   await expect(bar).toHaveAttribute('data-side', 'above');
 });
 
@@ -117,10 +139,7 @@ test('shapes get ink swatches and no Aa; a mixed selection gets neither', async 
   const [shape, sticky] = await seed(page, [rect(100, 250), note(400, 250)]);
   await click(page, 180, 300);
   await expect.poll(() => selection(page)).toEqual([shape]);
-  const names = () =>
-    toolbar(page)
-      .getByRole('button')
-      .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
+  const names = () => buttonNames(page);
   await expect
     .poll(names)
     .toEqual(['Ink', 'Clay', 'Sage', 'Blue', 'Ellipse', 'Dashed', 'Duplicate', 'Delete']);
@@ -154,6 +173,8 @@ test('follows the selection through pan and zoom, and flips below near the top',
   await openBoard(page);
   await seed(page, [note(300, 300)]);
   await click(page, 400, 400);
+  // Placed before the pans are measured from it.
+  await expectAbove(page, 300, 300);
   const before = await box(page);
 
   // A plain wheel pans the canvas; the toolbar moves with the note.
@@ -223,7 +244,7 @@ test('arrow keys still walk the toolbar after the sizes open and close', async (
   await page.keyboard.press('Enter');
   await expect(aa).toHaveAttribute('aria-expanded', 'true');
   await expect(aa).toBeFocused();
-  expect(await tabStop()).toEqual(['Font size']);
+  await expect.poll(tabStop).toEqual(['Font size']);
   await page.keyboard.press('ArrowLeft');
   await focused('Large');
   await page.keyboard.press('ArrowRight');
@@ -235,7 +256,7 @@ test('arrow keys still walk the toolbar after the sizes open and close', async (
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Escape');
   await expect(aa).toHaveAttribute('aria-expanded', 'false');
-  expect(await tabStop()).toEqual(['Font size']);
+  await expect.poll(tabStop).toEqual(['Font size']);
   await page.keyboard.press('ArrowLeft');
   await focused('Sky');
 
