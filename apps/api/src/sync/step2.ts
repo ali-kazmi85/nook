@@ -24,7 +24,29 @@ export function syncStep2Frames(
   stateVector: Uint8Array,
   onSplitFail: (error: unknown) => void,
 ): Uint8Array[] {
-  const whole = () => syncStep2Frame(Y.encodeStateAsUpdate(doc, stateVector));
+  return diffFrames(doc, stateVector, onSplitFail, syncStep2Frame);
+}
+
+/**
+ * What a socket that fell behind missed (#175): the diff from `stateVector`, cut like a
+ * step 2 (`syncStep2Frames`) but every piece, the last included, a sync update, since
+ * the client is synced already.
+ */
+export function catchUpFrames(
+  doc: Y.Doc,
+  stateVector: Uint8Array,
+  onSplitFail: (error: unknown) => void,
+): Uint8Array[] {
+  return diffFrames(doc, stateVector, onSplitFail, updateFrame);
+}
+
+function diffFrames(
+  doc: Y.Doc,
+  stateVector: Uint8Array,
+  onSplitFail: (error: unknown) => void,
+  lastFrame: (update: Uint8Array) => Uint8Array,
+): Uint8Array[] {
+  const whole = () => lastFrame(Y.encodeStateAsUpdate(doc, stateVector));
   // In a function of its own, so a frame too large is garbage once it returns.
   const fitting = () => {
     const frame = whole();
@@ -41,7 +63,7 @@ export function syncStep2Frames(
   }
   const last = frames.length - 1;
   frames.forEach((piece, i) => {
-    frames[i] = i === last ? syncStep2Frame(piece) : updateFrame(piece);
+    frames[i] = i === last ? lastFrame(piece) : updateFrame(piece);
   });
   return frames;
 }

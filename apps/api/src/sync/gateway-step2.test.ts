@@ -10,7 +10,7 @@ import { connect, serveGateway, settle, type TestServer } from '../test/ws';
 import { YClient } from '../test/yclient';
 import { createMemoryBus } from './bus';
 import { createSyncGateway, type GatewayOptions } from './gateway';
-import { syncStep1Frame } from './protocol';
+import { decodeFrame, syncStep1Frame } from './protocol';
 
 const splitFails = vi.hoisted(() => ({ next: false }));
 vi.mock('@nook/shared', async (original) => {
@@ -124,7 +124,7 @@ describe('gateway: a large sync step 2 in pieces (#152)', () => {
     expect(after().some((frame) => kindOf(frame)[0] === 4)).toBe(true);
   });
 
-  it('keeps a slow joiner through all the pieces, and drops it once it is the cap behind beyond them', async () => {
+  it('keeps a slow joiner through all the pieces; the cap behind beyond them, it falls behind and is caught up (#175)', async () => {
     const { events, url } = await bigBoard(3, { maxBufferedBytes: 256 * 1024 });
     const writer = await joined(url);
     const raw = await connect(url);
@@ -137,15 +137,51 @@ describe('gateway: a large sync step 2 in pieces (#152)', () => {
     // Small frames while the 3 MB answer sits unread: within the cap beyond it.
     for (let i = 0; i < 5; i++) addNote(writer.doc, `small ${i}`);
     await settle(200);
-    expect(events.some((e) => e.event === 'ws_slow_consumer')).toBe(false);
+    expect(events.some((e) => e.event === 'ws_behind')).toBe(false);
 
-    // Then more than the cap: dropped as a slow consumer.
+    // Then more than the cap: it falls behind, and is sent nothing more till it drains.
     writer.doc.transact(() => {
       for (let i = 0; i < 40; i++) addNote(writer.doc, `big ${i}${'x'.repeat(9_000)}`);
     });
-    await expect.poll(() => events.some((e) => e.event === 'ws_slow_consumer')).toBe(true);
+    await expect.poll(() => events.some((e) => e.event === 'ws_behind')).toBe(true);
     raw.ws.resume();
-    await expect.poll(() => closed, { timeout: 5_000 }).toBe(SyncCloseCode.slowConsumer);
+    await expect
+      .poll(() => events.some((e) => e.event === 'ws_caught_up'), { timeout: 10_000 })
+      .toBe(true);
+    const doc = new Y.Doc();
+    const applied = () => {
+      for (const frame of raw.received.splice(0)) {
+        const decoded = decodeFrame(frame);
+        if (decoded?.type === 'doc-update') Y.applyUpdate(doc, decoded.update);
+      }
+      return noteTexts(doc).length;
+    };
+    await expect.poll(applied, { timeout: 5_000 }).toBe(noteTexts(writer.doc).length);
+    expect(noteTexts(doc)).toEqual(noteTexts(writer.doc));
+    expect(closed).toBeUndefined();
+    expect(events.some((e) => e.event === 'ws_slow_consumer')).toBe(false);
+  });
+
+  it('closes a joiner that stops reading for good once it is the cap behind beyond the pieces (#175)', async () => {
+    const { events, url } = await bigBoard(3, {
+      maxBufferedBytes: 256 * 1024,
+      behindStallMs: 500,
+    });
+    const writer = await joined(url);
+    const raw = await connect(url);
+    raw.ws.pause();
+    raw.ws.send(syncStep1Frame(Y.encodeStateVector(new Y.Doc())));
+    await settle(200);
+    writer.doc.transact(() => {
+      for (let i = 0; i < 40; i++) addNote(writer.doc, `big ${i}${'x'.repeat(9_000)}`);
+    });
+
+    await expect.poll(() => events.some((e) => e.event === 'ws_behind')).toBe(true);
+    await expect
+      .poll(() => events.find((e) => e.event === 'ws_slow_consumer')?.reason, { timeout: 3_000 })
+      .toBe('stalled');
+    raw.ws.resume();
+    expect((await raw.closed).code).toBe(SyncCloseCode.slowConsumer);
   });
 
   it('counts all the pieces as one answer: a second step 1 while they drain is refused', async () => {

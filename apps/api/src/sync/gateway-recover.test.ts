@@ -238,6 +238,7 @@ describe('gateway recovering what its bus subscription missed (#90)', () => {
       instanceId: 'here',
       log: () => undefined,
       maxBufferedBytes: 1024,
+      behindStallMs: 25_000,
       compactAfter: 100,
       compactAfterBytes: 1024 * 1024,
       reloadIntervalMs: 0,

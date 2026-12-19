@@ -628,6 +628,7 @@ describe('Room catch-up with nothing skipped (#36)', () => {
       instanceId: 'here',
       log: quiet,
       maxBufferedBytes: 1024,
+      behindStallMs: 25_000,
       compactAfter: 100,
       compactAfterBytes: 1024 * 1024,
       reloadIntervalMs: 0,

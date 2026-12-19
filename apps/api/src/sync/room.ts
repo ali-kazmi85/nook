@@ -16,6 +16,7 @@ import {
 } from 'y-protocols/awareness';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
+import { BEHIND_CHECK_MS, BehindSockets } from './behind';
 import { AwarenessCoalescer, encodeAwarenessChunks } from './awareness-coalescer';
 import type { Bus, BusMessage } from './bus';
 import { BusLink, type BusRetry } from './bus-link';
@@ -42,7 +43,7 @@ import { CorruptSnapshotError } from '../db/merge';
 import type { BoardState } from '../db/repository';
 import { UpdateInbox } from './inbox';
 import { SocketOutbox } from './outbox';
-import { syncStep2Frames } from './step2';
+import { catchUpFrames, syncStep2Frames } from './step2';
 import { PresenceOwners, type PresenceSource } from './presence-owners';
 import type { BoardRef, BoardStore } from './store';
 
@@ -54,8 +55,10 @@ export interface RoomContext {
   bus: Bus;
   instanceId: string;
   log: GatewayLog;
-  /** Unsent bytes a socket may queue before it is dropped as a slow consumer. */
+  /** Unsent bytes a socket may queue before it falls behind (#175) or, unsynced, is dropped. */
   maxBufferedBytes: number;
+  /** A socket behind whose queue doesn't shrink for this long is closed (#175). */
+  behindStallMs: number;
   /** Compact once this many updates have piled up since the last snapshot (ADR-004). */
   compactAfter: number;
   /** ...or once they add up to this many bytes. */
@@ -149,6 +152,10 @@ export class Room {
   private readonly replies: HelloReplies;
   private readonly resyncs = new WeakMap<WebSocket, number>();
   private readonly outbox: SocketOutbox;
+  /** Sockets that fell behind, sent nothing until they drain (#175). */
+  private readonly behind: BehindSockets<WebSocket>;
+  /** Checks the behind sockets' queues, while there are any. */
+  private behindCheck: ReturnType<typeof setInterval> | undefined;
   private doc: Y.Doc | null = null;
   private loading: Promise<Y.Doc> | null = null;
   /** Bus updates that arrived while the doc was loading. */
@@ -166,6 +173,7 @@ export class Room {
   constructor(ctx: RoomContext) {
     this.ctx = ctx;
     this.outbox = new SocketOutbox(ctx.maxBufferedBytes);
+    this.behind = new BehindSockets(ctx.behindStallMs);
     this.channel = boardChannel(ctx.board.id);
     this.awareness.setLocalState(null);
     this.awareness.on('update', this.onAwarenessUpdate);
@@ -225,6 +233,8 @@ export class Room {
    */
   leave(ws: WebSocket): void {
     this.sockets.delete(ws);
+    this.behind.forget(ws);
+    this.stopBehindCheckIfIdle();
     const gone = this.presence
       .ownedBy(ws)
       .filter((id) => !this.handOver(id, (this.awareness.meta.get(id)?.clock ?? 0) + 1));
@@ -269,6 +279,8 @@ export class Room {
     this.catchUpRetry = undefined;
     clearTimeout(this.recoverRetry);
     this.recoverRetry = undefined;
+    clearInterval(this.behindCheck);
+    this.behindCheck = undefined;
     this.awareness.off('update', this.onAwarenessUpdate);
     this.awareness.destroy();
     this.awareness.doc.destroy();
@@ -454,8 +466,8 @@ export class Room {
 
   private async answerSyncStep1(ws: WebSocket, stateVector: Uint8Array): Promise<void> {
     // Each answer encodes and sends up to the whole board: one at a time per socket, and
-    // only a few a minute (#24).
-    if (!this.outbox.beginStep1(ws)) {
+    // only a few a minute (#24). A socket behind waits for its catch-up (#175).
+    if (this.behind.has(ws) || !this.outbox.beginStep1(ws)) {
       this.log({ event: 'ws_rate_limited', reason: 'sync_step1' });
       ws.close(SyncCloseCode.rateLimited, 'rate limited');
       return;
@@ -471,10 +483,11 @@ export class Room {
       this.outbox.abandonStep1(ws);
       return;
     }
-    if (ws.readyState !== ws.OPEN) return this.outbox.abandonStep1(ws);
+    // Behind since it asked, so it is sent nothing: its catch-up brings the board instead.
+    if (ws.readyState !== ws.OPEN || this.behind.has(ws)) return this.outbox.abandonStep1(ws);
     // A step 2 in pieces (#152) counts as one in flight, and nothing else is sent between them.
     const bytes = frames.reduce((sum, frame) => sum + frame.byteLength, 0);
-    if (!this.outbox.sendStep2(ws, bytes)) return this.dropSlow(ws);
+    if (!this.outbox.sendStep2(ws, bytes)) return this.dropSlow(ws, 'cap');
     for (const frame of frames) ws.send(frame, { binary: true });
   }
 
@@ -963,14 +976,76 @@ export class Room {
 
   private send(ws: WebSocket, frame: Uint8Array): void {
     if (ws.readyState !== ws.OPEN) return;
+    if (this.behind.has(ws)) {
+      if (!this.behind.skip(ws, frame)) this.dropSlow(ws, 'unreadable');
+      return;
+    }
     // The cap leaves out a sync step 2 still in flight (`SocketOutbox`, #24).
-    if (!this.outbox.send(ws, frame.byteLength)) return this.dropSlow(ws);
+    if (!this.outbox.send(ws, frame.byteLength)) return this.fallBehind(ws, frame);
     ws.send(frame, { binary: true });
   }
 
+  /**
+   * The socket is the cap behind (#175). One that holds the board is sent nothing more
+   * until it drains, then caught up from the live doc; the server holds no more for it
+   * than the cap. One without the board yet, or out of answers, is dropped (#24).
+   */
+  private fallBehind(ws: WebSocket, frame: Uint8Array): void {
+    if (!this.outbox.hasBoard(ws)) return this.dropSlow(ws, 'cap');
+    if (!this.outbox.takeCatchUp(ws)) return this.dropSlow(ws, 'budget');
+    if (!this.behind.fallBehind(ws, frame)) return this.dropSlow(ws, 'unreadable');
+    this.log({ event: 'ws_behind', buffered: ws.bufferedAmount });
+    this.behindCheck ??= setInterval(() => this.checkBehind(), BEHIND_CHECK_MS);
+  }
+
+  private checkBehind(): void {
+    const { drained, stuck } = this.behind.check();
+    for (const ws of stuck) this.dropSlow(ws, 'stalled');
+    for (const ws of drained) void this.catchUp(ws);
+    this.stopBehindCheckIfIdle();
+  }
+
+  private stopBehindCheckIfIdle(): void {
+    if (this.behind.size > 0) return;
+    clearInterval(this.behindCheck);
+    this.behindCheck = undefined;
+  }
+
+  /**
+   * Sends a drained socket what it missed while behind (#175): the doc diff, in pieces
+   * like a step 2, counted as the step 2 in flight; then a resync's step 1 and the
+   * presence it skipped, departures included.
+   */
+  private async catchUp(ws: WebSocket): Promise<void> {
+    // A load that fails closes the room's sockets.
+    const doc = await this.ready().catch(() => null);
+    const missed = doc && ws.readyState === ws.OPEN ? this.behind.take(ws, doc) : null;
+    if (!doc || !missed) {
+      this.behind.forget(ws);
+      this.stopBehindCheckIfIdle();
+      return;
+    }
+    const frames = missed.stateVector
+      ? catchUpFrames(doc, missed.stateVector, this.logSplitFail)
+      : [];
+    const bytes = frames.reduce((sum, frame) => sum + frame.byteLength, 0);
+    this.outbox.sendCatchUp(ws, bytes);
+    for (const frame of frames) ws.send(frame, { binary: true });
+    if (missed.step1) this.send(ws, syncStep1Frame(Y.encodeStateVector(doc)));
+    const states = this.awareness.getStates();
+    const presence = new Set([...states.keys(), ...missed.presence]);
+    const known = [...presence].filter((id) => this.awareness.meta.has(id));
+    if (known.length > 0) {
+      this.send(ws, awarenessFrame(encodeAwarenessUpdate(this.awareness, known)));
+    }
+    this.stopBehindCheckIfIdle();
+    this.log({ event: 'ws_caught_up', bytes, behind_ms: missed.behindMs });
+  }
+
   /** Don't let one slow receiver grow memory without bound; it re-syncs on reconnect. */
-  private dropSlow(ws: WebSocket): void {
-    this.log({ event: 'ws_slow_consumer', buffered: ws.bufferedAmount });
+  private dropSlow(ws: WebSocket, reason: 'cap' | 'budget' | 'stalled' | 'unreadable'): void {
+    this.behind.forget(ws);
+    this.log({ event: 'ws_slow_consumer', reason, buffered: ws.bufferedAmount });
     ws.close(SyncCloseCode.slowConsumer, 'slow consumer');
   }
 
