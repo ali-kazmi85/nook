@@ -55,3 +55,11 @@ export {
   UPLOAD_BYTES_PER_SECOND,
   type Upload,
 } from './uploadQueue';
+export {
+  clientMetricsSchema,
+  MAX_METRICS_BODY_BYTES,
+  MAX_SYNC_SAMPLES,
+  MAX_METRIC_MS,
+  MAX_REPORTED_RECONNECTS,
+  type ClientMetrics,
+} from './metrics';
