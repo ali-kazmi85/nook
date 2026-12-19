@@ -474,10 +474,13 @@ function contentOf(doc: Y.Doc) {
 describe('gateway batching under random edits (#141)', () => {
   const SEEDS = 60;
   let batched = 0;
+  let full = 0;
 
   afterAll(() => {
-    // The generator really exercised batches, not only single appends.
+    // The generator really exercised batches, not only single appends, and inboxes
+    // over the count limit.
     expect(batched).toBeGreaterThan(SEEDS / 2);
+    expect(full).toBeGreaterThanOrEqual(3);
   });
 
   it.each(Array.from({ length: SEEDS }, (_, seed) => seed))(
@@ -516,6 +519,7 @@ describe('gateway batching under random edits (#141)', () => {
         const editors = [...local, remote];
         const held = { now: false };
         const rogues: YClient[] = [];
+        let burst = false;
 
         for (let step = 0; step < 25; step++) {
           const roll = random();
@@ -525,6 +529,19 @@ describe('gateway batching under random edits (#141)', () => {
             if (held.now) store.release();
             else store.hold();
             held.now = !held.now;
+          } else if (roll < 0.13 && !burst && editor.ws) {
+            // More updates than one batch takes arrive while an append is held (once per
+            // seed: the socket's message budget allows one such burst).
+            burst = true;
+            if (!held.now) {
+              store.hold();
+              held.now = true;
+              addNote(editor.doc, `held-${step}`);
+              await vi.waitFor(() => expect(store.started).toBeGreaterThan(0));
+            }
+            for (let i = 1 + MAX_BATCH_UPDATES + Math.floor(random() * 20); i > 0; i--) {
+              addNote(editor.doc, `burst-${step}-${i}`);
+            }
           } else if (roll < 0.15) {
             // A rogue client's update fails validation; it alone is closed.
             const rogue = await join(first);
@@ -579,6 +596,7 @@ describe('gateway batching under random edits (#141)', () => {
           store.updates.get(board.id)?.length,
         );
         if (store.appends.some((n) => n > 1)) batched += 1;
+        if (store.appends.includes(MAX_BATCH_UPDATES)) full += 1;
       } finally {
         for (const c of clients) c.destroy();
         await Promise.all(servers.map((server) => server.close()));
