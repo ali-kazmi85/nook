@@ -143,15 +143,21 @@ function deletedRanges(update: Uint8Array): Map<number, [number, number][]> {
   return ranges;
 }
 
-/** Whether every range `needs` deletes lies inside one range `has` deletes. */
+/**
+ * Whether every range `needs` deletes lies inside one range `has` deletes. Both are
+ * sorted (`deletedRanges`), so one pass over each client's ranges suffices.
+ */
 function deletesWithin(
   has: Map<number, [number, number][]>,
   needs: Map<number, [number, number][]>,
 ): boolean {
   for (const [client, ranges] of needs) {
     const held = has.get(client) ?? [];
+    let i = 0;
     for (const [start, end] of ranges) {
-      if (!held.some(([from, to]) => from <= start && end <= to)) return false;
+      while (i < held.length && (held[i] as [number, number])[1] < end) i++;
+      const range = held[i];
+      if (!range || range[0] > start) return false;
     }
   }
   return true;

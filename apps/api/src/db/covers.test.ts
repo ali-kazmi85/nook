@@ -54,6 +54,33 @@ describe('covers compares delete sets range by range (#211)', () => {
     ],
     ['a range running past the end', [[2, 2]], [[2, 3]], false],
     ['a range starting before', [[2, 2]], [[1, 2]], false],
+    [
+      'several ranges, each inside one',
+      [
+        [0, 2],
+        [4, 2],
+        [8, 2],
+      ],
+      [
+        [0, 1],
+        [5, 1],
+        [8, 2],
+      ],
+      true,
+    ],
+    [
+      'several ranges, the last in a gap',
+      [
+        [0, 2],
+        [4, 2],
+        [8, 2],
+      ],
+      [
+        [0, 1],
+        [6, 2],
+      ],
+      false,
+    ],
     ['no deletions at all', [], [[2, 1]], false],
     ['nothing to delete', [], [], true],
   ];
