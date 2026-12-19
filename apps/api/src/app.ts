@@ -3,8 +3,11 @@ import { secureHeaders } from 'hono/secure-headers';
 import type { HealthResponse } from '@nook/shared';
 import { boardsRoutes, type BoardsDeps } from './boards/routes';
 import { cronRoutes, type CronDeps } from './cron/routes';
+import { nodeClientIp } from './http/client-ip';
 import { apiError } from './http/errors';
 import { errorSummary } from './log';
+import { METRICS_BEACONS_PER_IP, metricsRoutes, type MetricsDeps } from './metrics/routes';
+import { createMemoryRateLimiter } from './rate-limit';
 
 export interface AppOptions {
   version: string;
@@ -14,6 +17,8 @@ export interface AppOptions {
   boards?: () => BoardsDeps | null;
   /** The Vercel Schedule jobs' dependencies; by default they refuse to run (503). */
   cron?: () => CronDeps;
+  /** The client metrics beacon's limit and client address (#27); by default, the socket's peer. */
+  metrics?: MetricsDeps;
 }
 
 const NO_CRON = (): CronDeps => ({ secret: undefined, compactIdle: null });
@@ -23,6 +28,10 @@ export function createApp({
   environment = 'local',
   boards = () => null,
   cron = NO_CRON,
+  metrics = {
+    limiter: createMemoryRateLimiter(METRICS_BEACONS_PER_IP),
+    clientIp: nodeClientIp(false),
+  },
 }: AppOptions) {
   const app = new Hono().basePath('/api');
 
@@ -39,6 +48,7 @@ export function createApp({
   app.get('/health', (c) => c.json({ ok: true, version, environment } satisfies HealthResponse));
   app.route('/boards', boardsRoutes(boards));
   app.route('/cron', cronRoutes(cron));
+  app.route('/metrics', metricsRoutes(metrics));
 
   app.notFound((c) => apiError(c, 404, 'not_found', 'Not found.'));
   // Never the path or query in logs: both can carry a board name.

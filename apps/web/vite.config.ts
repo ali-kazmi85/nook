@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
+import { bundleBudgetPlugin } from '../../scripts/bundle-budget.mjs';
 import { SPA_PATHS, SPA_SECURITY_HEADERS } from '../../scripts/security-headers.mjs';
 import { includesSyncGateway } from '../../scripts/vercel-output-plan.mjs';
 
@@ -29,7 +30,7 @@ function securityHeaders(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), securityHeaders()],
+  plugins: [react(), securityHeaders(), bundleBudgetPlugin()],
   define: {
     // The client connects only where the deploy ships the gateway (ADR-003, #67).
     'import.meta.env.VITE_SYNC_GATEWAY': JSON.stringify(String(includesSyncGateway(process.env))),
