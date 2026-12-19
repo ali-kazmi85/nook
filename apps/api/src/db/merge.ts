@@ -128,17 +128,50 @@ function reaches(has: Map<number, number>, needs: Map<number, number>): boolean 
 }
 
 /**
+ * Every client's deleted clock ranges in `update`, as [start, end) pairs sorted by start,
+ * with overlapping and adjacent ranges joined (`mergeDeleteSets` sorts and joins them).
+ */
+function deletedRanges(update: Uint8Array): Map<number, [number, number][]> {
+  const { clients } = Y.mergeDeleteSets([Y.decodeUpdate(update).ds]);
+  const ranges = new Map<number, [number, number][]>();
+  for (const [client, items] of clients) {
+    ranges.set(
+      client,
+      items.map(({ clock, len }): [number, number] => [clock, clock + len]),
+    );
+  }
+  return ranges;
+}
+
+/** Whether every range `needs` deletes lies inside one range `has` deletes. */
+function deletesWithin(
+  has: Map<number, [number, number][]>,
+  needs: Map<number, [number, number][]>,
+): boolean {
+  for (const [client, ranges] of needs) {
+    const held = has.get(client) ?? [];
+    for (const [start, end] of ranges) {
+      if (!held.some(([from, to]) => from <= start && end <= to)) return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Whether `later` holds every client's clock range that `earlier` holds (both must
  * parse), by two measures: the end of each client's structs from clock 0 with no gap
  * (its state vector), and the end of its last struct (`parseUpdateMeta`), which also
- * counts rows that continue a client from before them. A snapshot always covers what it
- * was merged from (its previous generation and the rows between them), so one that
+ * counts rows that continue a client from before them. And whether `later` deletes every
+ * range `earlier` deletes: a row can hold deletions only, which adds no struct (#211). A
+ * snapshot always covers what it was merged from (its previous generation and the rows
+ * between them), since a merge keeps every input's structs and deletions, so one that
  * doesn't has lost content, even if it parses (#143).
  */
 export function covers(later: Uint8Array, earlier: Uint8Array): boolean {
   const vector = (update: Uint8Array) => Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update));
   return (
     reaches(vector(later), vector(earlier)) &&
-    reaches(Y.parseUpdateMeta(later).to, Y.parseUpdateMeta(earlier).to)
+    reaches(Y.parseUpdateMeta(later).to, Y.parseUpdateMeta(earlier).to) &&
+    deletesWithin(deletedRanges(later), deletedRanges(earlier))
   );
 }

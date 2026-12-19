@@ -261,4 +261,23 @@ describe('covers (#143)', () => {
     expect(covers(Y.mergeUpdates(updates.slice(0, 3)), previous)).toBe(false);
     expect(covers(Y.mergeUpdates(updates), previous)).toBe(false);
   });
+
+  it("the review probe: a generation that lacks a later row's deletion does not cover it (#211)", () => {
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on('update', (u: Uint8Array) => updates.push(u));
+    const map = doc.getMap('o');
+    map.set('a', 1);
+    map.set('b', 2);
+    const prev = Y.mergeUpdates(updates);
+    map.delete('a');
+    const row = updates.at(-1) as Uint8Array;
+    // The row holds deletions only: no struct, so the struct measures alone see nothing missing.
+    expect(Y.decodeUpdate(row).structs).toHaveLength(0);
+
+    expect(covers(prev, Y.mergeUpdates([prev, row]))).toBe(false);
+    expect(covers(prev, row)).toBe(false);
+    expect(covers(Y.mergeUpdates([prev, row]), prev)).toBe(true);
+    expect(covers(Y.mergeUpdates([row, prev]), Y.mergeUpdates([prev, row]))).toBe(true);
+  });
 });
