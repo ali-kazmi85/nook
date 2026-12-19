@@ -9,7 +9,7 @@
 //
 //   node factory/lane-close.mjs --log <lanes.log> --triage <count> [--now <ISO time>]
 // Prints one JSON object. Exit codes: 0 done, 2 a usage error or a log it can't use
-// (no `run lanes=` line, a bad time or `cap=` on it).
+// (no `run lanes=` line, or a bad time or `cap=` on the last one: never an earlier run's).
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -23,6 +23,8 @@ export const DIGEST_GROWTH = 10;
 const USAGE = 'usage: lane-close.mjs --log <lanes.log> --triage <count> [--now <ISO time>]';
 const COUNT = /^(0|[1-9][0-9]{0,5})$/;
 const CAP = /^[1-9][0-9]?$/;
+/** A `run lanes=` line, whatever its time (even one split by a space): up to 3 tokens first. */
+const RUN_LINE = /^\s*(?:\S+\s+){1,3}run\s+lanes=/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /**
@@ -54,12 +56,17 @@ function field(detail, key) {
  * @returns {Verdict}
  */
 export function laneClose(log, { triage, now }) {
-  const lines = log.split(/\r?\n/).map(parse);
-  const start = lines.findLastIndex((l) => l?.event === 'run' && /^lanes=/.test(l.detail));
+  const raw = log.split(/\r?\n/);
+  // Found on the raw text, so a run line with a bad time fails here instead of being
+  // skipped in favour of an earlier run's.
+  const start = raw.findLastIndex((r) => RUN_LINE.test(r));
+  if (start === -1) throw new Error('no `run lanes=…` line in the log');
+  const lines = raw.map(parse);
   const run = lines[start];
-  if (run === undefined) throw new Error('no `run lanes=…` line in the log');
-  const startedMs = Date.parse(run.time);
-  if (Number.isNaN(startedMs)) throw new Error(`bad time on the run line: ${run.time}`);
+  const startedMs = run === undefined ? NaN : Date.parse(run.time);
+  if (run === undefined || Number.isNaN(startedMs)) {
+    throw new Error(`bad time on the run line: ${raw[start]?.trim()}`);
+  }
   const capText = field(run.detail, 'cap');
   if (capText !== undefined && !CAP.test(capText)) {
     throw new Error(`bad cap on the run line: cap=${capText} (want 1 to 99)`);

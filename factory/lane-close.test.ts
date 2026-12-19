@@ -121,6 +121,36 @@ describe('run cap', () => {
     expect(() => verdict([`${at(0)} run over (lanes=2)`, closed(1, 3)], 2)).toThrow(/no `run/);
   });
 
+  // Review probes (#277 round 1): a bad time on the current run line must fail, never fall
+  // back to an earlier run's line.
+  it('probe (a): refuses an offset time on the current run line after an earlier run', () => {
+    const lines = [
+      runLine(-120),
+      ...[1, 2, 3, 4, 5, 6].map((i) => closed(-120 + i, i)),
+      '2026-12-19T11:00:00+00:00 run lanes=2 cap=6 triage=5',
+      closed(61, 7),
+    ];
+    expect(() => verdict(lines, 62)).toThrow(/bad time on the run line: 2026-12-19T11:00:00\+00/);
+  });
+
+  it('probe (b): refuses a space-separated time on the current run line', () => {
+    const lines = [runLine(0), closed(1, 1), '2026-12-19 11:00:00Z run lanes=2 cap=6 triage=5'];
+    expect(() => verdict(lines, 70)).toThrow(/bad time on the run line: 2026-12-19 11:00:00Z/);
+  });
+
+  it.each([
+    'yesterday run lanes=2',
+    '2026-12-19T11:00:00 run lanes=2',
+    '2026-12-19T11:00Z run lanes=2',
+    '2026-12-19T11:00:00.Z - run lanes=2',
+    '1734606000 #3 run lanes=2',
+    '  2026/12/19 11:00:00 UTC run  lanes=2',
+  ])('refuses %j as the current run line, after a good earlier one', (bad) => {
+    expect(() => verdict([runLine(0), closed(1, 1), bad, closed(80, 2)], 90)).toThrow(
+      /bad time on the run line/,
+    );
+  });
+
   it('refuses a run line whose time is shaped right but is no date', () => {
     expect(() => verdict(['2026-13-45T10:00:00Z run lanes=2', closed(1, 3)], 2)).toThrow(
       /bad time on the run line/,
