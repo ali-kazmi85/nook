@@ -318,9 +318,16 @@ describe('BoardCache', () => {
     expect(await reopened(name)).toBe('last keystrokes');
   });
 
-  describe('merging the stored updates', () => {
+  describe('merging the stored updates', { timeout: 30_000 }, () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
     afterEach(() => vi.useRealTimers());
+
+    /**
+     * How long a merge of the stored updates may take: a fraction of a second alone, but
+     * past `vi.waitFor`'s 1 s default when other test runs share the CPU (issue 205). The
+     * tests here get room for it past Vitest's 5 s default.
+     */
+    const MERGED = { timeout: 10_000 };
 
     /** Enough edits for y-indexeddb's trim. */
     function fill(doc: Y.Doc) {
@@ -354,7 +361,7 @@ describe('BoardCache', () => {
         await settled(name);
         fillAs(a.doc, 'a');
         await vi.advanceTimersByTimeAsync(1000);
-        await vi.waitFor(() => expect(a.cache._dbsize).toBeLessThan(3));
+        await vi.waitFor(() => expect(a.cache._dbsize).toBeLessThan(3), MERGED);
         a.cache.destroy();
         b.cache.destroy();
         expect(await reopenedTabs(name)).toEqual({
@@ -372,7 +379,7 @@ describe('BoardCache', () => {
         // The merge's transaction is open; the other tab's write queues behind it.
         expect(transactions).toHaveBeenCalledOnce();
         typeAs(b.doc, 'b', 'during the merge');
-        await vi.waitFor(() => expect(a.cache._dbsize).toBeLessThan(3));
+        await vi.waitFor(() => expect(a.cache._dbsize).toBeLessThan(3), MERGED);
         await settled(name);
         a.cache.destroy();
         b.cache.destroy();
@@ -390,7 +397,7 @@ describe('BoardCache', () => {
         await vi.waitFor(() => {
           expect(a.cache._dbsize).toBeLessThan(5);
           expect(b.cache._dbsize).toBeLessThan(5);
-        });
+        }, MERGED);
         await settled(name);
         a.cache.destroy();
         b.cache.destroy();
@@ -406,7 +413,7 @@ describe('BoardCache', () => {
       const { cache, doc } = await openCache(name);
       fill(doc);
       await vi.advanceTimersByTimeAsync(1000);
-      await vi.waitFor(() => expect(cache._dbsize).toBeLessThan(3));
+      await vi.waitFor(() => expect(cache._dbsize).toBeLessThan(3), MERGED);
       cache.destroy();
       expect(await reopened(name)).toBe('x'.repeat(PREFERRED_TRIM_SIZE));
     });

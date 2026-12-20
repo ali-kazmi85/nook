@@ -46,6 +46,18 @@ interface Run {
 }
 
 /**
+ * How long one next.sh run may take before it counts as hung. Each run starts dozens of
+ * bash, jq and curl processes: a second or two alone, but past 30 s when two full test
+ * runs share the machine and every process start waits its turn (#205).
+ */
+const PICK_TIMEOUT_MS = 120_000;
+/**
+ * The tests' own timeout: room for several next.sh runs that slow, while a hung one still
+ * ends at PICK_TIMEOUT_MS and fails on its exit code, with its stderr.
+ */
+const PICKS = { timeout: 300_000 };
+
+/**
  * Runs next.sh with `args` against the repo `id`. Claims are confirmed with no pause
  * (FACTORY_CLAIM_SETTLE=0) unless `env` says otherwise; an undefined value unsets it.
  */
@@ -66,7 +78,7 @@ function pick(
       [nextSh, ...args],
       {
         env: Object.fromEntries(Object.entries(vars).filter(([, v]) => v !== undefined)),
-        timeout: 30_000,
+        timeout: PICK_TIMEOUT_MS,
       },
       (error, stdout, stderr) =>
         resolve({ code: error ? Number(error.code ?? 1) : 0, stdout, stderr }),
@@ -110,7 +122,7 @@ const overlaps = (a: Issue, b: Issue) =>
   alone(b.labels) ||
   areas(a.labels).some((x) => b.labels.includes(x));
 
-describe.concurrent('next.sh --lanes: arguments', { timeout: 60_000 }, () => {
+describe.concurrent('next.sh --lanes: arguments', PICKS, () => {
   const issues = [{ number: 3, labels: [] }];
 
   it.each([[[]], [['--lanes', '1']]])(
@@ -168,7 +180,7 @@ describe.concurrent('next.sh --lanes: arguments', { timeout: 60_000 }, () => {
   });
 });
 
-describe.concurrent('next.sh --lanes: which issues run together', { timeout: 60_000 }, () => {
+describe.concurrent('next.sh --lanes: which issues run together', PICKS, () => {
   const cases: [string, number, Issue[], string[], number[]][] = [
     // name, lanes, open issues, expected lanes, expected overlapping
     [
@@ -563,7 +575,7 @@ describe.concurrent('next.sh --lanes: which issues run together', { timeout: 60_
   });
 });
 
-describe.concurrent('next.sh --lanes: claims', { timeout: 60_000 }, () => {
+describe.concurrent('next.sh --lanes: claims', PICKS, () => {
   const two = () => [
     { number: 3, labels: ['area:web'] },
     { number: 5, labels: ['area:api'] },
@@ -893,6 +905,13 @@ function effective(issues: Issue[], i: Issue): number {
   return Math.min(...nodes.filter((x) => seen.has(x.number)).map(ownPriority));
 }
 
+/**
+ * A generated test runs next.sh hundreds of times (the 200-seed one takes about 20 s
+ * alone), alongside the other tests of its file. On a machine shared with other test runs
+ * that can take many times as long (#205), so these get more than the other tests' PICKS.
+ */
+const GENERATED = { timeout: 600_000 };
+
 /** Runs `check` for seeds 1..`count`, four at a time (each spawns two or three pickers). */
 async function seeds(count: number, check: (seed: number) => Promise<void>): Promise<void> {
   let next = 1;
@@ -902,10 +921,10 @@ async function seeds(count: number, check: (seed: number) => Promise<void>): Pro
   await Promise.all(Array.from({ length: 4 }, worker));
 }
 
-describe.concurrent('next.sh --lanes over generated backlogs', { timeout: 60_000 }, () => {
+describe.concurrent('next.sh --lanes over generated backlogs', PICKS, () => {
   const SEEDS = 24;
 
-  it(`${SEEDS} seeds × 2–4 lanes: --lanes 1 is next.sh; in-progress first, no overlaps, every free lane filled, top pick as next.sh, claims only on picks`, async () => {
+  it(`${SEEDS} seeds × 2–4 lanes: --lanes 1 is next.sh; in-progress first, no overlaps, every free lane filled, top pick as next.sh, claims only on picks`, GENERATED, async () => {
     await seeds(SEEDS, async (seed) => {
       const b = backlog(seed);
       const n = 2 + (seed % 3);
@@ -978,7 +997,7 @@ describe.concurrent('next.sh --lanes over generated backlogs', { timeout: 60_000
     });
   });
 
-  it(`${SEEDS / 2} seeds: two pickers racing never hold one issue twice or overlapping issues`, async () => {
+  it(`${SEEDS / 2} seeds: two pickers racing never hold one issue twice or overlapping issues`, GENERATED, async () => {
     let raced = 0;
     await seeds(SEEDS / 2, async (seed) => {
       const b = backlog(1000 + seed);
@@ -1020,7 +1039,7 @@ describe.concurrent('next.sh --lanes over generated backlogs', { timeout: 60_000
 
 // Refills (#192): `--lanes N --holding A,B,…` picks for the lanes a run has free while its
 // other lanes still hold issues A, B, …
-describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, () => {
+describe.concurrent('next.sh --lanes --holding: refills', PICKS, () => {
   const refill = async (id: string, n: number, held: string): Promise<Lanes> => {
     const run = await pick(id, ['--lanes', String(n), '--holding', held]);
     expect(run.code, run.stderr).toBe(0);
@@ -1458,7 +1477,7 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     return { issues, held, n };
   }
 
-  it(`200 seeds × 1–8 held × 2–9 lanes: a refill holds the run's other lanes, resumes only unheld issues, overlaps nothing and fills what it can above the priority barrier`, async () => {
+  it(`200 seeds × 1–8 held × 2–9 lanes: a refill holds the run's other lanes, resumes only unheld issues, overlaps nothing and fills what it can above the priority barrier`, GENERATED, async () => {
     let filled = 0;
     let heldAlone = 0;
     let resumed = 0;
@@ -1548,7 +1567,7 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     expect(barred).toBeGreaterThanOrEqual(10);
   });
 
-  it('20 seeds: a refill racing a whole-run picker never holds one issue twice or overlapping issues', async () => {
+  it('20 seeds: a refill racing a whole-run picker never holds one issue twice or overlapping issues', GENERATED, async () => {
     let raced = 0;
     await seeds(20, async (seed) => {
       const { issues, held, n } = midRun(4000 + seed);

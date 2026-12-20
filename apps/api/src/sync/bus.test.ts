@@ -6,17 +6,42 @@ import { localRedisUrl } from '../test/redis';
 import {
   BUS_READY_TIMEOUT_MS,
   BusUnavailableError,
+  busRedisErrorLog,
   createBusFromEnv,
+  createBusRedis,
   createMemoryBus,
   createRedisBus,
   createRedisBusFromClients,
   decodeBusMessage,
   encodeBusMessage,
   type Bus,
+  type BusConnection,
   type BusMessage,
 } from './bus';
 
 const redisUrl = localRedisUrl();
+
+/**
+ * `createRedisBus` without its production timeouts: a 250 ms command timeout, and half a
+ * second for the subscriber to connect. On a machine shared with other test runs these
+ * tests would race them (#205), and what they check is delivery. The timeouts have
+ * tests of their own (here, redis-freeze and bus-redis-error).
+ */
+function patientRedisBus(url: string, onError?: (error: unknown) => void): Bus {
+  const patient = 30_000;
+  const connection = (name: BusConnection) => {
+    const redis = createBusRedis(url, busRedisErrorLog(name));
+    redis.options.commandTimeout = patient;
+    redis.options.socketTimeout = patient;
+    return redis;
+  };
+  return createRedisBusFromClients(
+    connection('publisher'),
+    connection('subscriber'),
+    onError,
+    patient,
+  );
+}
 
 /** Subscribes, and once subscribed returns a promise for the next message. */
 async function nextMessage(bus: Bus, channel: string): Promise<{ next: Promise<BusMessage> }> {
@@ -93,15 +118,15 @@ busContract('memory bus', () => {
 
 describe.skipIf(!redisUrl)('redis bus (local REDIS_URL)', () => {
   busContract('across two connections, like two instances', () => [
-    createRedisBus(redisUrl ?? ''),
-    createRedisBus(redisUrl ?? ''),
+    patientRedisBus(redisUrl ?? ''),
+    patientRedisBus(redisUrl ?? ''),
   ]);
 });
 
 describe.skipIf(!redisUrl)('redis bus with a malformed frame (local REDIS_URL)', () => {
   it('reports and skips the frame instead of throwing, then keeps delivering', async () => {
     const errors: unknown[] = [];
-    const bus = createRedisBus(redisUrl ?? '', (error) => errors.push(error));
+    const bus = patientRedisBus(redisUrl ?? '', (error) => errors.push(error));
     const raw = new Redis(redisUrl ?? '');
     try {
       const channel = `test:${randomUUID()}`;

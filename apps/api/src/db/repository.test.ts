@@ -281,6 +281,9 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
   it('appendUpdate rejects an unknown board', async () => {
     await expect(appendUpdate(handle.db, randomUUID(), new Uint8Array([0, 0]))).rejects.toThrow();
   });
+  // 2,000 appends, each waiting on the board row lock behind about 900 compactions of a
+  // board that grows to 1,000 notes: about 40 s of Postgres and Yjs work alone, and
+  // several times that on a machine shared with other test runs (#205).
   it('loses nothing when 2 writers append 1,000 updates each while compacting (#23)', async () => {
     const { expected, loaded, compactionsDuringWrites } = await stressCompaction(handle.db);
 
@@ -288,7 +291,7 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     expect(stressContent(loaded)).toEqual(stressContent(expected));
     expect(stressContent(loaded).notes).toHaveLength(1_000);
     expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(expected));
-  }, 120_000);
+  }, 300_000);
 
   it('skips corrupt tail updates on load and compaction, reporting their seqs (#23)', async () => {
     const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('corrupt'), 'Corrupt');
@@ -432,8 +435,13 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
       const pending = run();
       let waiting = '';
       for (let i = 0; i < 500 && !waiting; i++) {
+        // `query` comes from a snapshot of the session's status, taken before the lock
+        // check: on a busy machine the snapshot can still show the session idle after its
+        // BEGIN while the lock check already finds it waiting (#205). Only a session the
+        // snapshot shows running a statement can name the one that waits.
         const blocked = await observer.query<{ query: string }>(
-          'SELECT query FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+          `SELECT query FROM pg_stat_activity
+           WHERE $1 = ANY(pg_blocking_pids(pid)) AND state = 'active' AND query !~* '^\\s*begin'`,
           [rows[0]?.pid],
         );
         waiting = blocked.rows[0]?.query ?? '';

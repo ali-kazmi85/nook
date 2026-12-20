@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REDIS_COMMAND_TIMEOUT_MS } from '../redis';
 import { localRedisUrl } from '../test/redis';
 import { redisProxy, type TcpProxy } from '../test/tcp-proxy';
 import {
@@ -13,168 +14,190 @@ import {
 } from './bus';
 
 const redisUrl = localRedisUrl();
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The subscriber's socket and command timeouts, longer than any test. The tests make every
+ * drop themselves, and time out only the command meant to: on a busy machine the
+ * production timers would fail steps meant to succeed, and a SUBSCRIBE that timed out
+ * would be sent again (#205).
+ */
+const NO_TIMEOUT_MS = 30_000;
+
+/** A bus subscriber through `proxy`, with no timeouts of its own (see NO_TIMEOUT_MS). */
+function patientSubscriber(proxy: TcpProxy): Redis {
+  const subscriber = createBusRedis(proxy.url, () => undefined);
+  subscriber.options.socketTimeout = NO_TIMEOUT_MS;
+  subscriber.options.commandTimeout = NO_TIMEOUT_MS;
+  return subscriber;
+}
+
+/** How many SUBSCRIBEs naming `channel` the proxy passed on to Redis. */
+function subscribesTo(proxy: TcpProxy, channel: string): number {
+  return proxy
+    .commands()
+    .filter(([name, ...args]) => name?.toLowerCase() === 'subscribe' && args.includes(channel))
+    .length;
+}
 
 /**
  * #116: after a reconnect, the bus alone subscribes its channels again, once each, and
- * tells their handlers when that SUBSCRIBE went through. A MONITOR connection on the real
- * Redis counts every SUBSCRIBE that reaches it; the bus's subscriber goes through a proxy
- * the test drops and restores.
+ * tells their handlers when that SUBSCRIBE went through. The bus's subscriber goes through
+ * a proxy the test drops and restores, which counts every SUBSCRIBE it passes on to Redis
+ * (not MONITOR, which falls seconds behind on a busy Redis, #205).
  */
-describe.skipIf(!redisUrl)('redis bus SUBSCRIBEs after a reconnect (#116)', () => {
-  let proxy: TcpProxy;
-  let monitor: Redis;
-  let direct: Redis;
-  let subscriber: Redis;
-  let bus: Bus;
-  /** Channel → how many SUBSCRIBEs for it reached Redis. */
-  let subscribes: Map<string, number>;
-  /** ECHO markers MONITOR has shown. */
-  let seen: Set<string>;
-  let stderr: ReturnType<typeof vi.spyOn>;
+/**
+ * Each test takes about a second alone, and a reconnect that long or longer when other
+ * test runs share the machine (#205). The waits below are for events: a longer bound
+ * only matters when one never comes.
+ */
+const RECONNECT_TEST_TIMEOUT_MS = 30_000;
 
-  beforeEach(async () => {
-    stderr = vi.spyOn(console, 'error');
-    subscribes = new Map();
-    seen = new Set();
-    proxy = await redisProxy(redisUrl ?? '');
-    monitor = await new Redis(redisUrl ?? '').monitor();
-    monitor.on('monitor', (_time: string, args: string[]) => {
-      if (args[0]?.toLowerCase() === 'echo') seen.add(args[1] ?? '');
-      if (args[0]?.toLowerCase() !== 'subscribe') return;
-      for (const channel of args.slice(1))
-        subscribes.set(channel, (subscribes.get(channel) ?? 0) + 1);
-    });
-    direct = new Redis(redisUrl ?? '');
-    subscriber = createBusRedis(proxy.url, () => undefined);
-    bus = createRedisBusFromClients(
-      createBusRedis(redisUrl ?? '', () => undefined),
-      subscriber,
-    );
-    await once(subscriber, 'ready');
-  });
+describe.skipIf(!redisUrl)(
+  'redis bus SUBSCRIBEs after a reconnect (#116)',
+  { timeout: RECONNECT_TEST_TIMEOUT_MS },
+  () => {
+    let proxy: TcpProxy;
+    let direct: Redis;
+    let subscriber: Redis;
+    let bus: Bus;
+    let stderr: ReturnType<typeof vi.spyOn>;
 
-  afterEach(async () => {
-    await bus.close();
-    await proxy.close();
-    direct.disconnect();
-    monitor.disconnect();
-    expect(stderr).not.toHaveBeenCalled();
-    stderr.mockRestore();
-  });
-
-  /** Waits until `condition` holds, polling. */
-  async function until(condition: () => boolean, timeoutMs = 5_000) {
-    const deadline = Date.now() + timeoutMs;
-    while (!condition()) {
-      if (Date.now() > deadline) throw new Error('timed out waiting');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  }
-
-  /**
-   * Lets any late SUBSCRIBE (such as ioredis's own resubscribe) reach Redis, then waits
-   * until MONITOR has shown everything Redis ran until now, however slow its stream is.
-   */
-  async function settle() {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const marker = randomUUID();
-    await direct.echo(marker);
-    await until(() => seen.has(marker));
-  }
-
-  async function reconnect() {
-    await proxy.stop();
-    await until(() => subscriber.status !== 'ready');
-    await proxy.start();
-  }
-
-  /** Subscribes `count` fresh channels, each counting its onResubscribed calls. */
-  async function channels(count: number) {
-    const made = Array.from({ length: count }, () => ({
-      name: `board:${randomUUID()}`,
-      resubscribed: 0,
-      received: [] as BusMessage[],
-      unsubscribe: (async () => undefined) as Unsubscribe,
-    }));
-    for (const channel of made) {
-      channel.unsubscribe = await bus.subscribe(
-        channel.name,
-        (message) => channel.received.push(message),
-        () => (channel.resubscribed += 1),
+    beforeEach(async () => {
+      stderr = vi.spyOn(console, 'error');
+      proxy = await redisProxy(redisUrl ?? '');
+      direct = new Redis(redisUrl ?? '');
+      subscriber = patientSubscriber(proxy);
+      bus = createRedisBusFromClients(
+        createBusRedis(redisUrl ?? '', () => undefined),
+        subscriber,
       );
+      await once(subscriber, 'ready');
+    });
+
+    afterEach(async () => {
+      await bus.close();
+      await proxy.close();
+      direct.disconnect();
+      expect(stderr).not.toHaveBeenCalled();
+      stderr.mockRestore();
+    });
+
+    /** Waits until `condition` holds, polling. */
+    async function until(condition: () => boolean, timeoutMs = 15_000) {
+      const deadline = Date.now() + timeoutMs;
+      while (!condition()) {
+        if (Date.now() > deadline) throw new Error('timed out waiting');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
     }
-    await settle();
-    expect(made.map((c) => subscribes.get(c.name))).toEqual(made.map(() => 1));
-    return made;
-  }
 
-  it.each([1, 3])(
-    'sends one SUBSCRIBE per channel (%i channels) on each of three reconnects, then delivers',
-    async (count) => {
-      const made = await channels(count);
+    /** How many SUBSCRIBEs for `channel` reached Redis. */
+    const subscribes = (channel: string | undefined) => subscribesTo(proxy, channel ?? '');
 
-      for (let round = 1; round <= 3; round += 1) {
-        await reconnect();
-        await until(() => made.every((c) => c.resubscribed === round));
-        await settle();
-        expect(made.map((c) => subscribes.get(c.name))).toEqual(made.map(() => 1 + round));
-      }
+    /**
+     * Gives a late SUBSCRIBE (such as ioredis's own resubscribe) time to be sent; then, on
+     * a connection still up, waits for the reply to a PING sent behind it, so whatever the
+     * subscriber sent before has passed the proxy.
+     */
+    async function settle() {
+      await sleep(300);
+      if (subscriber.status === 'ready') await subscriber.ping();
+    }
 
+    async function reconnect() {
+      await proxy.stop();
+      await until(() => subscriber.status !== 'ready');
+      await proxy.start();
+    }
+
+    /** Subscribes `count` fresh channels, each counting its onResubscribed calls. */
+    async function channels(count: number) {
+      const made = Array.from({ length: count }, () => ({
+        name: `board:${randomUUID()}`,
+        resubscribed: 0,
+        received: [] as BusMessage[],
+        unsubscribe: (async () => undefined) as Unsubscribe,
+      }));
       for (const channel of made) {
-        const frame = Buffer.concat([Buffer.from([1]), Buffer.from('x'), Buffer.from([7])]);
-        await direct.publish(channel.name, frame);
+        channel.unsubscribe = await bus.subscribe(
+          channel.name,
+          (message) => channel.received.push(message),
+          () => (channel.resubscribed += 1),
+        );
       }
-      await until(() => made.every((c) => c.received.length === 1));
-    },
-    20_000,
-  );
+      await settle();
+      expect(made.map((c) => subscribes(c.name))).toEqual(made.map(() => 1));
+      return made;
+    }
 
-  it('subscribes once a channel a room subscribes to while the subscriber reconnects', async () => {
-    const [old] = await channels(1);
-    await proxy.stop();
-    await until(() => subscriber.status === 'reconnecting');
-    const fresh = `board:${randomUUID()}`;
-    // 'connect' comes before the ready check's reply, so the SUBSCRIBE waits for 'ready'.
-    const subscribed = new Promise((resolve, reject) =>
-      subscriber.once('connect', () => {
-        expect(subscriber.status).toBe('connect');
-        bus.subscribe(fresh, () => undefined).then(resolve, reject);
-      }),
+    it.each([1, 3])(
+      'sends one SUBSCRIBE per channel (%i channels) on each of three reconnects, then delivers',
+      async (count) => {
+        const made = await channels(count);
+
+        for (let round = 1; round <= 3; round += 1) {
+          await reconnect();
+          await until(() => made.every((c) => c.resubscribed === round));
+          await settle();
+          expect(made.map((c) => subscribes(c.name))).toEqual(made.map(() => 1 + round));
+        }
+
+        for (const channel of made) {
+          const frame = Buffer.concat([Buffer.from([1]), Buffer.from('x'), Buffer.from([7])]);
+          await direct.publish(channel.name, frame);
+        }
+        await until(() => made.every((c) => c.received.length === 1));
+      },
     );
-    await proxy.start();
-    await subscribed;
 
-    await until(() => old?.resubscribed === 1);
-    await settle();
-    expect(subscribes.get(fresh)).toBe(1);
-    expect(subscribes.get(old?.name ?? '')).toBe(2);
-  });
+    it('subscribes once a channel a room subscribes to while the subscriber reconnects', async () => {
+      const [old] = await channels(1);
+      await proxy.stop();
+      await until(() => subscriber.status === 'reconnecting');
+      const fresh = `board:${randomUUID()}`;
+      // 'connect' comes before the ready check's reply, so the SUBSCRIBE waits for 'ready'.
+      const subscribed = new Promise((resolve, reject) =>
+        subscriber.once('connect', () => {
+          expect(subscriber.status).toBe('connect');
+          bus.subscribe(fresh, () => undefined).then(resolve, reject);
+        }),
+      );
+      await proxy.start();
+      await subscribed;
 
-  it('does not subscribe again a channel unsubscribed before the reconnect', async () => {
-    const [kept, gone] = await channels(2);
-    await gone?.unsubscribe();
-    await reconnect();
-    await until(() => kept?.resubscribed === 1);
-    await settle();
-    expect(subscribes.get(kept?.name ?? '')).toBe(2);
-    expect(subscribes.get(gone?.name ?? '')).toBe(1);
-    expect(gone?.resubscribed).toBe(0);
-  });
+      await until(() => old?.resubscribed === 1);
+      await settle();
+      expect(subscribes(fresh)).toBe(1);
+      expect(subscribes(old?.name)).toBe(2);
+    });
 
-  it('closes mid-reconnect without subscribing again or telling anyone', async () => {
-    const [channel] = await channels(1);
-    await proxy.stop();
-    await until(() => subscriber.status === 'reconnecting');
-    await bus.close();
-    await proxy.start();
-    await settle();
-    await settle();
+    it('does not subscribe again a channel unsubscribed before the reconnect', async () => {
+      const [kept, gone] = await channels(2);
+      await gone?.unsubscribe();
+      await reconnect();
+      await until(() => kept?.resubscribed === 1);
+      await settle();
+      expect(subscribes(kept?.name)).toBe(2);
+      expect(subscribes(gone?.name)).toBe(1);
+      expect(gone?.resubscribed).toBe(0);
+    });
 
-    expect(subscriber.status).toBe('end');
-    expect(subscribes.get(channel?.name ?? '')).toBe(1);
-    expect(channel?.resubscribed).toBe(0);
-  });
-});
+    it('closes mid-reconnect without subscribing again or telling anyone', async () => {
+      const [channel] = await channels(1);
+      await proxy.stop();
+      await until(() => subscriber.status === 'reconnecting');
+      await bus.close();
+      await proxy.start();
+      await settle();
+      await settle();
+
+      expect(subscriber.status).toBe('end');
+      expect(subscribes(channel?.name)).toBe(1);
+      expect(channel?.resubscribed).toBe(0);
+    });
+  },
+);
 
 /**
  * A channel whose first SUBSCRIBE a drop interrupts (#116): the reconnect's resubscribe
@@ -187,31 +210,16 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
   /** How long Redis stays away, from the drop to accepting connections again. */
   const DELAYS_MS = [0, 20, 50, 100, 150, 200, 300, 600];
   const RUNS_PER_DELAY = 3;
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const frame = Buffer.concat([Buffer.from([1]), Buffer.from('x'), Buffer.from([7])]);
 
   let direct: Redis;
-  let monitor: Redis;
-  /** Channel → how many SUBSCRIBEs for it reached Redis, across every run. */
-  const subscribes = new Map<string, number>();
-  /** ECHO markers MONITOR has shown. */
-  const echoed = new Set<string>();
 
-  beforeAll(async () => {
+  beforeAll(() => {
     direct = new Redis(redisUrl ?? '');
-    monitor = await new Redis(redisUrl ?? '').monitor();
-    monitor.on('monitor', (_time: string, args: string[]) => {
-      const command = args[0]?.toLowerCase();
-      if (command === 'echo') echoed.add(args[1] ?? '');
-      if (command !== 'subscribe') return;
-      for (const channel of args.slice(1))
-        subscribes.set(channel, (subscribes.get(channel) ?? 0) + 1);
-    });
   });
 
   afterAll(() => {
     direct.disconnect();
-    monitor.disconnect();
   });
 
   async function numsub(channel: string): Promise<number> {
@@ -219,11 +227,26 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
     return count;
   }
 
-  /** Waits until MONITOR has shown every command Redis ran before this call. */
-  async function monitored() {
-    const marker = randomUUID();
-    await direct.echo(marker);
-    while (!echoed.has(marker)) await sleep(5);
+  /**
+   * The first send of a SUBSCRIBE for `channel` gets the production command timeout, as
+   * the one a drop interrupts must; every other command keeps NO_TIMEOUT_MS. The bus
+   * sends it a tick after `subscribe()` is called, once the subscriber is ready.
+   */
+  function productionTimeoutFor(subscriber: Redis, channel: string) {
+    const send = subscriber.sendCommand.bind(subscriber);
+    let first = true;
+    subscriber.sendCommand = (command, stream) => {
+      if (!first || command.name !== 'subscribe' || !command.args.includes(channel)) {
+        return send(command, stream);
+      }
+      first = false;
+      subscriber.options.commandTimeout = REDIS_COMMAND_TIMEOUT_MS;
+      try {
+        return send(command, stream);
+      } finally {
+        subscriber.options.commandTimeout = NO_TIMEOUT_MS;
+      }
+    };
   }
 
   /**
@@ -234,10 +257,7 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
    */
   async function run(delayMs: number, retryMs?: number): Promise<string> {
     const proxy = await redisProxy(redisUrl ?? '');
-    const subscriber = createBusRedis(proxy.url, () => undefined);
-    // The test makes every drop itself: the socket timeout mustn't add one of its own
-    // when a busy machine starves the event loop while the proxy is frozen.
-    subscriber.options.socketTimeout = 30_000;
+    const subscriber = patientSubscriber(proxy);
     if (retryMs !== undefined) subscriber.options.retryStrategy = () => retryMs;
     const bus = createRedisBusFromClients(
       createBusRedis(redisUrl ?? '', () => undefined),
@@ -248,6 +268,7 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
       const old = `board:${randomUUID()}`;
       await bus.subscribe(old, () => undefined);
       const fresh = `board:${randomUUID()}`;
+      productionTimeoutFor(subscriber, fresh);
       let received = 0;
       proxy.freeze();
       const outcome = bus
@@ -265,20 +286,19 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
       const result = await outcome;
       while (subscriber.status !== 'ready') await sleep(10);
       // A resent SUBSCRIBE, or the UNSUBSCRIBE behind a timed-out one, went out on
-      // 'ready', so it has run once a PING sent after it is answered.
+      // 'ready', so it has run (and passed the proxy) once a PING sent after it is answered.
       await subscriber.ping();
-      await monitored();
 
       expect(await numsub(old), `old channel, ${result}`).toBe(1);
       // The frozen first SUBSCRIBE never reached Redis: the drop destroyed it. So what
       // reached Redis is ioredis's resend, plus the reconnect's resubscribe if it didn't
       // leave the channel to that SUBSCRIBE (Redis would hide the second one in NUMSUB).
-      const sent = subscribes.get(fresh) ?? 0;
+      const sent = subscribesTo(proxy, fresh);
       if (result === 'subscribed') {
         expect(sent, 'SUBSCRIBEs that reached Redis').toBe(1);
         expect(await numsub(fresh)).toBe(1);
         await direct.publish(fresh, frame);
-        const deadline = Date.now() + 2_000;
+        const deadline = Date.now() + 10_000;
         while (received === 0 && Date.now() < deadline) await sleep(10);
         expect(received).toBe(1);
       } else {
@@ -292,6 +312,7 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
     }
   }
 
+  // 48 runs, 3 at a time: about 5 s alone, several times that on a shared machine (#205).
   it('ends subscribed and delivering, or not subscribed, for drops of 0 to 600 ms', async () => {
     const stderr = vi.spyOn(console, 'error');
     try {
@@ -323,5 +344,5 @@ describe.skipIf(!redisUrl)('redis bus SUBSCRIBE interrupted by a drop (#116)', (
     } finally {
       stderr.mockRestore();
     }
-  }, 20_000);
+  }, 90_000);
 });

@@ -24,7 +24,16 @@ const redisUrl = localRedisUrl();
  * outage. Each instance is wired like `createGatewayFromEnv`: its own bus, and one
  * command connection for the connection limiter and the socket slots.
  */
-describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106)', () => {
+/**
+ * How long a `vi.waitFor` here waits for the gateways, Postgres and Redis to get where
+ * the test expects: well under a second alone, but past `vi.waitFor`'s 1 s default when
+ * other test runs share the machine (#205). Each wait ends as soon as its check passes.
+ */
+const SETTLED = { timeout: 5_000 };
+/** The tests' own timeout, past Vitest's 5 s default, with room for those waits. */
+const ROOM = { timeout: 30_000 };
+
+describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106)', ROOM, () => {
   let handle: DbHandle;
   let proxy: TcpProxy;
   let instances: RedisInstance[] = [];
@@ -125,7 +134,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106
     expect(noteTexts(a.doc)).toEqual(all);
     await a.until(() => a.awareness.getStates().get(b.doc.clientID)?.name === 'Bo');
     await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada');
-    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all));
+    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all), SETTLED);
   });
 
   it('resubscribes once Redis is back and converges with the other instance, edits from both sides included', async () => {
@@ -143,12 +152,14 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway through a Redis outage (#106
     addNote(b.doc, 'b during outage');
     a.awareness.setLocalState({ name: 'Ada' });
     b.awareness.setLocalState({ name: 'Bo' });
-    await vi.waitFor(async () => expect(await storedTexts(id)).toHaveLength(3));
+    await vi.waitFor(async () => expect(await storedTexts(id)).toHaveLength(3), SETTLED);
     expect(noteTexts(b.doc)).not.toContain('a during outage');
-    await vi.waitFor(() =>
-      expect(second.events.filter((e) => e.event === 'bus_subscribe_fail').length).toBeGreaterThan(
-        1,
-      ),
+    await vi.waitFor(
+      () =>
+        expect(
+          second.events.filter((e) => e.event === 'bus_subscribe_fail').length,
+        ).toBeGreaterThan(1),
+      SETTLED,
     );
 
     await redisUp();

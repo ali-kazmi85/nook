@@ -22,6 +22,46 @@ export interface TcpProxy {
    */
   thaw(options?: { halfOpen?: boolean }): void;
   close(): Promise<void>;
+  /**
+   * Every command the proxy has passed on to Redis, as `[name, ...args]`: per connection
+   * in the order sent, the connections in the order they were opened. Bytes a frozen
+   * connection holds, or a stop drops, never count. Unlike MONITOR on the Redis side, this
+   * is up to date as soon as a reply to a later command on the connection has come back,
+   * however busy the machine and Redis are (#205).
+   */
+  commands(): string[][];
+}
+
+/**
+ * The commands in a client's RESP stream: arrays of bulk strings, as clients send them.
+ * An unfinished command at the end, and anything after bytes that aren't one, are left out.
+ */
+export function respCommands(stream: Buffer): string[][] {
+  const commands: string[][] = [];
+  let at = 0;
+  /** The number on the line at `at` after its `prefix` (`*` or `$`), or null. */
+  const header = (prefix: string): number | null => {
+    const end = stream.indexOf('\r\n', at);
+    if (end < 0 || stream.toString('latin1', at, at + 1) !== prefix) return null;
+    const text = stream.toString('latin1', at + 1, end);
+    if (!/^\d+$/.test(text)) return null;
+    at = end + 2;
+    return Number(text);
+  };
+  for (;;) {
+    const count = header('*');
+    if (count === null) return commands;
+    const args: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const length = header('$');
+      if (length === null || stream.toString('latin1', at + length, at + length + 2) !== '\r\n') {
+        return commands;
+      }
+      args.push(stream.toString('utf8', at, at + length));
+      at += length + 2;
+    }
+    commands.push(args);
+  }
 }
 
 /**
@@ -36,6 +76,8 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
   let server: net.Server | null = null;
   let port = 0;
   let frozen = false;
+  /** Per connection, the chunks its client sent that the proxy passed on. */
+  const forwarded: Buffer[][] = [];
 
   function track(socket: net.Socket) {
     sockets.add(socket);
@@ -60,6 +102,9 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
         return;
       }
       const upstream = net.connect(Number(target.port || 6379), target.hostname);
+      const chunks: Buffer[] = [];
+      forwarded.push(chunks);
+      client.on('data', (chunk: Buffer) => chunks.push(chunk));
       link(client, upstream);
       track(client);
       track(upstream);
@@ -101,5 +146,6 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
     freeze,
     thaw,
     close: stop,
+    commands: () => forwarded.flatMap((chunks) => respCommands(Buffer.concat(chunks))),
   };
 }

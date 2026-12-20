@@ -17,6 +17,8 @@ import {
   journalMigrations,
   migrateToInit,
   previousGenerationColumns,
+  FRESH_DATABASE_TEST_TIMEOUT_MS,
+  GIVE_UP_WITHIN_MS,
   settleWithin,
   testDatabaseUrl,
   withFreshDatabase,
@@ -51,7 +53,10 @@ async function withIsolatedDb(use: (handle: DbHandle, url: string) => Promise<vo
   });
 }
 
-describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
+/** Most tests create a database of their own and migrate it (#205). */
+const OWN_DATABASE = { timeout: FRESH_DATABASE_TEST_TIMEOUT_MS };
+
+describe.skipIf(!databaseUrl)('migrateDb (Postgres)', OWN_DATABASE, () => {
   it('migrates a fresh database once, even when three migrators race', async () => {
     await withIsolatedDb(async (fresh, url) => {
       await Promise.all([migrateDb(fresh), migrateDb(fresh), migrateDb(fresh)]);
@@ -224,7 +229,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
               ddlLockTimeoutMs: 300,
               statementTimeoutMs: 2_500,
             }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow('a migration waited over 300 ms for a table lock');
         await blocker.query('ROLLBACK');
@@ -284,7 +289,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
         await expect(
           settleWithin(
             migrateDb(handle, { ddlLockTimeoutMs: 300, statementTimeoutMs: 2_500 }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow(
           'a migration waited over 300 ms for a table lock another session holds; rolled back, no migration applied',
@@ -306,7 +311,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
         await expect(
           settleWithin(
             migrateDb(handle, { ddlLockTimeoutMs: 300, statementTimeoutMs: 2_500 }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow('a migration waited over 300 ms for a table lock');
       }, holdJournalLock);
@@ -317,7 +322,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
         await expect(
           settleWithin(
             migrateDb(handle, { ddlLockTimeoutMs: 2_500, statementTimeoutMs: 300 }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow(
           'a migration statement was canceled (statement_timeout 300 ms, or by an operator); rolled back, no migration applied',

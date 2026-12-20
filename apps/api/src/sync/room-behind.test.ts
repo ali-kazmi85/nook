@@ -98,7 +98,13 @@ function updatesOf(doc: Y.Doc, change: () => void): Uint8Array[] {
   return updates;
 }
 
-describe('Room: a receiver that falls behind is caught up, not closed (#175)', () => {
+/**
+ * Several tests write and encode boards of megabytes: a few hundred ms alone, past
+ * Vitest's 5 s default while another full test run shared the machine (#205).
+ */
+const BOARDS = { timeout: 30_000 };
+
+describe('Room: a receiver that falls behind is caught up, not closed (#175)', BOARDS, () => {
   let rooms: Room[] = [];
   afterEach(async () => {
     await Promise.all(rooms.map((room) => room.close()));

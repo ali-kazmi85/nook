@@ -115,7 +115,15 @@ echo "pnpm $* DATABASE_URL=$DATABASE_URL" >> "$FAKE_LOG"
 exit "\${FAKE_MIGRATE_EXIT:-0}"
 `;
 
-describe('services CLI', () => {
+/**
+ * Each `up` is a Node process that starts a dozen shell processes (the fakes, and the
+ * `cksum` and `grep` they run), and one test runs two at once. That takes well under a
+ * second alone but can pass Vitest's 5 s default on a machine shared with other test
+ * runs (#205). Nothing here waits on time: this only bounds a hang.
+ */
+const CLI_TEST_TIMEOUT_MS = 30_000;
+
+describe('services CLI', { timeout: CLI_TEST_TIMEOUT_MS }, () => {
   const script = fileURLToPath(new URL('./services.mjs', import.meta.url));
   let dir = '';
 

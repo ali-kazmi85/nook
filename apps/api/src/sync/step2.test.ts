@@ -169,7 +169,14 @@ const shapes = [
   ['notes moved by 5 other clients', true],
 ] as const;
 
-describe('syncStep2Frames (#152)', () => {
+/**
+ * These build boards of 1 to 20 MB with Yjs and encode them: about a second each alone,
+ * all CPU. Several times that when other test runs share the CPU (#205), so they get
+ * more than Vitest's 5 s default. Nothing in them waits on time.
+ */
+const BOARD_TEST_TIMEOUT_MS = 30_000;
+
+describe('syncStep2Frames (#152)', { timeout: BOARD_TEST_TIMEOUT_MS }, () => {
   it.each(shapes)(
     `sends a step 2 whose frame is exactly ${MAX_MESSAGE_BYTES} bytes as one frame, byte for byte as before (%s)`,
     (_, moved) => {
@@ -417,7 +424,7 @@ function concurrentHistory(rand: () => number, noteLength: number, bulk = 0) {
   return { server, client };
 }
 
-describe('catchUpFrames (#175)', () => {
+describe('catchUpFrames (#175)', { timeout: BOARD_TEST_TIMEOUT_MS }, () => {
   it.each([0.3, 3])(
     'cuts a %d MB catch-up like a step 2, every frame a sync update of at most 1 MB',
     (mb) => {

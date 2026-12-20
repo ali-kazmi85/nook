@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { redisProxy, type TcpProxy } from './tcp-proxy';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { redisProxy, respCommands, type TcpProxy } from './tcp-proxy';
 
 /** A client of the proxy that records everything it receives. */
 async function client(proxy: TcpProxy) {
@@ -91,5 +91,138 @@ describe('redisProxy freeze (#128)', () => {
     await proxy.stop();
     await proxy.start();
     expect(await (await connected()).echo('a')).toBe('a');
+  });
+});
+
+/** A command as a client sends it: a RESP array of bulk strings. */
+const resp = (args: string[]) =>
+  Buffer.concat([
+    Buffer.from(`*${args.length}\r\n`),
+    ...args.map((arg) => {
+      const bytes = Buffer.from(arg);
+      return Buffer.concat([Buffer.from(`$${bytes.length}\r\n`), bytes, Buffer.from('\r\n')]);
+    }),
+  ]);
+
+/** Mulberry32: a seeded generator. */
+function random(seed: number) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Characters that look like RESP framing, whitespace, and non-ASCII. */
+const ALPHABET = ['a', 'Z', '0', '9', '*', '$', '\r', '\n', '\r\n', ' ', ':', '-', 'ü', '板', '🙂'];
+
+describe('respCommands (#205)', () => {
+  it.each(Array.from({ length: 200 }, (_, seed) => seed))(
+    'seed %i: reads back 1–4 commands of 1–4 arguments, and only the whole ones at every cut',
+    (seed) => {
+      const rand = random(seed + 1);
+      const pick = (n: number) => Math.floor(rand() * n);
+      const commands = Array.from({ length: 1 + pick(4) }, () =>
+        Array.from({ length: 1 + pick(4) }, () =>
+          Array.from({ length: pick(12) }, () => ALPHABET[pick(ALPHABET.length)]).join(''),
+        ),
+      );
+      const encoded = commands.map(resp);
+      const stream = Buffer.concat(encoded);
+
+      expect(respCommands(stream)).toEqual(commands);
+      let whole = 0;
+      let end = encoded[0]?.length ?? 0;
+      for (let cut = 0; cut <= stream.length; cut++) {
+        while (whole < commands.length && cut >= end) {
+          whole += 1;
+          end += encoded[whole]?.length ?? 0;
+        }
+        expect(respCommands(stream.subarray(0, cut))).toEqual(commands.slice(0, whole));
+      }
+    },
+  );
+
+  it.each([
+    ['nothing', '', []],
+    ['an inline command', 'PING\r\n', []],
+    ['an array of an integer', '*1\r\n:1\r\n', []],
+    ['a count that is not a number', '*x\r\n$1\r\na\r\n', []],
+    ['a null array', '*-1\r\n', []],
+    ['a bulk string outside an array', '$4\r\nPING\r\n', []],
+    ['a length that is not a number', '*1\r\n$-1\r\n', []],
+    ['a length one short', '*1\r\n$3\r\nPING\r\n', []],
+    ['a length one over', '*1\r\n$5\r\nPING\r\n', []],
+    ['a payload with no line end', '*1\r\n$4\r\nPINGxx', []],
+    ['an empty array', '*0\r\n', [[]]],
+    ['an empty argument', '*2\r\n$4\r\nECHO\r\n$0\r\n\r\n', [['ECHO', '']]],
+    ['a command, then garbage', '*1\r\n$4\r\nPING\r\nPING\r\n*1\r\n$4\r\nPING\r\n', [['PING']]],
+    ['LF line ends', '*1\n$4\nPING\n', []],
+  ])('reads %s as %j', (_name, text, expected) => {
+    expect(respCommands(Buffer.from(text))).toEqual(expected);
+  });
+});
+
+describe('redisProxy commands (#205)', () => {
+  let echo: net.Server;
+  let proxy: TcpProxy;
+  const sockets: net.Socket[] = [];
+
+  beforeEach(async () => {
+    // Answers in lower case, so what Redis sends back never reads as what the client sent.
+    echo = net.createServer((socket) =>
+      socket.on('data', (chunk: Buffer) => socket.write(chunk.toString('latin1').toLowerCase())),
+    );
+    await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve));
+    const { port } = echo.address() as net.AddressInfo;
+    proxy = await redisProxy(`redis://127.0.0.1:${port}`);
+  });
+
+  afterEach(async () => {
+    for (const socket of sockets.splice(0)) socket.destroy();
+    await proxy.close();
+    await new Promise((resolve) => echo.close(resolve));
+  });
+
+  async function connected() {
+    const c = await client(proxy);
+    sockets.push(c.socket);
+    return c;
+  }
+
+  /** Sends `bytes` and waits until all of it came back: the proxy has passed it on. */
+  async function sent(c: Awaited<ReturnType<typeof client>>, bytes: Buffer) {
+    const before = c.received.length;
+    c.socket.write(bytes);
+    await vi.waitFor(() => expect(c.received.length).toBe(before + bytes.toString().length), {
+      timeout: 10_000,
+    });
+  }
+
+  it('lists what each connection sent, split over chunks, and leaves out what a freeze held and a stop dropped', async () => {
+    const a = await connected();
+    const b = await connected();
+    const first = resp(['SUBSCRIBE', 'board:1']);
+    await sent(a, first.subarray(0, 5));
+    await sent(b, resp(['PING']));
+    await sent(a, first.subarray(5));
+    expect(proxy.commands()).toEqual([['SUBSCRIBE', 'board:1'], ['PING']]);
+
+    proxy.freeze();
+    a.socket.write(resp(['SUBSCRIBE', 'board:2']));
+    await sleep(100);
+    await proxy.stop();
+    expect(proxy.commands()).toEqual([['SUBSCRIBE', 'board:1'], ['PING']]);
+
+    proxy.thaw();
+    await proxy.start();
+    await sent(await connected(), resp(['SUBSCRIBE', 'board:3']));
+    expect(proxy.commands()).toEqual([
+      ['SUBSCRIBE', 'board:1'],
+      ['PING'],
+      ['SUBSCRIBE', 'board:3'],
+    ]);
   });
 });

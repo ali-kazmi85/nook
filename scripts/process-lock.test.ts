@@ -225,8 +225,12 @@ describe('process lock: real processes', () => {
     const path = lockPath();
     const log = join(path, '..', 'log');
     const child = contender(path, log, 600_000);
-    for (let i = 0; !existsSync(log); i++) {
-      if (i > 500) throw new Error('the contender never took the lock');
+    // Until it holds the lock or is gone, not for a fixed time: starting node can take
+    // seconds when other test runs share the machine (#205).
+    let gone = false;
+    child.once('exit', () => (gone = true));
+    while (!existsSync(log)) {
+      if (gone) throw new Error('the contender exited without taking the lock');
       await new Promise((r) => setTimeout(r, 10));
     }
     expect(read(path).pid).toBe(child.pid);

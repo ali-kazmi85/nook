@@ -228,7 +228,12 @@ const CASES: ErrorCase[] = [
   },
 ];
 
-describe('bus connections that hit Redis errors (#116)', () => {
+/**
+ * The errors come from real connections, reconnect timers and (for a server that never
+ * answers) the 2 s socket timeout: a second or two alone, more on a machine shared with
+ * other test runs (#205). Hence the waits below and the test timeout past Vitest's 5 s.
+ */
+describe('bus connections that hit Redis errors (#116)', { timeout: 20_000 }, () => {
   let cleanup: (() => Promise<void>)[] = [];
 
   afterEach(async () => {
@@ -237,8 +242,11 @@ describe('bus connections that hit Redis errors (#116)', () => {
     vi.restoreAllMocks();
   });
 
-  /** Waits until `condition` holds, or at most `timeoutMs`; the test asserts after. */
-  async function until(condition: () => boolean, timeoutMs = 3_000) {
+  /**
+   * Waits until `condition` holds, or at most `timeoutMs`; the test asserts after. Under
+   * the 10 s log interval, so a burst it waits for is still one interval.
+   */
+  async function until(condition: () => boolean, timeoutMs = 8_000) {
     const deadline = Date.now() + timeoutMs;
     while (!condition() && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
