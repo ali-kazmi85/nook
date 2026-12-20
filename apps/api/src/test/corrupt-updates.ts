@@ -1,6 +1,6 @@
 import { getObjectsMap } from '@nook/shared';
 import * as Y from 'yjs';
-import { applies, parses } from '../db/merge';
+import { applies, mergeSkippingCorrupt, parses } from '../db/merge';
 import { addNote } from './board';
 
 /**
@@ -82,4 +82,29 @@ export function bogusStruct(client = BOGUS_CLIENT): Uint8Array {
 export function bogusDelete(client = 99): Uint8Array {
   // A V1 update with no structs and one delete range; every number is one varuint byte.
   return new Uint8Array([0, 1, client, 1, 3, 2]);
+}
+
+/** Whether a doc built from `update` holds pending structs or deletions. */
+export function leavesPending(update: Uint8Array): boolean {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, update);
+  return doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
+}
+
+/**
+ * A bit flip of `rows[at]` that parses, applies after the rows before it, is kept by the
+ * merge of every row, and leaves content pending there: a corrupted row that yjs takes.
+ */
+export function pendingFlip(rows: Uint8Array[], at: number): Uint8Array | null {
+  const before = rows.slice(0, at);
+  for (const bytes of corruptions(rows[at] as Uint8Array)) {
+    if (!parses(bytes) || !appliesAfter(before, bytes)) continue;
+    const all = [...before, bytes, ...rows.slice(at + 1)];
+    const result = mergeSkippingCorrupt(
+      [],
+      all.map((update, i) => ({ seq: i + 1, update })),
+    );
+    if (result?.corrupt.length === 0 && leavesPending(result.update)) return bytes;
+  }
+  return null;
 }

@@ -3,13 +3,7 @@ import * as Y from 'yjs';
 import { applyValidatedUpdate } from '@nook/shared';
 import { applies, covers, mergeSkippingCorrupt, parses } from './merge';
 import { addNote, noteTexts } from '../test/board';
-import {
-  BOGUS_CLIENT,
-  appliesAfter,
-  bogusDelete,
-  bogusStruct,
-  corruptions,
-} from '../test/corrupt-updates';
+import { BOGUS_CLIENT, bogusDelete, bogusStruct, pendingFlip } from '../test/corrupt-updates';
 import { session } from '../test/sessions';
 
 type Row = { seq: number; update: Uint8Array };
@@ -238,24 +232,6 @@ const SHAPES = [
   'skipped row, re-sent later',
 ] as const;
 type Shape = (typeof SHAPES)[number];
-
-/**
- * A bit flip of `rows[at]` that parses, applies after the rows before it, is kept by the
- * merge of every row, and leaves content pending there: a corrupted row that yjs takes.
- */
-function pendingFlip(rows: Uint8Array[], at: number): Uint8Array | null {
-  const before = rows.slice(0, at);
-  for (const bytes of corruptions(rows[at] as Uint8Array)) {
-    if (!parses(bytes) || !appliesAfter(before, bytes)) continue;
-    const all = [...before, bytes, ...rows.slice(at + 1)];
-    const result = mergeSkippingCorrupt(
-      [],
-      all.map((update, i) => ({ seq: i + 1, update })),
-    );
-    if (result?.corrupt.length === 0 && hasPending(result.update)) return bytes;
-  }
-  return null;
-}
 
 /**
  * Generated sessions (1–3 clients, concurrent edits, delete-only rows, reconnect batches,

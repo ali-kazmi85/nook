@@ -87,8 +87,9 @@ function dropExpiredPending(
   base: Uint8Array[],
   rows: Uint8Array[],
   merged: { update: Uint8Array; pending: boolean },
-): Uint8Array {
-  if (!merged.pending || !usable(base)?.pending) return merged.update;
+): { update: Uint8Array; expired: boolean } {
+  const unchanged = { update: merged.update, expired: false };
+  if (!merged.pending || !usable(base)?.pending) return unchanged;
   try {
     const doc = new Y.Doc({ gc: false });
     Y.applyUpdate(doc, merged.update);
@@ -96,9 +97,9 @@ function dropExpiredPending(
     doc.store.pendingDs = null;
     const update = Y.mergeUpdates([Y.encodeStateAsUpdate(doc), ...rows]);
     Y.applyUpdate(new Y.Doc(), update);
-    return update;
+    return { update, expired: true };
   } catch {
-    return merged.update;
+    return unchanged;
   }
 }
 
@@ -128,15 +129,18 @@ function dropExpiredPending(
  * one kept. Skipped rows are never deleted, so an operator can still recover it.
  *
  * Content `base` held pending that is still pending after the merge is left out
- * (`dropExpiredPending`, #215).
+ * (`dropExpiredPending`, #215), unless `expire` is false; `expired` says whether any was.
  */
 export function mergeSkippingCorrupt(
   base: Uint8Array[],
   tail: { seq: number; update: Uint8Array }[],
-): { update: Uint8Array; corrupt: number[] } | null {
+  { expire = true }: { expire?: boolean } = {},
+): { update: Uint8Array; corrupt: number[]; expired: boolean } | null {
+  const settle = (rows: Uint8Array[], merged: { update: Uint8Array; pending: boolean }) =>
+    expire ? dropExpiredPending(base, rows, merged) : { update: merged.update, expired: false };
   const updates = tail.map((r) => r.update);
   const clean = usable([...base, ...updates]);
-  if (clean) return { update: dropExpiredPending(base, updates, clean), corrupt: [] };
+  if (clean) return { ...settle(updates, clean), corrupt: [] };
   let kept = usable(base)?.update;
   if (!kept) return null;
   const corrupt: number[] = [];
@@ -153,7 +157,7 @@ export function mergeSkippingCorrupt(
     if (all) {
       corrupt.sort((a, b) => a - b);
       const rows = tail.filter((r) => !corrupt.includes(r.seq)).map((r) => r.update);
-      return { update: dropExpiredPending(base, rows, all), corrupt };
+      return { ...settle(rows, all), corrupt };
     }
     // `kept` with no rows of `rest` applies, and with all of them doesn't: find the
     // shortest failing prefix, keeping the merged state of the longest one that applies.
@@ -222,15 +226,24 @@ function deletesWithin(
  * (its state vector), and the end of its last struct (`parseUpdateMeta`), which also
  * counts rows that continue a client from before them. And whether `later` deletes every
  * range `earlier` deletes: a row can hold deletions only, which adds no struct (#211). A
- * snapshot always covers what it was merged from (its previous generation and the rows
- * between them), since a merge keeps every input's structs and deletions, so one that
- * doesn't has lost content, even if it parses (#143).
+ * snapshot covers what it was merged from, its previous generation and the rows between
+ * them merged by `mergeSkippingCorrupt`: a merge keeps every input's structs and
+ * deletions except the expired pending content it leaves out (#215). So one that doesn't
+ * has lost content, even if it parses (#143).
  */
 export function covers(later: Uint8Array, earlier: Uint8Array): boolean {
+  return covering(later)(earlier);
+}
+
+/**
+ * `covers` with `later` read once, for checking many updates against one state: a
+ * compaction checks each row it would delete against the snapshot it writes (#215).
+ */
+export function covering(later: Uint8Array): (earlier: Uint8Array) => boolean {
   const vector = (update: Uint8Array) => Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update));
-  return (
-    reaches(vector(later), vector(earlier)) &&
-    reaches(Y.parseUpdateMeta(later).to, Y.parseUpdateMeta(earlier).to) &&
-    deletesWithin(deletedRanges(later), deletedRanges(earlier))
-  );
+  const has = { vector: vector(later), to: Y.parseUpdateMeta(later).to, ds: deletedRanges(later) };
+  return (earlier) =>
+    reaches(has.vector, vector(earlier)) &&
+    reaches(has.to, Y.parseUpdateMeta(earlier).to) &&
+    deletesWithin(has.ds, deletedRanges(earlier));
 }
