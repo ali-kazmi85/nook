@@ -25,6 +25,14 @@ import { YClient } from '../test/yclient';
 const databaseUrl = testDatabaseUrl();
 const redisUrl = localRedisUrl();
 
+/**
+ * How long a step on one instance may take while Redis stays frozen. The freeze lasts
+ * until the test ends, so a step that waited on Redis would never finish: the bound only
+ * needs room for Postgres and the event loop on a machine shared with other test runs
+ * (#205), where a 1 s one (and `vi.waitFor`'s default) didn't always do.
+ */
+const LOCAL_STEP_MS = 5_000;
+
 /** Event names a Redis fallback logs. */
 const FALLBACKS = ['rate_limit_fallback', 'socket_slots_fallback', 'bus_subscribe_fail'];
 
@@ -163,11 +171,15 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway while Redis is frozen (#128)
     proxy.freeze();
     addNote(a.doc, 'from a');
     a.awareness.setLocalState({ name: 'Ada' });
-    await b.until(() => noteTexts(b.doc).includes('from a'), 1_000);
-    await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada', 1_000);
-    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(['from a']));
-    await vi.waitFor(() =>
-      expect(first.events).toContainEqual(expect.objectContaining({ event: 'bus_publish_fail' })),
+    await b.until(() => noteTexts(b.doc).includes('from a'), LOCAL_STEP_MS);
+    await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada', LOCAL_STEP_MS);
+    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(['from a']), {
+      timeout: LOCAL_STEP_MS,
+    });
+    await vi.waitFor(
+      () =>
+        expect(first.events).toContainEqual(expect.objectContaining({ event: 'bus_publish_fail' })),
+      { timeout: LOCAL_STEP_MS },
     );
     expect(noteTexts(c.doc)).toEqual([]);
   }, 20_000);
@@ -187,7 +199,9 @@ describe.skipIf(!databaseUrl || !redisUrl)('gateway while Redis is frozen (#128)
     addNote(b.doc, 'b during freeze');
     a.awareness.setLocalState({ name: 'Ada' });
     b.awareness.setLocalState({ name: 'Bo' });
-    await vi.waitFor(async () => expect(await storedTexts(id)).toHaveLength(3));
+    await vi.waitFor(async () => expect(await storedTexts(id)).toHaveLength(3), {
+      timeout: LOCAL_STEP_MS,
+    });
     expect(second.events).toContainEqual(expect.objectContaining({ event: 'bus_fallback_local' }));
     expect(noteTexts(b.doc)).not.toContain('a during freeze');
 
