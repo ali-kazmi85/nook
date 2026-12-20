@@ -13,10 +13,11 @@
 // Each flag at most once; `--jq` takes the next argument as its value.
 // Exit codes: gh's own, or 2 for a refused call (gh never started).
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const USAGE =
-  'usage: node scripts/gh-read.mjs repos/{owner}/{repo}[/<segment>…][?<query>] [--jq <expr>] [--paginate]';
+  'usage: node scripts/gh-read.mjs repos/{owner}/{repo}[/<segment>…][?<query>] [--jq <expr> | -q <expr>] [--paginate]';
 
 const PREFIX = 'repos/{owner}/{repo}';
 const SEGMENT = /^[A-Za-z0-9._~-]+$/;
@@ -100,6 +101,9 @@ function main(argv) {
   return run.status ?? 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// Compare real paths: Node resolves import.meta.url through symlinks (macOS's /tmp is one),
+// argv[1] only to an absolute path, and a mismatch would skip main and exit 0 silently.
+const entry = process.argv[1];
+if (entry !== undefined && realpathSync(entry) === fileURLToPath(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

@@ -1,7 +1,15 @@
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ghArgs } from './gh-read.mjs';
 
@@ -223,7 +231,11 @@ describe('gh-read.mjs with a fake gh', () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   let calls = 0;
-  function run(argv: string[], exit = 0) {
+  function run(
+    argv: string[],
+    exit = 0,
+    { entry = script, cwd }: { entry?: string; cwd?: string } = {},
+  ) {
     const log = join(dir, `call-${calls++}.json`);
     return new Promise<{
       code: number;
@@ -233,8 +245,9 @@ describe('gh-read.mjs with a fake gh', () => {
     }>((resolve) => {
       execFile(
         process.execPath,
-        [script, ...argv],
+        [entry, ...argv],
         {
+          cwd,
           env: {
             ...process.env,
             PATH: `${dir}:${process.env.PATH}`,
@@ -273,6 +286,40 @@ describe('gh-read.mjs with a fake gh', () => {
       expect(r.code, what).toBe(2);
       expect(r.stderr, what).toContain('usage: node scripts/gh-read.mjs');
       expect(r.stdout, what).toBe('');
+    }
+  }, 60_000);
+
+  // Every way of starting the script must reach main: a skipped main exits 0 with no output,
+  // which an agent could read as an empty answer. macOS's tmpdir is itself behind a symlink.
+  it('runs main from a symlinked directory or file, and from relative paths in other dirs', async () => {
+    const scripts = dirname(script);
+    symlinkSync(scripts, join(dir, 'linked-scripts'));
+    symlinkSync(script, join(dir, 'linked-gh-read.mjs'));
+    const entries: [string, { entry: string; cwd?: string }][] = [
+      ['a symlinked directory', { entry: join(dir, 'linked-scripts', 'gh-read.mjs') }],
+      ['a symlinked file', { entry: join(dir, 'linked-gh-read.mjs') }],
+      ['a relative path from scripts/', { entry: './gh-read.mjs', cwd: scripts }],
+      [
+        'a relative path from the repo root',
+        { entry: 'scripts/gh-read.mjs', cwd: dirname(scripts) },
+      ],
+      ['a relative path through the symlink', { entry: 'linked-scripts/gh-read.mjs', cwd: dir }],
+      ['a relative symlinked file', { entry: './linked-gh-read.mjs', cwd: dir }],
+    ];
+    for (const [what, how] of entries) {
+      const refused = await run([P, '-X', 'POST'], 0, how);
+      expect(refused.ghArgs, what).toBeUndefined();
+      expect(refused.code, what).toBe(2);
+      expect(refused.stderr, what).toContain('usage: node scripts/gh-read.mjs');
+      const accepted = await run([`${P}/deployments`, '-q', 'length'], 4, how);
+      expect(accepted.ghArgs, what).toEqual([
+        'api',
+        '--method',
+        'GET',
+        `${P}/deployments`,
+        '--jq=length',
+      ]);
+      expect(accepted, what).toMatchObject({ code: 4, stdout: 'fake out', stderr: 'fake err' });
     }
   }, 60_000);
 });
