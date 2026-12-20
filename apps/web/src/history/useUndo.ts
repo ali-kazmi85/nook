@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useSyncExternalStore } from 'react';
 import type * as Y from 'yjs';
 import { isTypingTarget } from '@/canvas/gestures';
 import { historyFor, type UndoHistory, type UndoState } from './undoHistory';
@@ -12,13 +12,14 @@ export interface Undo extends UndoState {
 /**
  * This participant's undo and redo for the board (CAN-07): whether each is possible,
  * and ⌘Z / ⇧⌘Z / ⌘Y on the window while `shortcuts` is on. Keys typed into a text
- * field keep the field's own undo.
+ * field keep the field's own undo. The listener attaches in a layout effect, so it is in
+ * place by the time the render that turns `shortcuts` on is on screen (issue 261).
  */
 export function useUndo(doc: Y.Doc, shortcuts: boolean): Undo {
   const history: UndoHistory = historyFor(doc);
   const state = useSyncExternalStore(history.subscribe, history.getSnapshot);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shortcuts) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || isTypingTarget(event.target)) return;
