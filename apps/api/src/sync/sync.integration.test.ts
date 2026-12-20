@@ -635,23 +635,30 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
    * through real Postgres and Redis, at P95 (#141). Under ADR-003 an update is relayed
    * only once its append has resolved, and with group commit it waits for at most two
    * appends: the one in flight when it arrives, and its own. So each update's latency is
-   * counted beyond the two longest appends that ran while it was on its way. Those are the
-   * store's time, which a loaded machine stretches past the budget on its own: about
-   * 110 to 150 ms an append at P95 while two full test runs share it (#205). Anything else
-   * is the gateway's: a slow or failed PUBLISH (#128), a queue that saturates (more than
-   * two appends in the way, #141), a stalled event loop. With a fast store the two
-   * appends take a few ms, and this is the plain delivery latency.
+   * counted beyond exactly those two: its own append (found by its place in the send
+   * order, as one sender's updates are stored in order) and the one before it, each only
+   * while the update was on its way. That is the store's time, which a loaded machine
+   * stretches past the budget on its own: about 110 to 150 ms an append at P95 while two
+   * full test runs share it (#205). The rest is counted: a slow or failed PUBLISH (#128),
+   * waiting behind more appends than those two (a saturated queue, #141), and the relay
+   * and delivery. Not separated: gateways, database client and test share this process,
+   * so an event-loop stall while one of those two appends runs counts as store time. With
+   * a fast store the two appends take a few ms, and this is the plain delivery latency.
    */
   it(`delivers updates to a client on another instance in < ${P95_BUDGET_MS} ms at P95, beyond at most two store appends`, async () => {
     const { slug } = await board();
-    const appends: Span[] = [];
+    const appends: (Span & { updates: number })[] = [];
     const publishMs: number[] = [];
     const events: Record<string, unknown>[] = [];
     const db = createDbStore(handle.db);
     const store: BoardStore = {
       ...db,
       append: async (...args) => {
-        const span = { start: performance.now(), end: Number.POSITIVE_INFINITY };
+        const span = {
+          start: performance.now(),
+          end: Number.POSITIVE_INFINITY,
+          updates: args[1].length,
+        };
         appends.push(span);
         try {
           return await db.append(...args);
@@ -675,13 +682,13 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     ];
     const a = await joined(first, slug);
     const b = await joined(second, slug);
-    const sentAt = new Map<string, number>();
-    const deliveries: Span[] = [];
+    const sentAt = new Map<string, { start: number; index: number }>();
+    const deliveries: (Span & { index: number })[] = [];
     getObjectsMap(b.doc).observe((event) => {
       const now = performance.now();
       for (const key of event.keysChanged) {
-        const started = sentAt.get(key);
-        if (started !== undefined) deliveries.push({ start: started, end: now });
+        const sent = sentAt.get(key);
+        if (sent !== undefined) deliveries.push({ ...sent, end: now });
       }
     });
 
@@ -689,13 +696,15 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     for (let i = 0; i < samples; i++) {
       const started = performance.now();
       const key = addNote(a.doc, `p${i}`);
-      sentAt.set(key, started);
+      sentAt.set(key, { start: started, index: i });
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await b.until(() => deliveries.length === samples);
 
+    // Each update its own row, so the appends' update counts place every update in one.
+    expect(appends.reduce((sum, append) => sum + append.updates, 0)).toBe(samples);
     const latencies = deliveries.map(length);
-    const beyond = deliveries.map((d) => length(d) - longestTwo(appends, d));
+    const beyond = deliveries.map((d) => length(d) - waitedOnStore(appends, d));
     const appendMs = appends.map(length);
     const p95 = percentile(latencies, 0.95);
     const beyondP95 = percentile(beyond, 0.95);
@@ -733,13 +742,20 @@ interface Span {
 
 const length = (span: Span) => span.end - span.start;
 
-/** How much of `within` the two longest of `spans` cover, each counted inside it only. */
-function longestTwo(spans: Span[], within: Span): number {
-  const covered = spans
-    .map((s) => Math.min(s.end, within.end) - Math.max(s.start, within.start))
-    .filter((ms) => ms > 0)
-    .sort((x, y) => y - x);
-  return (covered[0] ?? 0) + (covered[1] ?? 0);
+/**
+ * How long the update sent `index`-th spent in its own append and the one before it,
+ * each counted only within `delivery`. `appends` are in the order they started, each
+ * with how many updates it stored.
+ */
+function waitedOnStore(
+  appends: readonly (Span & { updates: number })[],
+  delivery: Span & { index: number },
+): number {
+  let stored = 0;
+  const own = appends.findIndex((append) => (stored += append.updates) > delivery.index);
+  const within = (span: Span | undefined) =>
+    span ? Math.max(0, Math.min(span.end, delivery.end) - Math.max(span.start, delivery.start)) : 0;
+  return within(appends[own]) + within(appends[own - 1]);
 }
 
 async function timed<T>(into: number[], run: () => Promise<T>): Promise<T> {

@@ -46,8 +46,18 @@ class HeldStore extends MemoryStore {
 
 const isDocUpdate = (frame: Uint8Array) => decodeFrame(frame)?.type === 'doc-update';
 
+/**
+ * How long a wait here gives the gateway to get where the test expects: a few ms alone,
+ * but past `vi.waitFor`'s 1 s default and the 2 s bounds this file had while another full
+ * test run shared the machine (#205, #250). Each wait ends as soon as its check passes.
+ */
+const SETTLED_MS = 5_000;
+const SETTLED = { timeout: SETTLED_MS };
+/** The tests' own timeout, past Vitest's 5 s default, with room for several such waits. */
+const ROOM = { timeout: 30_000 };
+
 /** Group commit (#141): updates that queue up behind an append are stored by the next one. */
-describe('gateway storing queued updates together (#141)', () => {
+describe('gateway storing queued updates together (#141)', ROOM, () => {
   let servers: TestServer[] = [];
   let clients: YClient[] = [];
 
@@ -110,7 +120,7 @@ describe('gateway storing queued updates together (#141)', () => {
     store.hold();
     const started = store.started;
     addNote(client.doc, text);
-    await vi.waitFor(() => expect(store.started).toBe(started + 1));
+    await vi.waitFor(() => expect(store.started).toBe(started + 1), SETTLED);
   }
 
   it('stores the updates from several sockets that arrived during an append in one append', async () => {
@@ -147,7 +157,7 @@ describe('gateway storing queued updates together (#141)', () => {
     const writer = new Y.Doc();
     addNote(writer, 'held');
     sender.ws.send(updateFrame(Y.encodeStateAsUpdate(writer)));
-    await vi.waitFor(() => expect(store.started).toBeGreaterThan(1));
+    await vi.waitFor(() => expect(store.started).toBeGreaterThan(1), SETTLED);
     await settle(100);
 
     expect(published.filter((type) => type === 'doc-update').length).toBe(before);
@@ -174,12 +184,12 @@ describe('gateway storing queued updates together (#141)', () => {
     const loads = store.loads;
 
     store.release();
-    await a.until(() => a.closes.length > 0, 2_000);
-    await a2.until(() => a2.closes.length > 0, 2_000);
+    await a.until(() => a.closes.length > 0, SETTLED_MS);
+    await a2.until(() => a2.closes.length > 0, SETTLED_MS);
     expect(a.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
     expect(a2.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
     expect(events.filter((e) => e.event === 'persist_fail')).toHaveLength(1);
-    await vi.waitFor(() => expect(store.loads).toBeGreaterThan(loads));
+    await vi.waitFor(() => expect(store.loads).toBeGreaterThan(loads), SETTLED);
     await b.until(() => noteTexts(b.doc).includes('in flight'));
     await settle();
     // Only the update that was stored went out.
@@ -237,14 +247,14 @@ describe('gateway storing queued updates together (#141)', () => {
     // The second instance stores an update, and its PUBLISH reaches the first late.
     hub.link('first', { delayMs: (frame) => (isDocUpdate(frame) ? 300 : 0) });
     addNote(b.doc, 'remote');
-    await vi.waitFor(() => expect(rows(store)).toHaveLength(2));
+    await vi.waitFor(() => expect(rows(store)).toHaveLength(2), SETTLED);
     // Meanwhile a rejected update makes the first instance reload, from that store.
     const rogue = await joined(first);
     rogue.doc.getMap('evil').set('x', 1);
     await rogue.until(() => rogue.closes.length > 0);
-    await vi.waitFor(() => expect(loads()).toBe(before + 1));
+    await vi.waitFor(() => expect(loads()).toBe(before + 1), SETTLED);
 
-    await a.until(() => noteTexts(a.doc).includes('remote'), 2_000);
+    await a.until(() => noteTexts(a.doc).includes('remote'), SETTLED_MS);
     expect(noteTexts(a.doc)).toEqual(['remote', 'seed']);
   });
 
@@ -260,7 +270,7 @@ describe('gateway storing queued updates together (#141)', () => {
 
     store.release();
     const all = ['one', 'seed', 'three', 'two'];
-    await b.until(() => noteTexts(b.doc).length === all.length, 2_000);
+    await b.until(() => noteTexts(b.doc).length === all.length, SETTLED_MS);
     expect(noteTexts(b.doc)).toEqual(all);
     expect(store.appends).toEqual([1, 1, 2]);
     expect(noteTexts(store.docOf([...store.updates.keys()][0] ?? ''))).toEqual(all);
@@ -284,9 +294,9 @@ describe('gateway storing queued updates together (#141)', () => {
     const raw = await connect(`${server.url}/api/sync/room`);
     store.hold();
     raw.ws.send(updateFrame(updates[0] as Uint8Array));
-    await vi.waitFor(() => expect(store.started).toBe(1));
+    await vi.waitFor(() => expect(store.started).toBe(1), SETTLED);
     for (const update of updates.slice(1)) raw.ws.send(updateFrame(update));
-    await vi.waitFor(() => expect(raw.ws.bufferedAmount).toBe(0));
+    await vi.waitFor(() => expect(raw.ws.bufferedAmount).toBe(0), SETTLED);
     await settle(100);
     return { store, server, raw, b };
   }
@@ -309,7 +319,7 @@ describe('gateway storing queued updates together (#141)', () => {
     await settle();
 
     store.release();
-    await b.until(() => noteTexts(b.doc).length === MAX_BATCH_UPDATES + 44, 3_000);
+    await b.until(() => noteTexts(b.doc).length === MAX_BATCH_UPDATES + 44, SETTLED_MS);
     expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
     expect(rows(store)).toHaveLength(MAX_BATCH_UPDATES + 44);
   });
@@ -344,7 +354,7 @@ describe('gateway storing queued updates together (#141)', () => {
     store.release();
     // The failed report closes the sender; the room is released once the inbox drained.
     await raw.closed;
-    await b.until(() => noteTexts(b.doc).length === MAX_BATCH_UPDATES + 44, 3_000);
+    await b.until(() => noteTexts(b.doc).length === MAX_BATCH_UPDATES + 44, SETTLED_MS);
     expect(store.appends).toEqual([1, MAX_BATCH_UPDATES, 43]);
   });
 
@@ -375,14 +385,14 @@ describe('gateway storing queued updates together (#141)', () => {
     const { store, server, raw, b } = await overflow([writerUpdates(1)[0] as Uint8Array, one]);
     const other = await connect(`${server.url}/api/sync/room`);
     other.ws.send(updateFrame(two));
-    await vi.waitFor(() => expect(other.ws.bufferedAmount).toBe(0));
+    await vi.waitFor(() => expect(other.ws.bufferedAmount).toBe(0), SETTLED);
     await settle(100);
     raw.ws.close();
     other.ws.close();
     await Promise.all([raw.closed, other.closed]);
 
     store.release();
-    await b.until(() => noteTexts(b.doc).length === 1 + 2 * notes, 3_000);
+    await b.until(() => noteTexts(b.doc).length === 1 + 2 * notes, SETTLED_MS);
     expect(store.appends).toEqual([1, 1, 1]);
   });
 
@@ -421,13 +431,13 @@ describe('gateway storing queued updates together (#141)', () => {
     throwing = true;
 
     store.release();
-    await rogue.until(() => rogue.closes.length > 0, 2_000);
-    await vi.waitFor(() => expect(seen.get('doc_update')).toBeGreaterThan(1));
+    await rogue.until(() => rogue.closes.length > 0, SETTLED_MS);
+    await vi.waitFor(() => expect(seen.get('doc_update')).toBeGreaterThan(1), SETTLED);
     await settle();
     throwing = false;
     addNote(b.doc, 'later');
     await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toContain('later'), {
-      timeout: 2_000,
+      timeout: SETTLED_MS,
     });
     expect(noteTexts(store.docOf(board.id))).toEqual(['before-bad', 'in flight', 'later', 'seed']);
     expect(b.closes).toEqual([]);
@@ -436,7 +446,7 @@ describe('gateway storing queued updates together (#141)', () => {
 
   it('closes the sender whose stored update a log sink failed to report, and keeps storing', async () => {
     const { a } = await flushWithFailingLog(['doc_update']);
-    await a.until(() => a.closes.length > 0, 2_000);
+    await a.until(() => a.closes.length > 0, SETTLED_MS);
     expect(a.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
   });
 
@@ -467,12 +477,12 @@ describe('gateway storing queued updates together (#141)', () => {
     throwing = true;
 
     store.release();
-    await a2.until(() => a2.closes.length > 0, 2_000);
+    await a2.until(() => a2.closes.length > 0, SETTLED_MS);
     expect(a2.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
     throwing = false;
     await a2.connect(url);
     await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toContain('accepted'), {
-      timeout: 2_000,
+      timeout: SETTLED_MS,
     });
     expect(noteTexts(store.docOf(board.id))).toEqual(['accepted', 'in flight', 'seed']);
     raw.ws.close();
@@ -522,7 +532,7 @@ function contentOf(doc: Y.Doc) {
  * and one on another, in any order, while appends are held and released at random
  * points, with offline edits and rejected updates mixed in.
  */
-describe('gateway batching under random edits (#141)', () => {
+describe('gateway batching under random edits (#141)', ROOM, () => {
   const SEEDS = 60;
   let batched = 0;
   let full = 0;
@@ -628,12 +638,9 @@ describe('gateway batching under random edits (#141)', () => {
         if (held.now) store.release();
 
         const expected = () => contentOf(store.docOf(board.id));
-        await vi.waitFor(
-          () => {
-            for (const editor of editors) expect(contentOf(editor.doc)).toEqual(expected());
-          },
-          { timeout: 5_000 },
-        );
+        await vi.waitFor(() => {
+          for (const editor of editors) expect(contentOf(editor.doc)).toEqual(expected());
+        }, SETTLED);
         for (const rogue of rogues) {
           await rogue.until(() => rogue.closes.length > 0);
           expect(rogue.closes[0]?.code).toBe(SyncCloseCode.updateRejected);
@@ -654,6 +661,6 @@ describe('gateway batching under random edits (#141)', () => {
         await Promise.all(servers.map((server) => server.close()));
       }
     },
-    15_000,
+    ROOM.timeout,
   );
 });
