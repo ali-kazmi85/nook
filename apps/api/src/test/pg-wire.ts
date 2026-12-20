@@ -42,6 +42,15 @@ export class ServerMessageCounter {
     if (this.broken) throw this.broken;
     return this.counts.get(type) ?? 0;
   }
+
+  /**
+   * Whether every byte so far was read as whole messages. Once the client has its reply,
+   * the stream is in step; a stream out of step (stalled or broken) never is again, so a
+   * count of 0 can't pass for "no round trip".
+   */
+  inStep(): boolean {
+    return !this.broken && this.pending.length === 0;
+  }
 }
 
 export interface CountingPgProxy {
@@ -49,6 +58,8 @@ export interface CountingPgProxy {
   readonly url: string;
   /** Messages of `type` the server sent so far, over every connection. */
   count(type: string): number;
+  /** Whether every connection's stream so far was read as whole messages. */
+  inStep(): boolean;
   /** Connections the proxy has accepted. */
   connections(): number;
   close(): Promise<void>;
@@ -88,6 +99,7 @@ export async function countingPgProxy(databaseUrl: string): Promise<CountingPgPr
   return {
     url: url.toString(),
     count: (type) => counters.reduce((sum, c) => sum + c.count(type), 0),
+    inStep: () => counters.every((c) => c.inStep()),
     connections: () => counters.length,
     close: async () => {
       for (const socket of sockets) socket.destroy();

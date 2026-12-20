@@ -138,6 +138,7 @@ describe.skipIf(!databaseUrl)(
           roundTrips: count('Z') - before.z,
           statements: count('C') - before.c,
           connections: counters.length - before.n,
+          inStep: counters.every((c) => c.inStep()),
         };
       };
       // The counter sees each statement of a transaction as a round trip.
@@ -149,13 +150,14 @@ describe.skipIf(!databaseUrl)(
             await tx.execute(sql`SELECT 3`);
           }),
         ),
-      ).toEqual({ roundTrips: 5, statements: 5, connections: 0 });
+      ).toEqual({ roundTrips: 5, statements: 5, connections: 0, inStep: true });
       const batch = [new Uint8Array([1, 2]), new Uint8Array([0, 0x5c, 0x27]), new Uint8Array([3])];
 
       expect(await measure(() => appendUpdates(handle.db, board.id, batch, 'neon'))).toEqual({
         roundTrips: 1,
         statements: 1,
         connections: 0,
+        inStep: true,
       });
       const rows = await handle.db.query.boardUpdates.findMany({
         where: (u, { eq }) => eq(u.boardId, board.id),

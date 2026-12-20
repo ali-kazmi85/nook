@@ -52,10 +52,23 @@ describe('ServerMessageCounter', () => {
     expect(counter.count('Z')).toBe(1);
   });
 
-  it('counts nothing after an SSL refusal byte puts the stream out of step', () => {
+  it('counts nothing after an SSL refusal byte puts the stream out of step, and says so', () => {
     const counter = new ServerMessageCounter();
     counter.feed(Buffer.concat([Buffer.from('N'), stream]));
     expect([counter.count('Z'), counter.count('C'), counter.count('N')]).toEqual([0, 0, 0]);
+    expect(counter.inStep()).toBe(false);
+  });
+
+  it('is in step only between whole messages', () => {
+    const counter = new ServerMessageCounter();
+    expect(counter.inStep()).toBe(true);
+    for (let i = 0; i < stream.length; i++) {
+      counter.feed(stream.subarray(i, i + 1));
+      const boundary = [5, 10, 17, 32].includes(i + 1);
+      if (boundary) expect(counter.inStep(), `after byte ${i + 1}`).toBe(true);
+      if (i + 1 === 3) expect(counter.inStep()).toBe(false);
+    }
+    expect(counter.inStep()).toBe(true);
   });
 
   it.each([
@@ -68,5 +81,6 @@ describe('ServerMessageCounter', () => {
     expect(() => counter.feed(bytes)).not.toThrow();
     counter.feed(message('Z', Buffer.from('I')));
     expect(() => counter.count('Z')).toThrow('not a Postgres server message');
+    expect(counter.inStep()).toBe(false);
   });
 });

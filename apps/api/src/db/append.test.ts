@@ -113,7 +113,10 @@ describe.skipIf(!databaseUrl)('appendUpdates in one statement (#218)', () => {
       await proxy.close();
     });
 
-    /** Round trips (`Z`), statements (`C`) and new connections while `run` runs. */
+    /**
+     * Round trips (`Z`), statements (`C`) and new connections while `run` runs, and whether
+     * the proxy read every stream in step (otherwise the counts mean nothing).
+     */
     async function measure(run: () => Promise<unknown>) {
       const before = { z: proxy.count('Z'), c: proxy.count('C'), n: proxy.connections() };
       await run();
@@ -121,6 +124,7 @@ describe.skipIf(!databaseUrl)('appendUpdates in one statement (#218)', () => {
         roundTrips: proxy.count('Z') - before.z,
         statements: proxy.count('C') - before.c,
         connections: proxy.connections() - before.n,
+        inStep: proxy.inStep(),
       };
     }
 
@@ -134,7 +138,7 @@ describe.skipIf(!databaseUrl)('appendUpdates in one statement (#218)', () => {
           await tx.execute(sql`SELECT 3`);
         }),
       );
-      expect(transaction).toEqual({ roundTrips: 5, statements: 5, connections: 0 });
+      expect(transaction).toEqual({ roundTrips: 5, statements: 5, connections: 0, inStep: true });
     });
 
     it('stores a batch in one round trip and one statement, and a single update too', async () => {
@@ -145,11 +149,13 @@ describe.skipIf(!databaseUrl)('appendUpdates in one statement (#218)', () => {
         roundTrips: 1,
         statements: 1,
         connections: 0,
+        inStep: true,
       });
       expect(await measure(() => appendUpdate(counted.db, board.id, tagged('d')))).toEqual({
         roundTrips: 1,
         statements: 1,
         connections: 0,
+        inStep: true,
       });
       expect((await storedRows(handle.db, board.id)).map((r) => r.update)).toEqual([
         ...batch,
@@ -166,7 +172,7 @@ describe.skipIf(!databaseUrl)('appendUpdates in one statement (#218)', () => {
         }),
       );
       expect(String(error)).toContain('appendUpdates needs at least one update');
-      expect(trips.roundTrips).toBe(0);
+      expect(trips).toEqual({ roundTrips: 0, statements: 0, connections: 0, inStep: true });
       expect((await getBoardBySlug(handle.db, board.slug))?.lastSeq).toBe(0);
     });
   });
@@ -309,10 +315,14 @@ describe.skipIf(!databaseUrl)('appendUpdates in one statement (#218)', () => {
       }),
     );
     let appending = true;
-    let folded = 0;
+    // Compactions that folded rows and finished while appends were still going: the race.
+    let foldedDuringAppends = 0;
     const compacting = Promise.all(
       [handle, other].map(async ({ db }) => {
-        while (appending) folded += (await compact(db, board.id)).rows;
+        while (appending) {
+          const { rows } = await compact(db, board.id);
+          if (rows > 0 && appending) foldedDuringAppends += 1;
+        }
       }),
     );
     try {
@@ -329,7 +339,7 @@ describe.skipIf(!databaseUrl)('appendUpdates in one statement (#218)', () => {
     }
     await compact(handle.db, board.id);
 
-    expect(folded).toBeGreaterThan(0);
+    expect(foldedDuringAppends).toBeGreaterThan(0);
     const loaded = new Y.Doc();
     Y.applyUpdate(loaded, (await loadBoardState(handle.db, board.id)).update);
     expect(Object.keys(loaded.getMap('keys').toJSON()).sort()).toEqual([...keys].sort());

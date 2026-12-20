@@ -237,7 +237,7 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
   /**
    * Each writer's updates are stored in the order it made them, as the gateway stores them
    * (one append at a time per board and instance, and stored before relayed, ADR-003), while
-   * the writers' appends and two compactions race. Appending one writer's updates all at
+   * the writers' appends and two compaction loops race. Appending one writer's updates all at
    * once could store an update before the one it builds on, and a compaction between the
    * two then leaves the first one's content out of loads as expired pending content (#215,
    * which keeps its rows): not a lost update, and nothing the gateway does.
@@ -254,19 +254,34 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
       return updates;
     });
 
-    await Promise.all([
-      // Two writers append one update at a time, two in batches of three (#141).
-      ...writers.map(async (updates, w) => {
-        for (let i = 0; i < updates.length; i += w < 2 ? 1 : 3) {
-          if (w < 2) await appendUpdate(handle.db, board.id, updates[i] as Uint8Array);
-          else await appendUpdates(handle.db, board.id, updates.slice(i, i + 3));
+    let appending = true;
+    // Compactions that folded rows and finished while appends were still going: the race.
+    let foldedDuringAppends = 0;
+    const compacting = Promise.all(
+      [0, 1].map(async () => {
+        while (appending) {
+          const { rows } = await compact(handle.db, board.id);
+          if (rows > 0 && appending) foldedDuringAppends += 1;
         }
       }),
-      compact(handle.db, board.id),
-      compact(handle.db, board.id),
-    ]);
+    );
+    try {
+      await Promise.all(
+        // Two writers append one update at a time, two in batches of three (#141).
+        writers.map(async (updates, w) => {
+          for (let i = 0; i < updates.length; i += w < 2 ? 1 : 3) {
+            if (w < 2) await appendUpdate(handle.db, board.id, updates[i] as Uint8Array);
+            else await appendUpdates(handle.db, board.id, updates.slice(i, i + 3));
+          }
+        }),
+      );
+    } finally {
+      appending = false;
+      await compacting;
+    }
     await compact(handle.db, board.id);
 
+    expect(foldedDuringAppends).toBeGreaterThan(0);
     const loaded = docFrom((await loadBoardState(handle.db, board.id)).update);
     expect(contentOf(loaded)).toEqual(contentOf(expected));
     expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(expected));
