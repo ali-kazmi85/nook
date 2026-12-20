@@ -324,7 +324,7 @@ describe('BoardCache', () => {
 
     /**
      * How long a merge of the stored updates may take: a fraction of a second alone, but
-     * past `vi.waitFor`'s 1 s default when other test runs share the CPU (#205). The
+     * past `vi.waitFor`'s 1 s default when other test runs share the CPU (issue 205). The
      * tests here get room for it past Vitest's 5 s default.
      */
     const MERGED = { timeout: 10_000 };
