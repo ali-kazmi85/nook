@@ -1,6 +1,11 @@
 import { expect, type Page } from '@playwright/test';
 import type { Camera } from '../src/canvas/camera';
-import { holdReactWorkOnceShown, holdReactWorkWhen, RAIL } from './lateEffects';
+import {
+  expectPressedWhileHeld,
+  holdReactWorkOnceShown,
+  holdReactWorkWhen,
+  RAIL,
+} from './lateEffects';
 import { board, drag, note, seed, selection } from './selectionBoard';
 import { stubGateway } from './syncStub';
 
@@ -64,6 +69,7 @@ export async function expectUndoKeyAtOpen(page: Page) {
   await board(page).focus();
   await open();
   await page.keyboard.press('ControlOrMeta+z');
+  await expectPressedWhileHeld(page, 'z');
   await expect
     .poll(() => page.evaluate(() => (window as unknown as LateWindow).__nookPrevented))
     .toEqual(['z']);
@@ -77,6 +83,7 @@ export async function expectSelectAllAtOpen(page: Page) {
   await open();
   expect(await selection(page)).toEqual([]);
   await page.keyboard.press('ControlOrMeta+a');
+  await expectPressedWhileHeld(page, 'a');
   await expect.poll(() => selection(page)).toEqual(ids);
 }
 
@@ -88,6 +95,7 @@ export async function expectFitAtOpen(page: Page) {
   await open();
   expect(await camera(page)).toEqual(INITIAL);
   await page.keyboard.press('Shift+Digit1');
+  await expectPressedWhileHeld(page, '!');
   await expect.poll(() => camera(page)).not.toEqual(INITIAL);
 }
 
@@ -112,6 +120,8 @@ export async function expectFitAfterResize(page: Page) {
   await page.setViewportSize({ width, height: viewport.height });
   await expect(page.locator(resized).first()).toBeAttached();
   await page.keyboard.press('Shift+Digit1');
+  // Only this second press: the first came before the hold was armed.
+  await expectPressedWhileHeld(page, '!');
   await expect.poll(async () => (await camera(page)).zoom).toBeLessThan(before.zoom);
 }
 
@@ -122,6 +132,7 @@ export async function expectEscapeAtMount(page: Page) {
   await copy.focus();
   await expect(copy).toBeFocused();
   await page.keyboard.press('Escape');
+  await expectPressedWhileHeld(page, 'Escape');
   await expect(board(page)).toBeFocused();
 }
 
@@ -130,6 +141,7 @@ export async function expectSpacePanAtMount(page: Page) {
   await loadBoard(page, BOARD);
   expect(await camera(page)).toEqual(INITIAL);
   await page.keyboard.down('Space');
+  await expectPressedWhileHeld(page, ' ');
   await drag(page, [300, 300], [400, 350]);
   await page.keyboard.up('Space');
   await expect.poll(() => camera(page)).toEqual({ x: 100, y: 50, zoom: 1 });
