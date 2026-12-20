@@ -1,7 +1,10 @@
 import net from 'node:net';
 
 export interface TcpProxy {
-  /** `redis://` URL of the proxy, on the same port across stops and starts. */
+  /**
+   * `redis://` URL of the proxy, on the same port across stops and starts. The port stays
+   * reserved until `close()`, so no other `listen(0)` can take it while stopped (#210).
+   */
   readonly url: string;
   /** Drops every connection and refuses new ones, like the server going down. */
   stop(): Promise<void>;
@@ -21,6 +24,7 @@ export interface TcpProxy {
    * good, like ones whose peer or NAT entry is gone, and only new ones carry traffic.
    */
   thaw(options?: { halfOpen?: boolean }): void;
+  /** Stops the proxy and releases its port. */
   close(): Promise<void>;
   /**
    * Every command the proxy has passed on to Redis, as `[name, ...args]`: per connection
@@ -65,6 +69,48 @@ export function respCommands(stream: Buffer): string[][] {
 }
 
 /**
+ * Holds a loopback port for as long as the proxy lives, without listening on it (#210).
+ * A socket bound to the port and connected to a private anchor keeps it in use, so the
+ * kernel hands it to no other `listen(0)`, while connections to it are still refused
+ * whenever no server listens there. Both sockets set SO_REUSEADDR (libuv does for every
+ * TCP bind), so the proxy's own server can listen on the port alongside it.
+ */
+async function reservePort(): Promise<{ port: number; release(): Promise<void> }> {
+  const accepted = new Set<net.Socket>();
+  const anchor = net.createServer((socket) => {
+    accepted.add(socket);
+    socket.on('error', () => socket.destroy());
+  });
+  await new Promise<void>((resolve, reject) => {
+    anchor.once('error', reject);
+    anchor.listen(0, '127.0.0.1', () => resolve());
+  });
+  const { port: anchorPort } = anchor.address() as net.AddressInfo;
+  const holder = net.connect({
+    host: '127.0.0.1',
+    port: anchorPort,
+    localAddress: '127.0.0.1',
+    localPort: 0,
+  });
+  holder.on('error', () => holder.destroy());
+  async function release() {
+    holder.destroy();
+    for (const socket of accepted) socket.destroy();
+    await new Promise<void>((resolve) => anchor.close(() => resolve()));
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      holder.once('close', () => reject(new Error('could not reserve a port for the proxy')));
+      holder.once('connect', () => resolve());
+    });
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  return { port: holder.localPort ?? 0, release };
+}
+
+/**
  * A TCP proxy in front of a local Redis that tests can stop and restart, or freeze, to
  * take Redis away from some clients (the gateways) while others (the test) keep it.
  */
@@ -73,8 +119,9 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
   const sockets = new Set<net.Socket>();
   /** Sockets that never carry bytes again (`thaw({ halfOpen: true })`). */
   const stranded = new WeakSet<net.Socket>();
+  const reserved = await reservePort();
+  const { port } = reserved;
   let server: net.Server | null = null;
-  let port = 0;
   let frozen = false;
   /** Per connection, the chunks its client sent that the proxy passed on. */
   const forwarded: Buffer[][] = [];
@@ -113,7 +160,6 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
       s.once('error', reject);
       s.listen(port, '127.0.0.1', () => resolve());
     });
-    port = (s.address() as net.AddressInfo).port;
     server = s;
   }
 
@@ -137,7 +183,17 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
     }
   }
 
-  await start();
+  async function close() {
+    await stop();
+    await reserved.release();
+  }
+
+  try {
+    await start();
+  } catch (error) {
+    await reserved.release();
+    throw error;
+  }
   const auth = target.username || target.password ? `${target.username}:${target.password}@` : '';
   return {
     url: `redis://${auth}127.0.0.1:${port}`,
@@ -145,7 +201,7 @@ export async function redisProxy(targetUrl: string): Promise<TcpProxy> {
     start,
     freeze,
     thaw,
-    close: stop,
+    close,
     commands: () => forwarded.flatMap((chunks) => respCommands(Buffer.concat(chunks))),
   };
 }
