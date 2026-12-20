@@ -93,7 +93,9 @@ describe('preview e2e global setup (remoteTarget.ts)', () => {
   });
 
   it('refuses an E2E_EXPECT_VERSION that is not a commit sha, before any request', async () => {
+    vi.useFakeTimers();
     const { outcome, requests } = await runSetup({ E2E_EXPECT_VERSION: 'HEAD' }, [at('abcdef0')]);
+    await vi.advanceTimersByTimeAsync(200_000);
     expect(await outcome).toMatchObject({ message: expect.stringMatching(/must be a commit sha/) });
     expect(requests).toEqual([]);
   });
