@@ -87,8 +87,9 @@ export function splitDocUpdate(
  *   and a struct only after the ones it builds on (origin, right origin, parent).
  * - No cut falls inside an object's creation: its entry in `objects` and the props
  *   that follow it. Elsewhere an edit cut in two is still a valid object.
- * - A deletion goes with the first piece holding what it deletes, so text is never
- *   longer and the board never has more objects than at some point of its history;
+ * - A deletion goes with the first piece holding what it deletes, never an earlier
+ *   one, so text is never longer and the board never has more objects than at some
+ *   point of its history, and no piece leaves a deletion waiting (#240);
  *   but a map value's deletion goes with the value that replaced it, so no object is
  *   ever left without a prop.
  *
@@ -349,6 +350,7 @@ function assignDeletes(
 
   for (const [client, ranges] of ds.clients) {
     const structs = doc.store.clients.get(client) ?? [];
+    const known = from.get(client) ?? 0;
     for (const { clock, len } of ranges) {
       const end = clock + len;
       let index: number;
@@ -363,13 +365,22 @@ function assignDeletes(
         const struct = structs[index];
         if (!struct) break;
         const stop = Math.min(end, struct.id.clock + struct.length);
-        const target = pieceAt(client, at);
         const replaced =
           struct instanceof Y.Item && struct.parentSub !== null && struct.right !== null
             ? pieceAt(struct.right.id.client, struct.right.id.clock)
             : -1;
-        const piece = Math.max(0, target, replaced);
-        add(piece, piece === target || piece === replaced, client, at, stop - at);
+        // The receiver's state vector can fall inside a struct (deleted structs merge,
+        // #240): it has the clocks before it, and the rest comes in a piece, which the
+        // deletion of the rest must not run ahead of.
+        const place = (start: number, until: number) => {
+          const target = pieceAt(client, start);
+          const piece = Math.max(0, target, replaced);
+          add(piece, piece === target || piece === replaced, client, start, until - start);
+        };
+        if (at < known && known < stop) {
+          place(at, known);
+          place(known, stop);
+        } else place(at, stop);
         at = stop;
       }
     }
