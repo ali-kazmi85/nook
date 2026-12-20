@@ -12,6 +12,7 @@
     "scripts/**/*.ts",
     "factory/**/*.ts",
     "factory/lane-close.mjs",
+    "factory/decision-issue.mjs",
     "apps/api/vitest.config.ts",
     "packages/shared/vitest.config.ts"
   ]

@@ -81,7 +81,15 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 ## 4. Ship
 - If QA listed screenshots, have the builder copy the ones worth keeping into `docs/screenshots/` and commit them (`docs(qa): … (#<n>)`). Give it the source path and target name for each.
 - `git push -u origin HEAD`.
-- **File the decisions** once, from the builder's final report: for each `DECISIONS` item, `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. First check for an issue with exactly that title, open or closed, so a resumed run doesn't file it twice: `gh issue list --label factory --state all --limit 500 --json number,title --jq '.[] | select(.title == "Decision: <title>") | .number'`. If it prints a number, use that issue instead of filing. The body gives the options, the trade-off, the default #<n> ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR and the report (step 5). If a CI fix report later adds `DECISIONS` items, file the new ones the same way and add them to the PR body.
+- **File the decisions** once, from the builder's final report. For each `DECISIONS` item, run `factory/decision-issue.mjs` from the repo root, with `--area <area>` if the issue has an `area:<area>` label, giving the title and body in a quoted heredoc (#201). The quoted `<<'END_DECISION'` passes quotes, backslashes, `$` and backticks through as written, so copy the title as is: never escape it, nor put it inside a shell or jq string.
+  ```
+  node factory/decision-issue.mjs --area <area> <<'END_DECISION'
+  Decision: <title>
+  <the options, the trade-off, the default #<n> ships, and the cost to change it>
+  From #<n>.
+  END_DECISION
+  ```
+  It first looks for an issue with that title, open or closed, so a resumed run doesn't file it twice, and prints `{"action":"existing"|"filed","number":<k>,…}`. An existing title, or one differing only in case, spacing, quote or dash style or unicode form (`"matched"` then names it), is used, never filed again. Exit 2 means it couldn't be sure and filed nothing (gh failed, its output was unreadable, or the body doesn't end with `From #<n>.`, which a line equal to `END_DECISION` would cut off): fix what its message names and run it again; if it exits 2 again, write `unfiled: <its message>` in place of the issue number in the PR and the report. Never fall back to `gh issue create` by hand. Keep the numbers for the PR and the report (step 5). If a CI fix report later adds `DECISIONS` items, first check them against **Open decisions** as step 2 does for the builder's report (one with no safe default or that can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`, and if it still ships it, go to **Blocked**), then file the rest the same way and add them to the PR body.
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
   - a summary
