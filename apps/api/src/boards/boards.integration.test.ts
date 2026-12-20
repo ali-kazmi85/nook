@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createBoardResponseSchema, boardSchema } from '@nook/shared';
+import type { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../app';
 import { createDb, type DbHandle } from '../db/client';
@@ -7,7 +8,9 @@ import { testDatabaseUrl } from '../db/test-database';
 import { nodeClientIp } from '../http/client-ip';
 import {
   BOARD_CREATIONS_PER_IP,
-  createRateLimiterFromEnv,
+  createCommandRedis,
+  createRateLimiterOn,
+  quitRedis,
   REST_REQUESTS_PER_IP,
 } from '../rate-limit';
 import { localRedisUrl } from '../test/redis';
@@ -17,20 +20,36 @@ import type { BoardsDeps } from './routes';
 const databaseUrl = testDatabaseUrl();
 const redisUrl = localRedisUrl();
 
+/**
+ * The limiters' Redis connection as production makes it, but ready before any test and
+ * with no command timeout of its own. A hit that falls back to the in-process limiter
+ * (the connection not up yet, or a command past production's 250 ms on a busy machine)
+ * counts apart from the hits Redis holds, so the limit test would let a 21st creation
+ * through (#205).
+ */
+async function limiterRedis(): Promise<Redis | null> {
+  if (!redisUrl) return null;
+  const redis = createCommandRedis(redisUrl);
+  redis.options.commandTimeout = 30_000;
+  await new Promise((resolve) => redis.once('ready', resolve));
+  return redis;
+}
+
 describe.skipIf(!databaseUrl)('boards API (Postgres, Redis limits when local)', () => {
-  const env = { REDIS_URL: redisUrl ?? '' };
   let db: DbHandle;
+  let redis: Redis | null;
   let deps: BoardsDeps;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     db = createDb(databaseUrl ?? '');
+    redis = await limiterRedis();
     deps = {
       directory: createDbDirectory(db.db),
-      requestLimiter: createRateLimiterFromEnv(REST_REQUESTS_PER_IP, `rest-${randomUUID()}`, env),
-      creationLimiter: createRateLimiterFromEnv(
+      requestLimiter: createRateLimiterOn(redis, REST_REQUESTS_PER_IP, `rest-${randomUUID()}`),
+      creationLimiter: createRateLimiterOn(
+        redis,
         BOARD_CREATIONS_PER_IP,
         `board_create-${randomUUID()}`,
-        env,
       ),
       clientIp: nodeClientIp(true),
     };
@@ -52,6 +71,7 @@ describe.skipIf(!databaseUrl)('boards API (Postgres, Redis limits when local)', 
       deps.creationLimiter.close(),
       db.close(),
     ]);
+    if (redis) await quitRedis(redis);
   });
 
   it('creates a new board, then resolves case and spacing variants to it', async () => {

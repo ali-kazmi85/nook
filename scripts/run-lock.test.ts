@@ -62,7 +62,9 @@ async function liveSession(repo: string) {
   return child;
 }
 
-describe('run lock', { timeout: 30_000 }, () => {
+// Each test starts git and node several times over: up to about 7 s alone, and past 30 s
+// when another full test run shares the machine and every process start waits (#205).
+describe('run lock', { timeout: 120_000 }, () => {
   it('a session takes it, takes it again, and gives it back', async () => {
     const repo = gitRepo();
     expect(await lock(repo, 'status')).toEqual({ code: 0, out: 'run lock: free\n' });
