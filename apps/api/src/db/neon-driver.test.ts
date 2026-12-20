@@ -7,10 +7,16 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createDb, type DbHandle } from './client';
 import { boardSnapshots } from './schema';
-import { appendUpdate, compact, createBoardIfAbsent, loadBoardState } from './repository';
+import {
+  appendUpdate,
+  appendUpdates,
+  compact,
+  createBoardIfAbsent,
+  loadBoardState,
+} from './repository';
 import { migrateDb } from './migrate';
 import {
   appliedMigrations,
@@ -25,22 +31,29 @@ import {
   withFreshDatabase,
 } from './test-database';
 import { stressCompaction, stressContent } from '../test/compaction-stress';
+import { ServerMessageCounter } from '../test/pg-wire';
 
 const databaseUrl = testDatabaseUrl();
 
 /**
  * A stand-in for Neon's WebSocket proxy: relays each WebSocket connection to the
  * TCP address in its `?address=` query, which is all the Neon driver needs to
- * speak the Postgres protocol to the local test database.
+ * speak the Postgres protocol to the local test database. `counters` gets one counter
+ * per connection, of what the database sends back (round trips, #218).
  */
-function startWsProxy(): Promise<Server> {
+function startWsProxy(counters: ServerMessageCounter[]): Promise<Server> {
   const server = createServer();
   const wss = new WebSocketServer({ server });
   wss.on('connection', (socket, req) => {
     const address = new URL(req.url ?? '', 'http://proxy').searchParams.get('address') ?? '';
     const [host, port] = address.split(':');
     const tcp = connect(Number(port), host);
-    tcp.on('data', (chunk) => socket.send(chunk));
+    const counter = new ServerMessageCounter();
+    counters.push(counter);
+    tcp.on('data', (chunk: Buffer) => {
+      counter.feed(chunk);
+      socket.send(chunk);
+    });
     tcp.on('close', () => socket.close());
     tcp.on('error', () => socket.close());
     socket.on('message', (data) => tcp.write(data as Buffer));
@@ -61,9 +74,12 @@ describe.skipIf(!databaseUrl)(
   () => {
     let proxy: Server;
     let handle: DbHandle;
+    const counters: ServerMessageCounter[] = [];
+    /** Messages of `type` the database sent so far, over every connection. */
+    const count = (type: string) => counters.reduce((sum, c) => sum + c.count(type), 0);
 
     beforeAll(async () => {
-      proxy = await startWsProxy();
+      proxy = await startWsProxy(counters);
       const { port } = proxy.address() as AddressInfo;
       neonConfig.wsProxy = `127.0.0.1:${port}/v2`;
       neonConfig.useSecureWebSocket = false;
@@ -111,6 +127,45 @@ describe.skipIf(!databaseUrl)(
       Y.applyUpdate(loaded, state.update);
       expect(loaded.getText('scratch').toString()).toBe('héllo ✏️ wörld');
       expect(Y.encodeStateAsUpdate(loaded)).toEqual(Y.encodeStateAsUpdate(doc));
+    });
+
+    it('stores a batch in one round trip and one statement (#218)', async () => {
+      const { board } = await createBoardIfAbsent(handle.db, `neon-${randomUUID()}`, 'Neon');
+      const measure = async (run: () => Promise<unknown>) => {
+        const before = { z: count('Z'), c: count('C'), n: counters.length };
+        await run();
+        return {
+          roundTrips: count('Z') - before.z,
+          statements: count('C') - before.c,
+          connections: counters.length - before.n,
+          inStep: counters.every((c) => c.inStep()),
+        };
+      };
+      // The counter sees each statement of a transaction as a round trip.
+      expect(
+        await measure(() =>
+          handle.db.transaction(async (tx) => {
+            await tx.execute(sql`SELECT 1`);
+            await tx.execute(sql`SELECT 2`);
+            await tx.execute(sql`SELECT 3`);
+          }),
+        ),
+      ).toEqual({ roundTrips: 5, statements: 5, connections: 0, inStep: true });
+      const batch = [new Uint8Array([1, 2]), new Uint8Array([0, 0x5c, 0x27]), new Uint8Array([3])];
+
+      expect(await measure(() => appendUpdates(handle.db, board.id, batch, 'neon'))).toEqual({
+        roundTrips: 1,
+        statements: 1,
+        connections: 0,
+        inStep: true,
+      });
+      const rows = await handle.db.query.boardUpdates.findMany({
+        where: (u, { eq }) => eq(u.boardId, board.id),
+        orderBy: (u, { asc }) => asc(u.seq),
+      });
+      expect(rows.map((r) => [Array.from(r.update), r.origin])).toEqual(
+        batch.map((u) => [Array.from(u), 'neon']),
+      );
     });
 
     it('rebuilds a corrupt snapshot from its previous generation (#143)', async () => {
