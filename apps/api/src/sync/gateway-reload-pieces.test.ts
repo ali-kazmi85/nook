@@ -84,30 +84,30 @@ describe('gateway: what a reload brought, in pieces (#235)', { timeout: 30_000 }
 
     // The raw socket's doc updates since the reload (presence comes too): pieces of at
     // most 1 MB, each of whose structs applies on its own, in the order sent, ending on
-    // the stored board.
-    const doc = new Y.Doc();
-    const apply = (frame: Uint8Array) => {
-      const decoded = decodeFrame(frame);
-      if (decoded?.type === 'doc-update') Y.applyUpdate(doc, decoded.update);
+    // the stored board. Waited for on a scratch doc, then checked piece by piece.
+    const docUpdates = (frames: Uint8Array[]) =>
+      frames.flatMap((frame) => {
+        const decoded = decodeFrame(frame);
+        return decoded?.type === 'doc-update' ? [decoded.update] : [];
+      });
+    const notesIn = (updates: Uint8Array[]) => {
+      const scratch = new Y.Doc();
+      for (const update of updates) Y.applyUpdate(scratch, update);
+      return noteTexts(scratch).length;
     };
-    for (const frame of raw.received.slice(0, before)) apply(frame);
-    const pieces: Uint8Array[] = [];
     await expect
-      .poll(
-        () => {
-          for (const frame of raw.received.splice(before)) {
-            if (decodeFrame(frame)?.type === 'doc-update') pieces.push(frame);
-            apply(frame);
-            expect(doc.store.pendingStructs).toBeNull();
-          }
-          return noteTexts(doc).length;
-        },
-        { timeout: SETTLED_MS },
-      )
+      .poll(() => notesIn(docUpdates(raw.received)), { timeout: SETTLED_MS })
       .toBe(all.length);
-    expect(noteTexts(doc)).toEqual(all);
+    const pieces = raw.received.slice(before).filter((f) => decodeFrame(f)?.type === 'doc-update');
     for (const frame of pieces) expect(frame.byteLength).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
     expect(pieces.length).toBeGreaterThanOrEqual(6);
+    const doc = new Y.Doc();
+    for (const update of docUpdates(raw.received.slice(0, before))) Y.applyUpdate(doc, update);
+    for (const update of docUpdates(pieces)) {
+      Y.applyUpdate(doc, update);
+      expect(doc.store.pendingStructs).toBeNull();
+    }
+    expect(noteTexts(doc)).toEqual(all);
     expect(events.some((e) => e.event === 'sync_step2_split_fail')).toBe(false);
   });
 });
