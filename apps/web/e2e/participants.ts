@@ -23,7 +23,7 @@ export const [CLAY, SAGE, BLUE, PLUM] = participantColors;
 export const board = (page: Page) => page.getByRole('main', { name: 'Board' });
 export const pill = (page: Page) => page.getByRole('banner').getByRole('status');
 const dot = (page: Page) =>
-  page.getByRole('banner').getByRole('img', { name: /^(Live|Reconnecting|Offline)$/ });
+  page.getByRole('banner').getByRole('img', { name: /^(Live|Syncing|Reconnecting|Offline)$/ });
 /** The top bar's avatar stack, named "N here: names" (desktop). */
 export const stack = (page: Page) =>
   page.getByRole('banner').getByRole('group', { name: / here|so far/ });

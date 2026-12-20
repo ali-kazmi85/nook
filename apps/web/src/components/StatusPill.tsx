@@ -4,6 +4,7 @@ import styles from './StatusPill.module.css';
 const LABELS: Record<ConnectionStatus, string> = {
   live: 'Live',
   reconnecting: 'Reconnecting',
+  syncing: 'Syncing',
   offline: 'Offline',
 };
 

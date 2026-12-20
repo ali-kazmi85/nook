@@ -29,6 +29,9 @@ function covers(doc: Y.Doc, stateVector: Uint8Array): boolean {
  * came before the update was in: an observer that throws afterwards (a bug elsewhere) is
  * logged, as y-protocols does, and the step 2 still counts.
  *
+ * The provider also applies a sync update on a socket not yet synced (a step 2 piece)
+ * through here, with no `serverState`, so one it can't read or apply is caught too.
+ *
  * `serverState` is the state vector of the gateway's latest sync step 1 on this socket, if
  * one came. The gateway's doc only grows, so a step 2 answered after it brings at least
  * that much. Content the gateway itself holds as pending isn't in its state vector, so a

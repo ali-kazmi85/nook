@@ -4,6 +4,7 @@ import { boardObjects } from './boardState';
 import { hasLocalDb, NO_DB_REASON, storedObjects } from './database';
 import {
   expectLiveFirstTime,
+  expectSyncingUntilLive,
   joinSlowly,
   mb,
   NOTES,
@@ -19,6 +20,7 @@ import { addNote, joinLive, pill } from './participants';
  * A first load over a slow link takes longer than the heartbeat's 25 s (#152), in
  * Chromium, whose DevTools protocol throttles WebSocket frames too. The rows QA found
  * failing on #24 now load; a socket that stalls mid-download is still given up on.
+ * While pieces arrive the top bar says Syncing, not Reconnecting (#242).
  */
 
 test.skip(!hasLocalDb && !process.env.CI, NO_DB_REASON);
@@ -28,7 +30,7 @@ test.describe.configure({ mode: 'default' });
 const stickies = async (page: Page) =>
   (await boardObjects(page)).filter((o) => o.type === 'sticky').length;
 
-test('20 MB over 5 Mbit/s and 12 MB over 3 Mbit/s each go Live on their first socket, and stay in sync', async ({
+test('20 MB over 5 Mbit/s and 12 MB over 3 Mbit/s each say Syncing, go Live on their first socket, and stay in sync', async ({
   browser,
 }) => {
   test.setTimeout(150_000);
@@ -49,10 +51,13 @@ test('20 MB over 5 Mbit/s and 12 MB over 3 Mbit/s each go Live on their first so
   );
 
   await Promise.all(
-    joiners.map(({ page, sockets }, i) => {
+    joiners.map(async ({ page, sockets }, i) => {
       const [row, board] = [rows[i], boards[i]];
       if (!row || !board) throw new Error('no row');
-      return expectLiveFirstTime(page, sockets, row.bytes, board);
+      // Shown while the download is under way (#242), for the 30 s and more it takes.
+      await expect(pill(page)).toHaveText('Syncing', { timeout: 20_000 });
+      await expectLiveFirstTime(page, sockets, row.bytes, board);
+      await expectSyncingUntilLive(page);
     }),
   );
 
@@ -66,7 +71,7 @@ test('20 MB over 5 Mbit/s and 12 MB over 3 Mbit/s each go Live on their first so
   await Promise.all([...joiners.map(({ page }) => page.context().close()), bob.context().close()]);
 });
 
-test('a download that stalls mid-step 2 is given up on (4408) 25 s after its last frame, and loads once the link is back', async ({
+test('a download that stalls mid-step 2 says Syncing, then Reconnecting once given up on (4408) 25 s after its last frame, and loads once the link is back', async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -78,6 +83,7 @@ test('a download that stalls mid-step 2 is given up on (4408) 25 s after its las
 
   // Some pieces arrive, then nothing more: the socket stays open with the rest in flight.
   await expect.poll(() => sockets.bytes, { timeout: 30_000 }).toBeGreaterThan(mb(1));
+  await expect(pill(page)).toHaveText('Syncing');
   await link(0);
   await expect
     .poll(() => sockets.clientCloses(), { timeout: 60_000 })
@@ -86,6 +92,11 @@ test('a download that stalls mid-step 2 is given up on (4408) 25 s after its las
   expect(silentFor).toBeGreaterThanOrEqual(24_000);
   expect(silentFor).toBeLessThan(45_000);
   expect(await statusLog(page)).not.toContain('live');
+  // Syncing didn't hide the failure (#242): the top bar says so while the link is down.
+  await expect(pill(page)).toHaveText(/^(Reconnecting|Offline)$/);
+  const stalled = await statusLog(page);
+  expect(stalled).toContain('syncing');
+  expect(['reconnecting', 'offline']).toContain(stalled.at(-1));
 
   await link(null);
   await expect(pill(page)).toHaveText('Live', { timeout: 30_000 });

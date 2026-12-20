@@ -19,7 +19,12 @@ import {
 import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { reconnectDelay } from './backoff';
-import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './heartbeat';
+import {
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_TIMEOUT_MS,
+  startHeartbeat,
+  type HeartbeatSocket,
+} from './heartbeat';
 import { lackedBy } from './serverLacks';
 import { applyStep2 } from './step2';
 
@@ -41,6 +46,14 @@ export const MAX_QUIET_FAILURES = 3;
  * would otherwise reset the backoff on every attempt and be retried twice a second.
  */
 export const STABLE_AFTER_MS = HEARTBEAT_INTERVAL_MS;
+/**
+ * How long after the gateway's last readable sync frame on a socket not yet synced (its
+ * step 1, or any sync update that applies: a step 2 piece or a relayed change) the
+ * status may still say Syncing (issue 242): the silence the heartbeat allows. Heartbeat
+ * replies don't count, so a gateway that answers them but sends no more of its step 2
+ * turns back to Reconnecting.
+ */
+export const SYNCING_FOR_MS = HEARTBEAT_TIMEOUT_MS;
 
 const OPEN = 1;
 
@@ -208,7 +221,10 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  *
  * Status: Live while synced; Reconnecting once disconnected for 1 s; Offline when
  * the browser is offline or more than 3 attempts in a row failed. Null until the
- * first connection has had 1 s to succeed.
+ * first connection has had 1 s to succeed. Syncing instead of Reconnecting while the
+ * open socket's sync is under way: the gateway's step 1 or a sync update that applies
+ * (a step 2 piece, or a change relayed meanwhile) arrived in the last 25 s (issue 242),
+ * as on a slow first download of a large board. One that can't be read drops the socket.
  */
 export class SyncProvider {
   private socket: SyncSocket | null = null;
@@ -229,6 +245,11 @@ export class SyncProvider {
    */
   private grace: ReturnType<typeof setTimeout> | undefined;
   private graceOver = false;
+  /**
+   * Runs out `SYNCING_FOR_MS` after the gateway's last sync frame on the current socket,
+   * while it isn't synced; set while it runs.
+   */
+  private syncingTimer: ReturnType<typeof setTimeout> | undefined;
   private status: ConnectionStatus | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly unwatch: () => void;
@@ -268,6 +289,10 @@ export class SyncProvider {
       visible: this.onVisible,
     });
     this.startGrace();
+    // A Syncing handed over comes with its window: the gateway's whole step 2 has just
+    // arrived on the fetch socket, so the sync is under way until this one goes Live,
+    // drops, or hears nothing for `SYNCING_FOR_MS` (issue 242).
+    if (this.status === 'syncing') this.syncFrameArrived();
     this.refreshStatus();
     if (options.environment.isOnline()) this.connect();
   }
@@ -288,6 +313,7 @@ export class SyncProvider {
     clearTimeout(this.retry);
     clearTimeout(this.grace);
     clearTimeout(this.stableTimer);
+    this.stopSyncing();
     const socket = this.socket;
     this.detach();
     this.socket = null;
@@ -364,6 +390,7 @@ export class SyncProvider {
     this.synced = false;
     this.stable = false;
     clearTimeout(this.stableTimer);
+    this.stopSyncing();
     if (wasSynced) {
       this.startGrace(rotated ? RECONNECTING_AFTER_ROTATION_MS : RECONNECTING_AFTER_MS);
     }
@@ -399,14 +426,22 @@ export class SyncProvider {
         if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1) {
           decoding.readVarUint(decoder);
           const stateVector = decoding.readVarUint8Array(decoder);
+          // One that can't be read is no sign of a sync under way: it drops the socket.
+          Y.decodeStateVector(stateVector);
           this.serverState = stateVector;
           // The reply is this client's state: not while receive-only or fetching.
           if (!this.receiveOnly && !this.fetching) this.sendStateAsUpdate(stateVector);
+          this.syncFrameArrived();
           return;
         }
         if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2) {
           decoding.readVarUint(decoder);
           this.receiveStep2(socket, decoding.readVarUint8Array(decoder));
+          return;
+        }
+        if (!this.synced && decoding.peekVarUint(decoder) === syncProtocol.messageYjsUpdate) {
+          decoding.readVarUint(decoder);
+          this.receivePiece(socket, decoding.readVarUint8Array(decoder));
           return;
         }
         syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), this.target(), this);
@@ -429,21 +464,39 @@ export class SyncProvider {
    * The gateway's sync step 2: synced once it's all in (issue 224). One that isn't (see
    * `applyStep2`) is treated like any unreadable frame: the socket is dropped and the
    * next one runs the handshake again, with backoff, so the status never says Live
-   * without the gateway's state and turns Offline if it keeps failing. A doc being
-   * fetched after a refusal starts again empty, so what it hands over holds only what a
-   * whole step 2 brought.
+   * without the gateway's state and turns Offline if it keeps failing.
    */
   private receiveStep2(socket: SyncSocket, update: Uint8Array): void {
     const failure = applyStep2(this.target(), update, this, this.serverState);
-    if (failure) {
-      console.warn(`Dropped a sync connection after a sync step 2 that was ${failure}`);
-      if (this.fetching) {
-        this.fetching.destroy();
-        this.fetching = new Y.Doc();
-      }
-      this.dropUnreadable(socket);
-    } else if (this.fetching) this.handOver(this.fetching);
+    if (failure) this.dropFailedSync(socket, `a sync step 2 that was ${failure}`);
+    else if (this.fetching) this.handOver(this.fetching);
     else this.onSynced();
+  }
+
+  /**
+   * A sync update on a socket not yet synced: a step 2 piece (issue 152), or another's
+   * change relayed meanwhile. Only one that applies counts as the sync under way (issue
+   * 242). One Yjs can't read or apply, which y-protocols would log and swallow, drops
+   * the socket like an unreadable frame, so a gateway sending only those turns
+   * Reconnecting, then Offline, and never holds the status on Syncing.
+   */
+  private receivePiece(socket: SyncSocket, update: Uint8Array): void {
+    const failure = applyStep2(this.target(), update, this, null);
+    if (failure) this.dropFailedSync(socket, `a sync update that was ${failure}`);
+    else this.syncFrameArrived();
+  }
+
+  /**
+   * Drops a socket whose sync failed (`what` says how). A doc being fetched after a
+   * refusal starts again empty, so what it hands over holds only what a whole sync brought.
+   */
+  private dropFailedSync(socket: SyncSocket, what: string): void {
+    console.warn(`Dropped a sync connection after ${what}`);
+    if (this.fetching) {
+      this.fetching.destroy();
+      this.fetching = new Y.Doc();
+    }
+    this.dropUnreadable(socket);
   }
 
   private dropUnreadable(socket: SyncSocket): void {
@@ -473,10 +526,31 @@ export class SyncProvider {
     }, STABLE_AFTER_MS);
     clearTimeout(this.grace);
     this.graceOver = false;
+    this.stopSyncing();
     this.refreshStatus();
     const reconnect = this.syncedBefore;
     this.syncedBefore = true;
     this.options.onSynced?.({ ms: performance.now() - this.connectedAt, reconnect });
+  }
+
+  /**
+   * A sync frame from the gateway arrived on the current socket: until it syncs, the
+   * status says Syncing for `SYNCING_FOR_MS` after the latest one (issue 242).
+   */
+  private syncFrameArrived(): void {
+    if (this.synced) return;
+    clearTimeout(this.syncingTimer);
+    this.syncingTimer = setTimeout(() => {
+      this.syncingTimer = undefined;
+      this.refreshStatus();
+    }, SYNCING_FOR_MS);
+    this.refreshStatus();
+  }
+
+  /** The socket synced or went: no Syncing until the next one's gateway sends. */
+  private stopSyncing(): void {
+    clearTimeout(this.syncingTimer);
+    this.syncingTimer = undefined;
   }
 
   private startGrace(ms = RECONNECTING_AFTER_MS): void {
@@ -493,7 +567,11 @@ export class SyncProvider {
     if (!this.options.environment.isOnline()) next = 'offline';
     else if (this.synced) next = 'live';
     else if (this.failures > MAX_QUIET_FAILURES) next = 'offline';
-    else if (this.graceOver) next = 'reconnecting';
+    // A grace holds back the change from Live, Offline or nothing shown yet. Between
+    // Reconnecting and Syncing, the status follows the socket at once.
+    else if (this.graceOver || this.status === 'reconnecting' || this.status === 'syncing') {
+      next = this.syncingTimer === undefined ? 'reconnecting' : 'syncing';
+    }
     if (next === this.status) return;
     this.status = next;
     for (const listener of [...this.listeners]) listener();

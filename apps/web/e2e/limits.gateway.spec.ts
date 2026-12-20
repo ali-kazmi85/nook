@@ -325,6 +325,16 @@ test('snapshot: a change past 20 MB makes the board read-only for its sender, wh
   await expect(tools(alice)).toBeVisible();
   const sockets: string[] = [];
   alice.on('websocket', (ws) => sockets.push(ws.url()));
+  // From now on the gateway's frames on each new socket reach Alice 1.5 s after it
+  // opens, past the 1 s grace, as on a loaded machine: the fetch after the refusal
+  // shows Reconnecting, and the doc it hands over must not show it again (#242).
+  await alice.context().routeWebSocket(/\/api\/sync\//, (ws) => {
+    const server = ws.connectToServer();
+    let tail = new Promise((resolve) => setTimeout(resolve, 1_500));
+    server.onMessage((message) => {
+      tail = tail.then(() => ws.send(message)).catch(() => undefined);
+    });
+  });
 
   await alice.evaluate(() =>
     (window as unknown as HookedWindow).__nookTest.addNotesUnchecked([5_000]),

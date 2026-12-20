@@ -46,10 +46,13 @@ for (const phone of [false, true]) {
     await expectSameBoard(bob, alice);
     // Back online, a new 1 s grace starts. A resync that takes longer (the round trip to
     // a deployment far away, or a loaded machine: #108) shows Reconnecting until it
-    // syncs, as RT-10 intends. Never anything else, and it must end Live.
+    // syncs, as RT-10 intends, or Syncing once the gateway's step 1 is in (#242). Never
+    // anything else, and it must end Live.
     expect([
       ['live', 'offline', 'live'],
       ['live', 'offline', 'reconnecting', 'live'],
+      ['live', 'offline', 'syncing', 'live'],
+      ['live', 'offline', 'reconnecting', 'syncing', 'live'],
     ]).toContainEqual(await statusesSinceLive(alice));
 
     // The server holds each edit once: a newcomer loads exactly the same board.

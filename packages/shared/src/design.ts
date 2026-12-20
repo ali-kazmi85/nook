@@ -38,7 +38,11 @@ export const statusColors = {
   offline: { background: '#F6DBD4', dot: '#AD4225', text: '#862F1A' },
 } as const;
 
-export type ConnectionStatus = keyof typeof statusColors;
+/**
+ * The states the status pill shows (RT-10). `syncing` (#242), for a first download still
+ * arriving on an open socket, wears the Reconnecting colors: not Live yet, but under way.
+ */
+export type ConnectionStatus = keyof typeof statusColors | 'syncing';
 
 export const shadows = {
   note: '0 4px 12px rgba(42, 36, 32, 0.1)',
