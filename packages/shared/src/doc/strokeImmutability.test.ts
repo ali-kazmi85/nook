@@ -308,7 +308,10 @@ function addStrokes(doc: Y.Doc, count: number, pointCount: number): string[] {
  * The check runs on every inbound update, so it must cost what the update touches,
  * not what the board holds. `Y.Map#get` calls count reads of object props.
  */
-describe('cost on a board of thousands of strokes (#39)', () => {
+// Each measure copies the whole board of thousands of strokes into a fresh doc before
+// the timed part: under a second alone, past Vitest's 5 s default when other test runs
+// share the CPU (#205). The validation itself is still held to its own bound below.
+describe('cost on a board of thousands of strokes (#39)', { timeout: 30_000 }, () => {
   const BOARD_STROKES = MAX_OBJECTS - 10;
   const live = new Y.Doc();
   const ids = addStrokes(live, BOARD_STROKES, 20);
