@@ -4,7 +4,9 @@ import {
   browserBypassHeaders,
   checkTargetEnvironment,
   e2eTarget,
+  expectedVersion,
   PRODUCTION_URL,
+  previewBranchUrl,
   requestBypassHeaders,
   SMOKE_CRITERIA,
   smokeBoardSuffix,
@@ -45,6 +47,106 @@ describe('realtime e2e target (E2E_BASE_URL)', () => {
 
   it('refuses a value that is not a URL', () => {
     expect(() => e2eTarget('nook-dun-five.vercel.app')).toThrow();
+  });
+});
+
+describe('preview URL of a factory branch (#166)', () => {
+  const team = 'ali-kazmi-s-projects';
+
+  it.each([
+    // Branch aliases Vercel posted for this repo's PRs.
+    ['t/205-load-flakes', `https://nook-git-t-205-load-flakes-${team}.vercel.app`],
+    ['t/279-qa-drops-full-e2e', `https://nook-git-t-279-qa-drops-full-e2e-${team}.vercel.app`],
+    // 63 characters exactly: the longest label Vercel kept as it is (#296).
+    [
+      't/215-pending-struct-bogus-client',
+      `https://nook-git-t-215-pending-struct-bogus-client-${team}.vercel.app`,
+    ],
+    ['t/1-a', `https://nook-git-t-1-a-${team}.vercel.app`],
+    // `main` inside a task branch's name is not the production branch.
+    ['t/9-main', `https://nook-git-t-9-main-${team}.vercel.app`],
+  ])('is the branch alias for %s', (branch, url) => {
+    const target = previewBranchUrl(branch);
+    expect(target.origin).toBe(url);
+    expect(e2eTarget(target.href).origin).toBe(url);
+  });
+
+  it.each([
+    // Vercel shortened these to `…-check-merged-state-b-b6860e-…` and `…-l-379c15-…` (#217, #290).
+    't/145-check-merged-state-before-compaction',
+    't/261-keyboard-listeners-layout-effect',
+    // One character past the longest it keeps.
+    't/215-pending-struct-bogus-clients',
+  ])('refuses %s, whose alias Vercel shortens with a hash', (branch) => {
+    expect(() => previewBranchUrl(branch)).toThrow(/over 33 with a hash/);
+  });
+
+  it.each([
+    '',
+    ' ',
+    'main',
+    'origin/main',
+    't/166',
+    't/-x',
+    't/x-y',
+    't/1-',
+    't/1--a',
+    't/1-a-',
+    't/1-A',
+    't/1-a_b',
+    't/1-a.b',
+    't/1-a/b',
+    'T/1-a',
+    ' t/1-a',
+    't/1-a ',
+    't/1-a\n',
+    't/1-a\r\n',
+    't/1-a\nmain',
+    't/1-é',
+    't/1-a b',
+    '../t/1-a',
+    't/../1-a',
+    '/t/1-a',
+    '~/t/1-a',
+    't/1-$(id)',
+    't/1-`id`',
+    't/1-a;rm',
+    "t/1-'a'",
+    't/1-"a"',
+    'refs/heads/t/1-a',
+    'https://nook-git-t-1-a-ali-kazmi-s-projects.vercel.app',
+  ])('refuses anything but a factory branch name: %j', (branch) => {
+    expect(() => previewBranchUrl(branch)).toThrow(/must be a factory branch name/);
+  });
+});
+
+describe('the version a run waits for (E2E_EXPECT_VERSION, #166)', () => {
+  it.each([undefined, ''])('is none when unset or empty: %j', (sha) => {
+    expect(expectedVersion(sha)).toBeUndefined();
+  });
+
+  it.each([
+    ['485b673', '485b673'],
+    ['485b6730c1', '485b673'],
+    ['485b673000000000000000000000000000000000', '485b673'],
+  ])('is the first 7 characters of a commit sha: %s', (sha, version) => {
+    expect(expectedVersion(sha)).toBe(version);
+  });
+
+  it.each([
+    '485b67',
+    '485b6730000000000000000000000000000000000',
+    '485B673',
+    '485b67g',
+    ' 485b673',
+    '485b673 ',
+    '485b673\n',
+    'HEAD',
+    'main',
+    '$(git rev-parse HEAD)',
+    '485b673;id',
+  ])('refuses anything but a commit sha: %j', (sha) => {
+    expect(() => expectedVersion(sha)).toThrow(/must be a commit sha/);
   });
 });
 

@@ -37,6 +37,55 @@ export function e2eTarget(url) {
   );
 }
 
+/** The project and team in every Vercel preview host of this repo. */
+const PREVIEW_PROJECT = 'nook';
+const PREVIEW_TEAM = 'ali-kazmi-s-projects';
+/** The longest DNS label Vercel serves a branch alias under unchanged. */
+const MAX_HOST_LABEL = 63;
+/** A factory branch name (CLAUDE.md): `t/<issue#>-<slug>`, lowercase words joined by single hyphens. */
+const FACTORY_BRANCH = /^t\/[0-9]+(?:-[a-z0-9]+)+$/;
+
+/**
+ * The URL of a factory branch's Vercel preview (#166): its branch alias,
+ * `<project>-git-<branch, "/" as "->-<team>.vercel.app`, which serves the branch's
+ * latest deployment. Vercel shortens a longer label with a hash nobody can predict, so
+ * such a branch, like any name that isn't a factory branch, is refused rather than
+ * guessed at. A wrong guess could only miss: the preview e2e's own checks still stop a
+ * run on a host that isn't a preview serving the expected version.
+ * @param {string} branch
+ * @returns {URL}
+ */
+export function previewBranchUrl(branch) {
+  if (!FACTORY_BRANCH.test(branch)) {
+    throw new Error('the branch must be a factory branch name, t/<issue#>-<slug>');
+  }
+  const label = `${PREVIEW_PROJECT}-git-${branch.replace('/', '-')}-${PREVIEW_TEAM}`;
+  if (label.length > MAX_HOST_LABEL) {
+    const max = MAX_HOST_LABEL - (label.length - branch.length);
+    throw new Error(
+      `the branch name is ${branch.length} characters; Vercel shortens the alias of one ` +
+        `over ${max} with a hash, so its preview URL can't be predicted`,
+    );
+  }
+  return e2eTarget(`https://${label}.vercel.app`);
+}
+
+/** A commit sha as git prints it: 7 to 40 lowercase hex characters. */
+const COMMIT_SHA = /^[0-9a-f]{7,40}$/;
+
+/**
+ * The version a deployment of a commit reports on `/api/health` (`appVersion`: the
+ * sha's first 7 characters), from `E2E_EXPECT_VERSION`; undefined when that is unset
+ * or empty. Anything but a commit sha is refused.
+ * @param {string | undefined} sha
+ * @returns {string | undefined}
+ */
+export function expectedVersion(sha) {
+  if (!sha) return undefined;
+  if (COMMIT_SHA.test(sha)) return sha.slice(0, 7);
+  throw new Error('E2E_EXPECT_VERSION must be a commit sha: 7 to 40 lowercase hex characters');
+}
+
 /** Production's URL: where the production smoke runs unless told otherwise. */
 export const PRODUCTION_URL = `https://${PRODUCTION_HOSTS[0]}`;
 
