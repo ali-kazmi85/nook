@@ -893,6 +893,13 @@ function effective(issues: Issue[], i: Issue): number {
   return Math.min(...nodes.filter((x) => seen.has(x.number)).map(ownPriority));
 }
 
+/**
+ * A generated test runs next.sh hundreds of times (the 200-seed one takes about 17 s
+ * alone), alongside the other tests of its file. On a machine shared with other test runs
+ * that can take several times as long (#205), so these get more than their files' 60 s.
+ */
+const GENERATED = { timeout: 180_000 };
+
 /** Runs `check` for seeds 1..`count`, four at a time (each spawns two or three pickers). */
 async function seeds(count: number, check: (seed: number) => Promise<void>): Promise<void> {
   let next = 1;
@@ -905,7 +912,7 @@ async function seeds(count: number, check: (seed: number) => Promise<void>): Pro
 describe.concurrent('next.sh --lanes over generated backlogs', { timeout: 60_000 }, () => {
   const SEEDS = 24;
 
-  it(`${SEEDS} seeds × 2–4 lanes: --lanes 1 is next.sh; in-progress first, no overlaps, every free lane filled, top pick as next.sh, claims only on picks`, async () => {
+  it(`${SEEDS} seeds × 2–4 lanes: --lanes 1 is next.sh; in-progress first, no overlaps, every free lane filled, top pick as next.sh, claims only on picks`, GENERATED, async () => {
     await seeds(SEEDS, async (seed) => {
       const b = backlog(seed);
       const n = 2 + (seed % 3);
@@ -978,7 +985,7 @@ describe.concurrent('next.sh --lanes over generated backlogs', { timeout: 60_000
     });
   });
 
-  it(`${SEEDS / 2} seeds: two pickers racing never hold one issue twice or overlapping issues`, async () => {
+  it(`${SEEDS / 2} seeds: two pickers racing never hold one issue twice or overlapping issues`, GENERATED, async () => {
     let raced = 0;
     await seeds(SEEDS / 2, async (seed) => {
       const b = backlog(1000 + seed);
@@ -1458,7 +1465,7 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     return { issues, held, n };
   }
 
-  it(`200 seeds × 1–8 held × 2–9 lanes: a refill holds the run's other lanes, resumes only unheld issues, overlaps nothing and fills what it can above the priority barrier`, async () => {
+  it(`200 seeds × 1–8 held × 2–9 lanes: a refill holds the run's other lanes, resumes only unheld issues, overlaps nothing and fills what it can above the priority barrier`, GENERATED, async () => {
     let filled = 0;
     let heldAlone = 0;
     let resumed = 0;
@@ -1548,7 +1555,7 @@ describe.concurrent('next.sh --lanes --holding: refills', { timeout: 60_000 }, (
     expect(barred).toBeGreaterThanOrEqual(10);
   });
 
-  it('20 seeds: a refill racing a whole-run picker never holds one issue twice or overlapping issues', async () => {
+  it('20 seeds: a refill racing a whole-run picker never holds one issue twice or overlapping issues', GENERATED, async () => {
     let raced = 0;
     await seeds(20, async (seed) => {
       const { issues, held, n } = midRun(4000 + seed);
