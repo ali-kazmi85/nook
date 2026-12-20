@@ -171,7 +171,10 @@ describe('redisProxy commands (#205)', () => {
   const sockets: net.Socket[] = [];
 
   beforeEach(async () => {
-    echo = net.createServer((socket) => socket.pipe(socket));
+    // Answers in lower case, so what Redis sends back never reads as what the client sent.
+    echo = net.createServer((socket) =>
+      socket.on('data', (chunk: Buffer) => socket.write(chunk.toString('latin1').toLowerCase())),
+    );
     await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve));
     const { port } = echo.address() as net.AddressInfo;
     proxy = await redisProxy(`redis://127.0.0.1:${port}`);

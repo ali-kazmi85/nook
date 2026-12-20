@@ -51,8 +51,8 @@ describe(
           { timeoutMs: 500 },
         ),
       ).rejects.toThrow(/did not exit within 500 ms[\s\S]*still here/);
-      // Killed on the given timeout, well before the default one.
-      expect(Date.now() - started).toBeLessThan(CHILD_EXIT_TIMEOUT_MS);
+      // Killed on the given timeout, long before the default one would fire.
+      expect(Date.now() - started).toBeLessThan(CHILD_EXIT_TIMEOUT_MS / 2);
     });
 
     it('kills a child that ignores SIGTERM', async () => {
