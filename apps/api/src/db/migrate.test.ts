@@ -51,7 +51,12 @@ async function withIsolatedDb(use: (handle: DbHandle, url: string) => Promise<vo
   });
 }
 
-describe.skipIf(!databaseUrl)('migrateDb (Postgres)', () => {
+/**
+ * Several tests create a database of their own and migrate it, which Postgres does in a
+ * fraction of a second alone but can take seconds when other test runs share its
+ * container and the CPU (#205): past Vitest's 5 s default.
+ */
+describe.skipIf(!databaseUrl)('migrateDb (Postgres)', { timeout: 30_000 }, () => {
   it('migrates a fresh database once, even when three migrators race', async () => {
     await withIsolatedDb(async (fresh, url) => {
       await Promise.all([migrateDb(fresh), migrateDb(fresh), migrateDb(fresh)]);

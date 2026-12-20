@@ -73,7 +73,9 @@ describe('rdpKeep', () => {
   });
 });
 
-describe('simplifyIndices', () => {
+// Strokes of 5,000 to 10,000 points: half a second or so of CPU alone, past Vitest's 5 s
+// default when other test runs share the machine (#205).
+describe('simplifyIndices', { timeout: 30_000 }, () => {
   it('keeps every point of a stroke that fits', () => {
     expect(simplifyIndices(wiggle(100, 20), 100)).toEqual(Array.from({ length: 100 }, (_, i) => i));
   });
