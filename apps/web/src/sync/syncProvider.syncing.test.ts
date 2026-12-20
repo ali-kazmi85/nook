@@ -1,0 +1,313 @@
+import { HEARTBEAT_FRAME, SyncCloseCode, type ConnectionStatus } from '@nook/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Awareness } from 'y-protocols/awareness';
+import * as syncProtocol from 'y-protocols/sync';
+import * as Y from 'yjs';
+import { RECONNECT_MAX_MS } from './backoff';
+import { FakeEnvironment, FakeSocket, syncFrame } from './fakeSync';
+import { HEARTBEAT_TIMEOUT_MS } from './heartbeat';
+import {
+  MAX_QUIET_FAILURES,
+  RECONNECTING_AFTER_MS,
+  RECONNECTING_AFTER_ROTATION_MS,
+  SYNCING_FOR_MS,
+  SyncProvider,
+} from './syncProvider';
+
+/**
+ * A long first download says Syncing, not Reconnecting, while the gateway's sync frames
+ * keep arriving on the open socket (issue 242), and never hides a failure: a stall, a drop,
+ * a step 2 that doesn't sync (issue 224) and the browser going offline still show.
+ */
+
+/** A board the gateway holds, written in `count` transactions, and each one's update. */
+function serverBoard(count: number): { server: Y.Doc; updates: Uint8Array[] } {
+  const server = new Y.Doc();
+  const updates: Uint8Array[] = [];
+  server.on('update', (update: Uint8Array) => updates.push(update));
+  for (let i = 0; i < count; i++) server.getMap('board').set(`k${i}`, 'x'.repeat(40));
+  return { server, updates };
+}
+
+/** The gateway's sync step 1 frame. */
+const step1 = (server: Y.Doc) => syncFrame((e) => syncProtocol.writeSyncStep1(e, server));
+
+/** The gateway's last step 2 for a client holding `doc`: what it still lacks. */
+const step2 = (server: Y.Doc, doc: Y.Doc) =>
+  syncFrame((e) => syncProtocol.writeSyncStep2(e, server, Y.encodeStateVector(doc)));
+
+/** A step 2 that doesn't sync (issue 224): the whole state of a doc unrelated to the gateway's. */
+function foreignStep2(): Uint8Array {
+  const other = new Y.Doc();
+  other.getMap('board').set('o', 1);
+  const frame = syncFrame((e) => syncProtocol.writeSyncStep2(e, other, new Uint8Array([0])));
+  other.destroy();
+  return frame;
+}
+
+describe('SyncProvider: Syncing while a first download is under way (issue 242)', () => {
+  let doc: Y.Doc;
+  let awareness: Awareness;
+  let environment: FakeEnvironment;
+  let sockets: FakeSocket[];
+  let provider: SyncProvider;
+  let statuses: (ConnectionStatus | null)[];
+  let server: Y.Doc;
+  let updates: Uint8Array[];
+  let warn: ReturnType<typeof vi.spyOn>;
+  const latest = () => {
+    const socket = sockets.at(-1);
+    if (!socket) throw new Error('no socket');
+    return socket;
+  };
+
+  function start() {
+    provider = new SyncProvider({
+      url: 'ws://nook.test/api/sync/retro',
+      doc,
+      awareness,
+      environment,
+      createSocket: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      onReset: () => undefined,
+      random: () => 1,
+    });
+    provider.subscribe(() => statuses.push(provider.getStatus()));
+  }
+
+  /** A step 2 piece before the last (issue 152): a sync update with the board's `i`-th write. */
+  const piece = (i: number) =>
+    syncFrame((e) => syncProtocol.writeUpdate(e, updates[i] ?? new Uint8Array()));
+
+  /** Waits out the longest backoff: the next socket is created. */
+  function waitForSocket(count: number) {
+    vi.advanceTimersByTime(RECONNECT_MAX_MS);
+    expect(sockets).toHaveLength(count);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    doc = new Y.Doc();
+    awareness = new Awareness(doc);
+    environment = new FakeEnvironment();
+    sockets = [];
+    statuses = [];
+    ({ server, updates } = serverBoard(20));
+  });
+
+  afterEach(() => {
+    provider.destroy();
+    awareness.destroy();
+    warn.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it('says Syncing, not Reconnecting, while the step 1 and pieces keep coming past the grace, then Live', () => {
+    start();
+    const socket = latest();
+    socket.open();
+    socket.receive(step1(server));
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+    expect(provider.getStatus()).toBe('syncing');
+    // 19 pieces 5 s apart: 95 s in all, well past one Syncing window.
+    for (let i = 0; i < 19; i++) {
+      vi.advanceTimersByTime(5_000);
+      socket.receive(piece(i));
+      expect(provider.getStatus()).toBe('syncing');
+    }
+    expect(doc.getMap('board').size).toBe(19);
+    socket.receive(step2(server, doc));
+    expect(provider.getStatus()).toBe('live');
+    expect(statuses).toEqual(['syncing', 'live']);
+    expect(socket.closedWith).toBeNull();
+  });
+
+  it('says Reconnecting until the gateway’s first sync frame, then Syncing', () => {
+    start();
+    const socket = latest();
+    socket.open();
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+    expect(provider.getStatus()).toBe('reconnecting');
+    socket.receive(HEARTBEAT_FRAME);
+    expect(provider.getStatus()).toBe('reconnecting');
+    socket.receive(step1(server));
+    expect(provider.getStatus()).toBe('syncing');
+    socket.receive(step2(server, doc));
+    expect(statuses).toEqual(['reconnecting', 'syncing', 'live']);
+  });
+
+  it('shows no Syncing for a load that goes Live within the grace', () => {
+    start();
+    const socket = latest();
+    socket.open();
+    socket.receive(step1(server));
+    socket.receive(piece(0));
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS - 1);
+    socket.receive(step2(server, doc));
+    vi.advanceTimersByTime(SYNCING_FOR_MS);
+    expect(statuses).toEqual(['live']);
+  });
+
+  it('turns back to Reconnecting 25 s after the last sync frame, though heartbeat replies still come', () => {
+    expect(SYNCING_FOR_MS).toBe(HEARTBEAT_TIMEOUT_MS);
+    start();
+    const socket = latest();
+    socket.open();
+    socket.receive(step1(server));
+    socket.receive(piece(0));
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+    for (let waited = RECONNECTING_AFTER_MS; waited < SYNCING_FOR_MS - 1; waited += 1_000) {
+      vi.advanceTimersByTime(Math.min(1_000, SYNCING_FOR_MS - 1 - waited));
+      socket.receive(HEARTBEAT_FRAME);
+    }
+    expect(provider.getStatus()).toBe('syncing');
+    vi.advanceTimersByTime(1);
+    expect(provider.getStatus()).toBe('reconnecting');
+    expect(socket.closedWith).toBeNull();
+    // More of the step 2 after all: under way again.
+    socket.receive(piece(1));
+    expect(provider.getStatus()).toBe('syncing');
+    socket.receive(step2(server, doc));
+    expect(statuses).toEqual(['syncing', 'reconnecting', 'syncing', 'live']);
+  });
+
+  it('says Reconnecting at once when the socket drops mid-download, and Offline after 3 more failures', () => {
+    start();
+    const first = latest();
+    first.open();
+    first.receive(step1(server));
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+    first.receive(piece(0));
+    expect(provider.getStatus()).toBe('syncing');
+    first.fireClose(1006);
+    expect(provider.getStatus()).toBe('reconnecting');
+    // Each later socket gets some way into its download before it goes too.
+    for (let attempt = 2; attempt <= MAX_QUIET_FAILURES + 1; attempt++) {
+      waitForSocket(attempt);
+      const socket = latest();
+      socket.open();
+      socket.receive(step1(server));
+      expect(provider.getStatus()).toBe('syncing');
+      socket.fireClose(1006);
+      expect(provider.getStatus()).toBe(attempt > MAX_QUIET_FAILURES ? 'offline' : 'reconnecting');
+    }
+    // A download under way on the next socket doesn't hide the failures.
+    waitForSocket(MAX_QUIET_FAILURES + 2);
+    latest().open();
+    latest().receive(step1(server));
+    latest().receive(piece(1));
+    expect(provider.getStatus()).toBe('offline');
+    latest().receive(step2(server, doc));
+    expect(provider.getStatus()).toBe('live');
+    expect(statuses.filter((s) => s === 'live')).toHaveLength(1);
+  });
+
+  it('says Reconnecting once the heartbeat gives up on a download gone silent (4408)', () => {
+    start();
+    const socket = latest();
+    socket.open();
+    socket.receive(step1(server));
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+    socket.receive(piece(0));
+    vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS);
+    expect(socket.closedWith).toBe(SyncCloseCode.deadSocket);
+    expect(provider.getStatus()).toBe('reconnecting');
+    expect(statuses).toEqual(['syncing', 'reconnecting']);
+  });
+
+  it('never says Live for a step 2 that doesn’t sync (issue 224), and turns Offline when it keeps coming', () => {
+    start();
+    for (let attempt = 1; attempt <= MAX_QUIET_FAILURES + 2; attempt++) {
+      if (attempt > 1) waitForSocket(attempt);
+      const socket = latest();
+      socket.open();
+      socket.receive(step1(server));
+      if (attempt === 1) vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+      socket.receive(piece(0));
+      socket.receive(foreignStep2());
+      expect(socket.closedWith).toBe(SyncCloseCode.invalidMessage);
+      expect(provider.getStatus()).toBe(attempt > MAX_QUIET_FAILURES ? 'offline' : 'reconnecting');
+    }
+    expect(statuses).not.toContain('live');
+    expect(statuses.at(-1)).toBe('offline');
+    // Offline from the fourth failure on: Syncing never replaced it.
+    expect(statuses.slice(statuses.indexOf('offline'))).toEqual(['offline']);
+  });
+
+  it('says Offline when the browser goes offline mid-download', () => {
+    start();
+    const socket = latest();
+    socket.open();
+    socket.receive(step1(server));
+    vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+    expect(provider.getStatus()).toBe('syncing');
+    environment.goOffline();
+    expect(provider.getStatus()).toBe('offline');
+    vi.advanceTimersByTime(SYNCING_FOR_MS);
+    expect(statuses).toEqual(['syncing', 'offline']);
+  });
+
+  it('stays Live through frames after the sync and a rotation whose reconnect syncs in the longer grace', () => {
+    start();
+    const socket = latest();
+    socket.open();
+    socket.receive(step1(server));
+    socket.receive(step2(server, doc));
+    socket.receive(piece(0));
+    socket.receive(step1(server));
+    expect(statuses).toEqual(['live']);
+    socket.fireClose(SyncCloseCode.rotate);
+    const next = latest();
+    next.open();
+    next.receive(step1(server));
+    vi.advanceTimersByTime(RECONNECTING_AFTER_ROTATION_MS - 1);
+    next.receive(step2(server, doc));
+    vi.advanceTimersByTime(SYNCING_FOR_MS);
+    expect(statuses).toEqual(['live']);
+  });
+
+  it('leaves no Syncing timer behind once Live, after a drop, or after destroy', () => {
+    // The awareness's own check runs throughout.
+    const idle = vi.getTimerCount();
+    // Baseline: the timers of a socket that synced without a sync frame before its step 2.
+    start();
+    latest().open();
+    latest().receive(step2(server, doc));
+    const synced = vi.getTimerCount();
+    provider.destroy();
+    expect(vi.getTimerCount()).toBe(idle);
+
+    sockets = [];
+    start();
+    latest().open();
+    latest().receive(step1(server));
+    latest().receive(piece(0));
+    latest().receive(step2(server, new Y.Doc()));
+    expect(provider.getStatus()).toBe('live');
+    expect(vi.getTimerCount()).toBe(synced);
+    provider.destroy();
+
+    sockets = [];
+    start();
+    latest().open();
+    latest().receive(step1(server));
+    const syncing = vi.getTimerCount();
+    latest().fireClose(1006);
+    // The heartbeat's two timers and the Syncing one go; the reconnect's comes.
+    expect(vi.getTimerCount()).toBe(syncing - 2);
+    provider.destroy();
+
+    sockets = [];
+    start();
+    latest().open();
+    latest().receive(step1(server));
+    provider.destroy();
+    expect(vi.getTimerCount()).toBe(idle);
+  });
+});

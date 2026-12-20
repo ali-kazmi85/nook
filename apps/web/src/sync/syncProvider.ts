@@ -19,7 +19,12 @@ import {
 import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { reconnectDelay } from './backoff';
-import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './heartbeat';
+import {
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_TIMEOUT_MS,
+  startHeartbeat,
+  type HeartbeatSocket,
+} from './heartbeat';
 import { lackedBy } from './serverLacks';
 import { applyStep2 } from './step2';
 
@@ -41,6 +46,13 @@ export const MAX_QUIET_FAILURES = 3;
  * would otherwise reset the backoff on every attempt and be retried twice a second.
  */
 export const STABLE_AFTER_MS = HEARTBEAT_INTERVAL_MS;
+/**
+ * How long after the gateway's last sync frame on a socket not yet synced the status
+ * may still say Syncing (issue 242): the silence the heartbeat allows. Heartbeat replies
+ * don't count, so a gateway that answers them but sends no more of its step 2 turns
+ * back to Reconnecting.
+ */
+export const SYNCING_FOR_MS = HEARTBEAT_TIMEOUT_MS;
 
 const OPEN = 1;
 
@@ -208,7 +220,9 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  *
  * Status: Live while synced; Reconnecting once disconnected for 1 s; Offline when
  * the browser is offline or more than 3 attempts in a row failed. Null until the
- * first connection has had 1 s to succeed.
+ * first connection has had 1 s to succeed. Syncing instead of Reconnecting while the
+ * open socket's sync is under way: the gateway's step 1 or a step 2 piece arrived in
+ * the last 25 s (issue 242), as on a slow first download of a large board.
  */
 export class SyncProvider {
   private socket: SyncSocket | null = null;
@@ -229,6 +243,11 @@ export class SyncProvider {
    */
   private grace: ReturnType<typeof setTimeout> | undefined;
   private graceOver = false;
+  /**
+   * Runs out `SYNCING_FOR_MS` after the gateway's last sync frame on the current socket,
+   * while it isn't synced; set while it runs.
+   */
+  private syncingTimer: ReturnType<typeof setTimeout> | undefined;
   private status: ConnectionStatus | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly unwatch: () => void;
@@ -288,6 +307,7 @@ export class SyncProvider {
     clearTimeout(this.retry);
     clearTimeout(this.grace);
     clearTimeout(this.stableTimer);
+    this.stopSyncing();
     const socket = this.socket;
     this.detach();
     this.socket = null;
@@ -364,6 +384,7 @@ export class SyncProvider {
     this.synced = false;
     this.stable = false;
     clearTimeout(this.stableTimer);
+    this.stopSyncing();
     if (wasSynced) {
       this.startGrace(rotated ? RECONNECTING_AFTER_ROTATION_MS : RECONNECTING_AFTER_MS);
     }
@@ -402,6 +423,7 @@ export class SyncProvider {
           this.serverState = stateVector;
           // The reply is this client's state: not while receive-only or fetching.
           if (!this.receiveOnly && !this.fetching) this.sendStateAsUpdate(stateVector);
+          this.syncFrameArrived();
           return;
         }
         if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2) {
@@ -410,6 +432,7 @@ export class SyncProvider {
           return;
         }
         syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), this.target(), this);
+        this.syncFrameArrived();
       } else if (this.fetching) {
         // Presence belongs to the doc this provider hands over, not the one it leaves.
         return;
@@ -473,10 +496,31 @@ export class SyncProvider {
     }, STABLE_AFTER_MS);
     clearTimeout(this.grace);
     this.graceOver = false;
+    this.stopSyncing();
     this.refreshStatus();
     const reconnect = this.syncedBefore;
     this.syncedBefore = true;
     this.options.onSynced?.({ ms: performance.now() - this.connectedAt, reconnect });
+  }
+
+  /**
+   * A sync frame from the gateway arrived on the current socket: until it syncs, the
+   * status says Syncing for `SYNCING_FOR_MS` after the latest one (issue 242).
+   */
+  private syncFrameArrived(): void {
+    if (this.synced) return;
+    clearTimeout(this.syncingTimer);
+    this.syncingTimer = setTimeout(() => {
+      this.syncingTimer = undefined;
+      this.refreshStatus();
+    }, SYNCING_FOR_MS);
+    this.refreshStatus();
+  }
+
+  /** The socket synced or went: no Syncing until the next one's gateway sends. */
+  private stopSyncing(): void {
+    clearTimeout(this.syncingTimer);
+    this.syncingTimer = undefined;
   }
 
   private startGrace(ms = RECONNECTING_AFTER_MS): void {
@@ -493,7 +537,11 @@ export class SyncProvider {
     if (!this.options.environment.isOnline()) next = 'offline';
     else if (this.synced) next = 'live';
     else if (this.failures > MAX_QUIET_FAILURES) next = 'offline';
-    else if (this.graceOver) next = 'reconnecting';
+    // A grace holds back the change from Live, Offline or nothing shown yet. Between
+    // Reconnecting and Syncing, the status follows the socket at once.
+    else if (this.graceOver || this.status === 'reconnecting' || this.status === 'syncing') {
+      next = this.syncingTimer === undefined ? 'reconnecting' : 'syncing';
+    }
     if (next === this.status) return;
     this.status = next;
     for (const listener of [...this.listeners]) listener();

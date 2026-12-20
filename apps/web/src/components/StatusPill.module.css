@@ -26,12 +26,15 @@
   background: var(--status-live-dot);
 }
 
-.reconnecting {
+/* Syncing (issue 242) is still on its way to Live, like Reconnecting, and wears its colors. */
+.reconnecting,
+.syncing {
   background: var(--status-reconnecting-bg);
   color: var(--status-reconnecting-text);
 }
 
-.reconnecting .dot {
+.reconnecting .dot,
+.syncing .dot {
   background: var(--status-reconnecting-dot);
 }
 
