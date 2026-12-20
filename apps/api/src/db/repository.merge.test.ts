@@ -99,14 +99,18 @@ describe('mergeSkippingCorrupt', () => {
 
     const result = merge([], [{ seq: 1, update: only }]);
 
-    expect(result).toEqual({ update: only, corrupt: [] });
+    expect(result).toEqual({ update: only, corrupt: [], expired: false });
     expect(decodeCalls()).toBe(1);
   });
 
   it('a snapshot with no tail returns the snapshot after a single parse (#143)', () => {
     const snapshot = Y.encodeStateAsUpdate(edits(3).doc);
 
-    expect(mergeSkippingCorrupt([snapshot], [])).toEqual({ update: snapshot, corrupt: [] });
+    expect(mergeSkippingCorrupt([snapshot], [])).toEqual({
+      update: snapshot,
+      corrupt: [],
+      expired: false,
+    });
     expect(decodeCalls()).toBe(1);
   });
 

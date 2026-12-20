@@ -2,7 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { applies, covers, mergeSkippingCorrupt, parses, usableSnapshot } from './merge';
 import { addNote, noteTexts } from '../test/board';
-import { addFixedNote, appliesAfter, corruptions, unappliableNote } from '../test/corrupt-updates';
+import {
+  addFixedNote,
+  appliesAfter,
+  bogusStruct,
+  corruptions,
+  unappliableNote,
+} from '../test/corrupt-updates';
 
 vi.mock('yjs', async (importOriginal) => {
   const yjs = await importOriginal<typeof import('yjs')>();
@@ -14,11 +20,13 @@ vi.mock('yjs', async (importOriginal) => {
   };
 });
 
-const realMerge = (await vi.importActual<typeof import('yjs')>('yjs')).mergeUpdates;
+const { mergeUpdates: realMerge, applyUpdate: realApply } =
+  await vi.importActual<typeof import('yjs')>('yjs');
 
 afterEach(() => {
   vi.clearAllMocks();
   vi.mocked(Y.mergeUpdates).mockImplementation(realMerge);
+  vi.mocked(Y.applyUpdate).mockImplementation(realApply);
 });
 
 type Row = { seq: number; update: Uint8Array };
@@ -337,6 +345,35 @@ describe('rows that apply only partially (pending structs) are kept (#145)', () 
     expect(result.corrupt).toEqual([]);
     expect(covers(result.update, orphan.update)).toBe(true);
     expect(textsOf(result.update)).toEqual(noteTexts(own.doc));
+  });
+});
+
+describe('pending content a snapshot held is dropped only when the rest applies (#215)', () => {
+  it('rebuilds nothing when the snapshot holds no pending content', () => {
+    const s1 = merge([], board(2).rows).update;
+    vi.clearAllMocks();
+
+    const result = merge([s1], [{ seq: 3, update: bogusStruct() }]);
+
+    expect(covers(result.update, bogusStruct())).toBe(true);
+    // Only the policy's rebuild uses docs with gc off.
+    expect(vi.mocked(Y.applyUpdate).mock.calls.some(([doc]) => !doc.gc)).toBe(false);
+  });
+
+  it('keeps the merged state as it is when rebuilding it throws', () => {
+    const s1 = merge([], [...board(2).rows, { seq: 3, update: bogusStruct() }]).update;
+    const tail = [{ seq: 4, update: (board(1, 'other').rows[0] as Row).update }];
+    // Only the policy's rebuild uses docs with gc off.
+    vi.mocked(Y.applyUpdate).mockImplementation((doc, update, origin) => {
+      if (!doc.gc) throw new Error('rebuild failed');
+      realApply(doc, update, origin);
+    });
+
+    const result = merge([s1], tail);
+
+    expect(result.corrupt).toEqual([]);
+    expect(result.update).toEqual(realMerge([s1, ...tail.map((r) => r.update)]));
+    expect(covers(result.update, bogusStruct())).toBe(true);
   });
 });
 

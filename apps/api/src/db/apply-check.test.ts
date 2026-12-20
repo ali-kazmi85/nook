@@ -253,11 +253,13 @@ describe.skipIf(!databaseUrl)('compaction and loads check the merged state appli
     await b.notes('after', 2);
 
     await expect(compact(handle.db, b.id)).resolves.toMatchObject({ corrupt: [lost] });
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, (await loadBoardState(handle.db, b.id)).update);
-    expect(noteTexts(doc)).toEqual(['a0', 'a1']);
-    Y.applyUpdate(doc, gap);
-    expect(noteTexts(doc)).toEqual(noteTexts(b.doc));
+    // The snapshot holds the waiting rows; loads serve what integrates (#215).
+    expect(await loadedTexts(b.id)).toEqual(['a0', 'a1']);
+    // A client sends the missing row again, and it's stored: the waiting rows integrate.
+    await appendUpdate(handle.db, b.id, gap);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+    await compact(handle.db, b.id);
+    expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
   });
 
   it('AC6: appends racing compactions and loads lose no valid row, and every load holds the full board, while rows that fail to apply arrive', async () => {
