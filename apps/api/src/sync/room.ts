@@ -606,9 +606,11 @@ export class Room {
       const updates = accepted.map(({ effective }) => effective);
       await this.ctx.store.append(this.ctx.board.id, updates, this.ctx.instanceId);
     } catch (error) {
-      this.log({ event: 'persist_fail', ...errorSummary(error) });
+      // Closed before the log, so its senders resend on reconnect even when the log sink
+      // throws: a mid-batch persist's rejection goes nowhere but `reloadAfter` (#222).
       this.invalidate();
       for (const { ws } of accepted) ws.close(SyncCloseCode.persistFailed, 'persist failed');
+      this.log({ event: 'persist_fail', ...errorSummary(error) });
       return;
     }
     try {

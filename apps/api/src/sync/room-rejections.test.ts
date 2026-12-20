@@ -268,6 +268,72 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     });
   });
 
+  /**
+   * Every batch of 1-4 updates, each a valid one from a sender of its own (V) or one
+   * that fails validation (X), so each X flushes the Vs before it mid-batch and the Vs
+   * after the last X go in the final persist. Every append fails, and the log sink
+   * either works or throws on persist_fail: either way every V's sender is closed, so
+   * its client resends on reconnect (#222).
+   */
+  describe('persist: a failed append closes every sender it did not store (#222)', () => {
+    const batches: string[] = [];
+    for (let length = 1; length <= 4; length++) {
+      for (let bits = 0; bits < 2 ** length; bits++) {
+        batches.push([...Array(length).keys()].map((i) => ((bits >> i) & 1 ? 'X' : 'V')).join(''));
+      }
+    }
+    const cases = batches
+      .filter((batch) => batch.includes('V'))
+      .flatMap((batch) => [false, true].map((logThrows) => ({ batch, logThrows })));
+
+    it.each(cases)(
+      'batch $batch, log sink throws on persist_fail: $logThrows',
+      async ({ batch, logThrows }) => {
+        const setupResult = await setup();
+        const { room, store, board, throwsOn } = setupResult;
+        const receiver = await synced(room);
+        const senders = await Promise.all(
+          [...batch].map(async (kind, i) => {
+            const fake = fakeSocket();
+            await room.join(fake.ws);
+            const doc = docOfClient(100 + i);
+            if (kind === 'X') doc.getMap('evil').set('x', 1);
+            const update = kind === 'X' ? Y.encodeStateAsUpdate(doc) : noteUpdate(doc, `v${i}`);
+            return { kind, fake, update, text: `v${i}` };
+          }),
+        );
+        store.failAppends = new Error('append failed');
+        if (logThrows) throwsOn.add('persist_fail');
+
+        // Received together, so they are taken as one batch.
+        for (const { fake, update } of senders) room.receive(fake.ws, updateFrame(update));
+        await room.drained();
+        await settle();
+
+        expect(unhandled).toEqual([]);
+        for (const { kind, fake } of senders) {
+          expect(fake.closes[0]).toBe(
+            kind === 'V' ? SyncCloseCode.persistFailed : SyncCloseCode.updateRejected,
+          );
+        }
+
+        // Each V's client reconnects and resends: the reloaded doc lacks it, so it is stored.
+        store.failAppends = null;
+        throwsOn.clear();
+        const valid = senders.filter(({ kind }) => kind === 'V');
+        for (const { update } of valid) {
+          const again = fakeSocket();
+          await room.join(again.ws);
+          room.receive(again.ws, updateFrame(update));
+        }
+        await room.drained();
+        expect(noteTexts(store.docOf(board.id))).toEqual(valid.map(({ text }) => text).sort());
+        await stillRelays(setupResult, receiver, 'after');
+        expect(unhandled).toEqual([]);
+      },
+    );
+  });
+
   it('reloadAfter: a failing broadcast and a log sink that throws on update_fail close the sockets, which re-sync', async () => {
     const setupResult = await setup();
     const { room, store, board, throwsOn } = setupResult;
