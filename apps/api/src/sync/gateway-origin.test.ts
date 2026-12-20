@@ -104,14 +104,27 @@ describe('gateway origin check', () => {
 
   it('matches X-Forwarded-Host only behind a trusted proxy', async () => {
     const origin = 'https://nook.example';
+    const forwarded = { origin, 'x-forwarded-host': 'nook.example', 'x-forwarded-proto': 'https' };
     const proxied = await instance({ trustProxy: true });
-    await expect(
-      connect(proxied.url, { origin, 'x-forwarded-host': 'nook.example' }),
-    ).resolves.toBeDefined();
+    await expect(connect(proxied.url, forwarded)).resolves.toBeDefined();
     const direct = await instance();
+    await expect(connect(direct.url, forwarded)).rejects.toThrow('403');
+  });
+
+  it('matches the scheme the trusted proxy reports (#227)', async () => {
+    const proxied = await instance({ trustProxy: true });
+    const headers = (origin: string, proto?: string) => ({
+      origin,
+      'x-forwarded-host': 'nook.example',
+      ...(proto ? { 'x-forwarded-proto': proto } : {}),
+    });
+    await expect(connect(proxied.url, headers('http://nook.example', 'https'))).rejects.toThrow(
+      '403',
+    );
+    await expect(connect(proxied.url, headers('https://nook.example'))).rejects.toThrow('403');
     await expect(
-      connect(direct.url, { origin, 'x-forwarded-host': 'nook.example' }),
-    ).rejects.toThrow('403');
+      connect(proxied.url, headers('http://nook.example', 'http')),
+    ).resolves.toBeDefined();
   });
 
   it('admits origins the environment allows, and loopback only off Vercel', async () => {

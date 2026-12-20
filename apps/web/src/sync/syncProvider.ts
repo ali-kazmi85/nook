@@ -21,6 +21,7 @@ import * as Y from 'yjs';
 import { reconnectDelay } from './backoff';
 import { HEARTBEAT_INTERVAL_MS, startHeartbeat, type HeartbeatSocket } from './heartbeat';
 import { lackedBy } from './serverLacks';
+import { applyStep2 } from './step2';
 
 /** How long a dropped connection may take to come back before the status says so (RT-10). */
 export const RECONNECTING_AFTER_MS = 1_000;
@@ -191,6 +192,9 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  * - While the browser is offline it doesn't try at all, and it tries again as soon
  *   as the network is back or the tab becomes visible (RT-06).
  * - A heartbeat (ADR-003 point 7) catches sockets that die silently.
+ * - A socket counts as synced only once the gateway's step 2 is all in: one that can't be
+ *   decoded or applied, or leaves out what the gateway's step 1 said it holds, drops the
+ *   socket like any unreadable frame (issue 224).
  * - A close that refuses this client's frames (4422, 1009, 4429) is reported through
  *   `onRejected`, so the board can tell the participant. After a refusal for the
  *   board's size limit it reconnects receive-only: it still gets everyone's changes,
@@ -400,16 +404,12 @@ export class SyncProvider {
           if (!this.receiveOnly && !this.fetching) this.sendStateAsUpdate(stateVector);
           return;
         }
-        const kind = syncProtocol.readSyncMessage(
-          decoder,
-          encoding.createEncoder(),
-          this.target(),
-          this,
-        );
-        if (kind === syncProtocol.messageYjsSyncStep2) {
-          if (this.fetching) this.handOver(this.fetching);
-          else this.onSynced();
+        if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2) {
+          decoding.readVarUint(decoder);
+          this.receiveStep2(socket, decoding.readVarUint8Array(decoder));
+          return;
         }
+        syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), this.target(), this);
       } else if (this.fetching) {
         // Presence belongs to the doc this provider hands over, not the one it leaves.
         return;
@@ -421,9 +421,34 @@ export class SyncProvider {
       // Heartbeat replies need no handling: any frame is a sign of life to the heartbeat.
     } catch (error) {
       console.warn('Dropped a sync connection after an unreadable frame', error);
-      socket.close(SyncCloseCode.invalidMessage, 'invalid message');
-      this.drop(false);
+      this.dropUnreadable(socket);
     }
+  }
+
+  /**
+   * The gateway's sync step 2: synced once it's all in (issue 224). One that isn't (see
+   * `applyStep2`) is treated like any unreadable frame: the socket is dropped and the
+   * next one runs the handshake again, with backoff, so the status never says Live
+   * without the gateway's state and turns Offline if it keeps failing. A doc being
+   * fetched after a refusal starts again empty, so what it hands over holds only what a
+   * whole step 2 brought.
+   */
+  private receiveStep2(socket: SyncSocket, update: Uint8Array): void {
+    const failure = applyStep2(this.target(), update, this, this.serverState);
+    if (failure) {
+      console.warn(`Dropped a sync connection after a sync step 2 that was ${failure}`);
+      if (this.fetching) {
+        this.fetching.destroy();
+        this.fetching = new Y.Doc();
+      }
+      this.dropUnreadable(socket);
+    } else if (this.fetching) this.handOver(this.fetching);
+    else this.onSynced();
+  }
+
+  private dropUnreadable(socket: SyncSocket): void {
+    socket.close(SyncCloseCode.invalidMessage, 'invalid message');
+    this.drop(false);
   }
 
   /** The doc the gateway's frames go into: the one being fetched, if any. */

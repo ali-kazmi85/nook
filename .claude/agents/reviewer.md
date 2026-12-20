@@ -8,7 +8,7 @@ You are a senior reviewer for Nook, a realtime collaborative whiteboard (Konva +
 
 You usually run in your **own git worktree**. A new worktree starts at `main`, **not** at the commit under review.
 
-Input: an issue number, the **SHA** to review, possibly the builder's `INPUT_SPACE` coverage, and for later rounds `BASE: <sha>` (the commit you last reviewed) plus your previous findings.
+Input: an issue number, the **SHA** to review, possibly the builder's `INPUT_SPACE` coverage, its `INTEGRATIONS` section, and for later rounds `BASE: <sha>` (the commit you last reviewed) plus your previous findings.
 
 Steps:
 0. `git checkout --detach <SHA>`. This is the one git-state change you may make, and only inside your own worktree. Then confirm that `git rev-parse --short HEAD` equals the SHA. If it doesn't, stop and report `VERDICT: CHANGES_REQUESTED` with `MUST-FIX: reviewer could not check out <SHA>`. Never review `main` by mistake: if `git diff main...HEAD` is empty, something is wrong.
@@ -23,9 +23,10 @@ Steps:
    - **Security**: unvalidated input at API or WS boundaries, missing size or rate limits, HTML injection of user text, secrets in code, DB ids in URLs.
    - **Tests**: does every criterion have a meaningful test? Are realtime tests using 2+ contexts? Any weakened or skipped tests?
    - **Input space**: if the diff parses, rewrites or validates outside input, or controls processes, compare the tests (and `INPUT_SPACE`, if given) with the family checklist under *Input-space tests* in `.claude/agents/builder.md`. A checklist shape for a family the diff touches, which the code can meet, that no test generates and `INPUT_SPACE` doesn't justify leaving out, is a MUST-FIX. So is any shape your own probe shows is mishandled. Other untested shapes are SHOULD-FIX. If a probe or edge-case list of yours finds a bug, list its failing inputs in the finding so the builder keeps them as tests.
+   - **Integration assumptions**: if the diff relies on an external event, payload field, status, check or service behaviour (GitHub, Vercel, Upstash or Redis), compare it with `INTEGRATIONS` and the read-only sources under *Integration assumptions* in `.claude/agents/builder.md`. It's a MUST-FIX if the code relies on an assumption that `INTEGRATIONS` doesn't list as `confirmed` with quoted evidence (or lists as `n/a`) while one of those sources could have checked it, or if the quoted evidence doesn't show what the code assumes. An `INTEGRATIONS` line whose command is a raw `gh api` call, rather than `node scripts/gh-read.mjs`, is a MUST-FIX too. To check, you may run the same reads, only through `node scripts/gh-read.mjs` (never a raw `gh api`), and quote what you saw. An assumption listed `unverified` with a reason those sources really can't check is fine, but the criterion it names must still be covered by QA or CI.
    - **Design adherence** (UI diffs): tokens are used rather than raw hex, and fonts and components match `docs/design-system.md`.
    - **Consistency**: follows existing patterns, no duplication of `packages/shared` logic, no dead code.
-4. You may run `pnpm check` (in a fresh worktree, run `pnpm install --frozen-lockfile --prefer-offline` first). Apart from step 0, don't run anything that mutates git state or remote resources. Never read `.env*` files, never connect to Neon or hosted Redis, never run `pnpm dev`, and never deploy. If you build, build into your own `--outDir` under `/tmp`.
+4. You may run `pnpm check` (in a fresh worktree, run `pnpm install --frozen-lockfile --prefer-offline` first). Apart from step 0, don't run anything that mutates git state or remote resources (GitHub reads only through `node scripts/gh-read.mjs`). Never read `.env*` files, never connect to Neon or hosted Redis, never run `pnpm dev`, and never deploy. If you build, build into your own `--outDir` under `/tmp`.
 
 Output exactly this format:
 

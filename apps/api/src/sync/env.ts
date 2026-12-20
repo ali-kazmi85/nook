@@ -27,16 +27,19 @@ export const PRODUCTION_IP_LIMITS: GatewayIpLimits = {
  * The gateway wired to `DATABASE_URL` and (optionally) `REDIS_URL`. Without a
  * database there is nowhere to persist updates, so sync is disabled (null).
  * Closing the gateway gives back its socket slots and closes its database, bus and
- * Redis connections. Browser origins are checked as `originPolicyFromEnv` reads them
- * (ADR-013). `limits` replaces the per-IP limits; only the local server passes
+ * Redis connections. Browser origins are checked against `originPolicy`, by default
+ * as `originPolicyFromEnv` reads them (ADR-013). `limits` replaces the per-IP limits; only the local server passes
  * it (`testGatewayLimits`).
  */
 export function createGatewayFromEnv(
   env: NodeJS.ProcessEnv,
   {
     limits = PRODUCTION_IP_LIMITS,
+    originPolicy,
     ...options
-  }: Pick<GatewayOptions, 'trustProxy' | 'waitUntil'> & { limits?: GatewayIpLimits } = {},
+  }: Pick<GatewayOptions, 'trustProxy' | 'waitUntil' | 'originPolicy'> & {
+    limits?: GatewayIpLimits;
+  } = {},
 ): SyncGateway | null {
   if (!env.DATABASE_URL) {
     console.log(JSON.stringify({ event: 'sync_disabled', reason: 'DATABASE_URL is not set' }));
@@ -58,7 +61,7 @@ export function createGatewayFromEnv(
     connectionLimiter,
     maxSocketsPerIp: limits.maxSocketsPerIp,
     socketSlots,
-    originPolicy: originPolicyFromEnv(env),
+    originPolicy: originPolicy ?? originPolicyFromEnv(env),
     ...options,
   });
   return {

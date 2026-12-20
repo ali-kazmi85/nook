@@ -104,7 +104,10 @@ describe('WebSocket gateway function server', { timeout: 30_000 }, () => {
 
     // Admitted past the origin check: the board lookup answers 404.
     const forwarded = { origin: 'https://nook.example', 'x-forwarded-host': 'nook.example' };
-    await expect(join(forwarded)).rejects.toThrow('404');
+    await expect(join({ ...forwarded, 'x-forwarded-proto': 'https' })).rejects.toThrow('404');
+    // The host only counts over the scheme Vercel reports (#227).
+    await expect(join(forwarded)).rejects.toThrow('403');
+    await expect(join({ ...forwarded, 'x-forwarded-proto': 'http' })).rejects.toThrow('403');
     await expect(join({ origin: 'https://listed.example' })).rejects.toThrow('404');
     await expect(join({ origin: 'https://nook-git-x-team.vercel.app' })).rejects.toThrow('404');
     await expect(join({})).rejects.toThrow('404');

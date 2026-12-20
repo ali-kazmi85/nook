@@ -14,6 +14,7 @@ import {
 import { apiError, rateLimited } from '../http/errors';
 import { rateLimitKey } from '../http/rate-limit-key';
 import { BOARD_CREATIONS_PER_IP, REST_REQUESTS_PER_IP, type RateLimiter } from '../rate-limit';
+import { refuseOrigin, type OriginPolicy } from '../sync/origin';
 import type { BoardDirectory, BoardRecord } from './directory';
 
 /** Largest `POST /api/boards` body, in bytes. */
@@ -28,6 +29,16 @@ export interface BoardsDeps {
   /** The client address; limits count it under `rateLimitKey` (an IPv6 /64, #56). */
   clientIp: (c: Context) => string;
 }
+
+/** Which pages may call the boards API: the gateway's rule (ADR-013, #227). */
+export interface OriginCheck {
+  policy: OriginPolicy;
+  /** Read `X-Forwarded-Host` and `-Proto` (behind Vercel's proxy, like `x-forwarded-for`). */
+  trustProxy: boolean;
+}
+
+/** The methods the boards routes answer; `OPTIONS` lists them and grants no CORS. */
+const ALLOWED_METHODS = 'GET, HEAD, POST, OPTIONS';
 
 const NAME_ERRORS: Record<BoardNameError, string> = {
   empty: 'Board name is empty.',
@@ -50,14 +61,21 @@ function log(event: string, fields: Record<string, unknown> = {}) {
 
 /**
  * `POST /boards` resolves a name to its board, creating it if absent (WB-01,
- * WB-02); `GET /boards/:slug` returns its metadata or 404. `deps` returns null
- * when there's no database, and every route then answers 503.
+ * WB-02); `GET /boards/:slug` returns its metadata or 404. A request another site's
+ * page started answers 403 before anything else (`origins`, ADR-013). `deps` returns
+ * null when there's no database, and every other route then answers 503.
  */
-export function boardsRoutes(deps: () => BoardsDeps | null) {
+export function boardsRoutes(deps: () => BoardsDeps | null, origins: OriginCheck) {
   const app = new Hono<{ Variables: { deps: BoardsDeps; clientKey: string } }>();
 
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
+    // First, so another site's page spends none of its visitor's limits (#227).
+    const refusal = refuseOrigin(c.req.header(), origins.policy, origins.trustProxy);
+    if (refusal) {
+      log('rest_origin_refused', refusal);
+      return apiError(c, 403, 'forbidden', 'Requests from other sites are not allowed.');
+    }
     const d = deps();
     if (!d) return apiError(c, 503, 'unavailable', 'Boards are unavailable.');
     const clientKey = rateLimitKey(d.clientIp(c));
@@ -68,6 +86,13 @@ export function boardsRoutes(deps: () => BoardsDeps | null) {
     c.set('deps', d);
     c.set('clientKey', clientKey);
     await next();
+  });
+
+  // No `Access-Control-Allow-*` header anywhere: the web app calls the API from its own
+  // origin (ADR-003), so a browser never lets another origin read or send past a preflight.
+  app.options('*', (c) => {
+    c.header('Allow', ALLOWED_METHODS);
+    return c.body(null, 204);
   });
 
   app.post(
