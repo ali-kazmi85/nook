@@ -18,7 +18,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { messageYjsSyncStep2, messageYjsUpdate, readSyncMessage } from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { syncStep2Frame, updateFrame } from './protocol';
-import { catchUpFrames, syncStep2Frames } from './step2';
+import { catchUpFrames, reloadFrames, syncStep2Frames } from './step2';
 
 const splitFails = vi.hoisted(() => ({ next: false }));
 vi.mock('@nook/shared', async (original) => {
@@ -458,4 +458,138 @@ describe('catchUpFrames (#175)', { timeout: BOARD_TEST_TIMEOUT_MS }, () => {
       splitFails.next = false;
     }
   });
+});
+
+/**
+ * What a reload brings `old` (the live doc it replaces), as the room works it out:
+ * the part of the reloaded doc's diff that is new to `old`, applied to it. Applied to
+ * a copy, so `old` stays as the sockets have it.
+ */
+function missedOf(old: Y.Doc, fresh: Y.Doc): Uint8Array | null {
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(old));
+  const applied: Uint8Array[] = [];
+  copy.on('update', (update: Uint8Array) => applied.push(update));
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(fresh, Y.encodeStateVector(old)));
+  return applied.length === 0 ? null : Y.mergeUpdates(applied);
+}
+
+/** The frames a reload sends a socket that has `old`, as the room makes them. */
+function reloaded(old: Y.Doc, fresh: Y.Doc, onSplitFail = vi.fn()): Uint8Array[] {
+  const missed = missedOf(old, fresh);
+  if (!missed) throw new Error('the reload brought nothing');
+  return reloadFrames(fresh, Y.encodeStateVector(old), missed, onSplitFail);
+}
+
+/**
+ * A live doc with one note left, and a reload of it that adds notes from another instance
+ * (client 2) whose reload frame, sent whole, would be exactly `bytes`.
+ */
+function reloadOf(bytes: number) {
+  const old = docOfClient(1);
+  // A deleted note: the reloaded doc's diff carries the deletion, which the live doc
+  // has, so the diff is a little larger than what the reload brings.
+  deleteObjects(old, addNotes(old, [30, 30]).slice(1));
+  const build = (lengths: number[]) => {
+    const fresh = docOfClient(2);
+    Y.applyUpdate(fresh, Y.encodeStateAsUpdate(old));
+    addNotes(fresh, lengths);
+    return fresh;
+  };
+  const size = (lengths: number[]) =>
+    updateFrame(missedOf(old, build(lengths)) ?? new Uint8Array()).byteLength;
+  return { old, fresh: build(lengthsForSize(bytes, size)) };
+}
+
+/** A socket that had `old` takes in the frames, every one a plain update, structs applying in order. */
+function expectReloadBrings(old: Y.Doc, fresh: Y.Doc, frames: Uint8Array[]) {
+  const socket = new Y.Doc();
+  Y.applyUpdate(socket, Y.encodeStateAsUpdate(old));
+  const expected = union(old, fresh);
+  for (const frame of frames) {
+    expect(frame.byteLength).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+    expect(receive(socket, [frame])).toEqual([messageYjsUpdate]);
+    expect(socket.store.pendingStructs).toBeNull();
+  }
+  expect(board(socket)).toEqual(board(expected));
+  expectNothingPending(socket);
+}
+
+describe('reloadFrames (#235)', { timeout: BOARD_TEST_TIMEOUT_MS }, () => {
+  it.each([MAX_MESSAGE_BYTES - 1, MAX_MESSAGE_BYTES])(
+    'sends a reload whose frame is %i bytes as one update, byte for byte as before',
+    (bytes) => {
+      const { old, fresh } = reloadOf(bytes);
+      const whole = updateFrame(missedOf(old, fresh) ?? new Uint8Array());
+      expect(whole.byteLength).toBe(bytes);
+
+      const frames = reloaded(old, fresh);
+
+      expect(frames.map((frame) => frame.byteLength)).toEqual([bytes]);
+      expect(Buffer.from(frames[0] ?? []).equals(Buffer.from(whole))).toBe(true);
+      expectReloadBrings(old, fresh, frames);
+    },
+  );
+
+  it('sends one a byte over in pieces under the limit, each a plain update', () => {
+    const { old, fresh } = reloadOf(MAX_MESSAGE_BYTES + 1);
+    const onSplitFail = vi.fn();
+
+    const frames = reloaded(old, fresh, onSplitFail);
+
+    expect(frames.length).toBeGreaterThan(1);
+    expectReloadBrings(old, fresh, frames);
+    expect(onSplitFail).not.toHaveBeenCalled();
+  });
+
+  it('cuts a 20 MB backlog into pieces of about 512 KiB', () => {
+    const old = docOfClient(1);
+    addNotes(old, [30]);
+    const fresh = docOfClient(2);
+    Y.applyUpdate(fresh, Y.encodeStateAsUpdate(old));
+    addNotes(fresh, new Array<number>(2_000).fill(MAX_TEXT_LENGTH));
+    expect(sizeOf(fresh)).toBeGreaterThan(20_000_000);
+
+    const frames = reloaded(old, fresh);
+
+    expect(frames.length).toBeGreaterThanOrEqual(38);
+    for (const frame of frames)
+      expect(frame.byteLength).toBeLessThanOrEqual(MAX_UPDATE_PIECE_BYTES + 8);
+    expectReloadBrings(old, fresh, frames);
+  });
+
+  it('sends the diff whole as one update and reports it when the splitter throws', () => {
+    const { old, fresh } = reloadOf(MAX_MESSAGE_BYTES + 1);
+    const onSplitFail = vi.fn();
+    splitFails.next = true;
+    try {
+      const frames = reloaded(old, fresh, onSplitFail);
+
+      const whole = updateFrame(Y.encodeStateAsUpdate(fresh, Y.encodeStateVector(old)));
+      expect(frames.map((frame) => frame.byteLength)).toEqual([whole.byteLength]);
+      expect(onSplitFail).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'splitter bug' }),
+      );
+    } finally {
+      splitFails.next = false;
+    }
+  });
+
+  // The live doc and the reload part ways (review of #152's shapes): the live doc holds
+  // content the store lacks (a rejected update, edits not yet stored), the reload holds
+  // 1–3 writers' concurrent edits of the same notes, props replaced 1..4 times in a row,
+  // text edits, deletes and creates, plus over a frame of new state. A socket that had
+  // the live doc ends with both.
+  it.each([0, 1, 2, 3, 4])(
+    'seed %i: a reload apart from the live doc brings a socket to both',
+    (seed) => {
+      const rand = random(9_000 + seed);
+      const { server: fresh, client: old } = concurrentHistory(rand, 200, MAX_MESSAGE_BYTES * 1.2);
+
+      const frames = reloaded(old, fresh);
+
+      expect(frames.length).toBeGreaterThan(1);
+      expectReloadBrings(old, fresh, frames);
+    },
+  );
 });

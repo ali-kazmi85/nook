@@ -40,6 +40,30 @@ export function catchUpFrames(
   return diffFrames(doc, stateVector, onSplitFail, updateFrame);
 }
 
+/**
+ * What a reload brought that the live doc lacked (#235): `missed`, the part of the
+ * reloaded doc's diff from `stateVector` that was new to the old doc. A frame of it
+ * that fits goes as one sync update, byte for byte as before. A larger one would leave
+ * every client's heartbeat watchdog waiting for a frame of many MB, and could pass the
+ * 1 MB message limit, so it goes like a catch-up (`catchUpFrames`): the reloaded doc's
+ * diff from `stateVector`, cut with the ADR-011 splitter. That diff holds the reloaded
+ * doc's whole delete set besides `missed`, which receivers that have them ignore.
+ */
+export function reloadFrames(
+  fresh: Y.Doc,
+  stateVector: Uint8Array,
+  missed: Uint8Array,
+  onSplitFail: (error: unknown) => void,
+): Uint8Array[] {
+  // In a function of its own, so a frame too large is garbage once it returns.
+  const fitting = () => {
+    const frame = updateFrame(missed);
+    return frame.byteLength <= MAX_MESSAGE_BYTES ? frame : null;
+  };
+  const fits = fitting();
+  return fits ? [fits] : catchUpFrames(fresh, stateVector, onSplitFail);
+}
+
 function diffFrames(
   doc: Y.Doc,
   stateVector: Uint8Array,
