@@ -153,15 +153,28 @@ export function laneClose(log, { triage, now }) {
 }
 
 /** Step 4's factory paths, plus the run lock: a PR touching one needs a clean start unless its body says `no`. */
-const FACTORY_PATH = /^(\.claude\/|factory\/|\.github\/|CLAUDE\.md$|docs\/factory\.md$|scripts\/run-lock\.mjs$)/;
+const FACTORY_PATH = /^(\.claude\/|factory\/|\.github\/|CLAUDE\.md$|docs\/factory\.md$|scripts\/run-lock\.mjs$)/i;
 const SHA = /^[0-9a-f]{7,40}$/;
 
 /**
+ * Spans whose text a reader doesn't see as written: HTML comments, struck-through text. Each
+ * may run across lines; a `~~` span ends with its paragraph at the latest.
+ * @type {{ open: RegExp, close: (m: RegExpExecArray) => RegExp, paragraph?: boolean }[]}
+ */
+const HIDDEN = [
+  { open: /<!--/, close: () => /-->/ },
+  { open: /<(s|del|strike)\b[^>]*>/i, close: (m) => new RegExp(`</${m[1]}\\s*>`, 'i') },
+  { open: /~~/, close: () => /~~/, paragraph: true },
+];
+
+/**
  * What a PR body says about a clean start: `yes`, `no`, or `null` with no marker line. A
- * marker line, outside code fences, reads `Needs clean start: <value>` (any case), once
- * backticks, `*`, `_` and HTML tags are dropped and list (`-`, `+`, `1.`, `1)`), heading and
- * quote markers before it are stripped. Only a value whose first word is `no` means no, so a
- * typo or an empty value errs towards draining, and a `yes` line anywhere wins.
+ * marker line reads `Needs clean start: <value>` (any case) once HTML comments, struck-through
+ * text (`~~…~~`, `~…~`, `<s>`, `<del>`, `<strike>`), then HTML tags, backticks, `*`, `_` and
+ * `~` are dropped, and list (`-`, `+`, `1.`, `1)`), heading and quote markers before it are
+ * stripped. Lines in fenced or indented code blocks don't count. Only a value whose first
+ * word is `no` means no, so a typo or an empty value errs towards draining, and a `yes` line
+ * anywhere wins.
  * @param {string} body
  * @returns {'yes' | 'no' | null}
  */
@@ -169,21 +182,57 @@ export function cleanStartMarker(body) {
   /** @type {'yes' | 'no' | null} */
   let said = null;
   let fence = '';
+  let blank = true;
+  let indented = false;
+  /** @type {{ close: RegExp, paragraph: boolean } | null} */
+  let hidden = null;
   for (const line of body.split(/\r?\n/)) {
-    const opener = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence !== '') {
-      if (opener !== undefined && opener[0] === fence[0] && opener.length >= fence.length) {
+      const closer = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      if (closer !== undefined && closer[0] === fence[0] && closer.length >= fence.length) {
         fence = '';
       }
       continue;
     }
-    if (opener !== undefined) {
-      fence = opener;
-      continue;
+    if (hidden?.paragraph && line.trim() === '') hidden = null;
+    if (hidden === null) {
+      const opener = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      if (opener !== undefined) {
+        fence = opener;
+        continue;
+      }
+      // An indented code block starts after a blank line and runs while lines stay indented.
+      indented = /^( {4}|\t)/.test(line) && line.trim() !== '' ? indented || blank : false;
+      blank = line.trim() === '';
+      if (indented) continue;
     }
-    const text = line
+    let rest = line;
+    let shown = '';
+    for (;;) {
+      if (hidden !== null) {
+        const end = hidden.close.exec(rest);
+        if (end === null) break;
+        rest = rest.slice(end.index + end[0].length);
+        hidden = null;
+      }
+      /** @type {{ span: (typeof HIDDEN)[number], m: RegExpExecArray } | undefined} */
+      let first;
+      for (const span of HIDDEN) {
+        const m = span.open.exec(rest);
+        if (m && (first === undefined || m.index < first.m.index)) first = { span, m };
+      }
+      if (first === undefined) {
+        shown += rest;
+        break;
+      }
+      shown += rest.slice(0, first.m.index);
+      rest = rest.slice(first.m.index + first.m[0].length);
+      hidden = { close: first.span.close(first.m), paragraph: first.span.paragraph === true };
+    }
+    const text = shown
+      .replace(/~[^~]*~/g, '')
       .replace(/<[^>]*>/g, '')
-      .replace(/[`*_]/g, '')
+      .replace(/[`*_~]/g, '')
       .replace(/^(?:[\s>#+-]|\d+[.)](?=\s))+/, '');
     const m = /^needs clean start\s*:\s*(.*)$/i.exec(text);
     if (!m) continue;
@@ -216,24 +265,19 @@ export function cleanStart(log, { git, gh }) {
   if (main === undefined || !SHA.test(main)) {
     throw new Error(`no main=<sha> on the run line (main=${main ?? ''})`);
   }
-  const out = git([
-    'log',
-    '--first-parent',
-    '--diff-merges=first-parent',
-    '--name-only',
-    '--format=%x00%H%x09%s',
-    `${main}..HEAD`,
-  ]);
-  const commits = out
-    .split('\0')
-    .slice(1)
-    .map((chunk) => {
-      const [head = '', ...files] = chunk.split('\n');
+  const commits = git(['log', '--first-parent', '--format=%H%x09%s', `${main}..HEAD`])
+    .split('\n')
+    .filter(Boolean)
+    .map((head) => {
       const tab = head.indexOf('\t');
-      return { sha: head.slice(0, tab), subject: head.slice(tab + 1), files: files.filter(Boolean) };
+      return { sha: head.slice(0, tab), subject: head.slice(tab + 1) };
     });
   const hits = [];
-  for (const { sha, subject, files } of commits) {
+  for (const { sha, subject } of commits) {
+    // Raw paths (`-z`: no C-quoting), both sides of a rename, against the first parent.
+    const files = git(['diff-tree', '-r', '-z', '--no-renames', '--name-only', `${sha}^`, sha])
+      .split('\0')
+      .filter(Boolean);
     const number = prOf(subject);
     if (number === undefined) throw new Error(`commit ${sha.slice(0, 7)} names no PR: ${subject}`);
     /** @type {unknown} */
@@ -268,6 +312,14 @@ function options(args, allowed) {
   return opts;
 }
 
+/**
+ * How long one git or gh call of the clean-start check may take before it fails (and the run
+ * drains), in ms: FACTORY_CLEAN_START_TIMEOUT_MS if it's a whole number of ms up to 10 minutes.
+ */
+const timeout = /^[1-9][0-9]{0,5}$/.test(process.env.FACTORY_CLEAN_START_TIMEOUT_MS ?? '')
+  ? Math.min(Number(process.env.FACTORY_CLEAN_START_TIMEOUT_MS), 600000)
+  : 60000;
+
 /** @param {string[]} args @returns {{ code: number, out: string }} */
 export function cli(args) {
   const usage = { code: 2, out: USAGE };
@@ -277,7 +329,7 @@ export function cli(args) {
       if (flag !== '--clean-start' || logFlag !== '--log' || !file || rest.length > 0) return usage;
       /** @param {string} cmd @returns {(args: string[]) => string} */
       const runner = (cmd) => (a) =>
-        execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout });
       const verdict = cleanStart(readFileSync(file, 'utf8'), { git: runner('git'), gh: runner('gh') });
       return { code: 0, out: JSON.stringify(verdict) };
     }

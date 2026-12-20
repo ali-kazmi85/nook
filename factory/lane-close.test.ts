@@ -439,6 +439,29 @@ describe('clean-start marker', () => {
     ['Needs clean start: No.', 'no'],
     ['Needs clean start: _no_', 'no'],
     ['2. `Needs clean start: no`', 'no'],
+    // Review probes (#305 round 2): struck text, comments and indented code.
+    ['Needs clean start: ~~no~~ yes', 'yes'],
+    ['Needs clean start: ~~yes~~ no', 'no'],
+    ['Needs clean start: ~no~ yes', 'yes'],
+    ['Needs clean start: <del>no</del> yes', 'yes'],
+    ['Needs clean start: <s>no</s> yes', 'yes'],
+    ['Needs clean start: <strike>no</strike> yes', 'yes'],
+    ['~~Needs clean start: no~~', null],
+    ['~~Needs clean start: no\nstill struck~~', null],
+    ['~~struck\nNeeds clean start: no', null],
+    ['~~struck\n\nNeeds clean start: no', 'no'],
+    ['<del>\nNeeds clean start: no\n</del>', null],
+    ['<del>\nNeeds clean start: no\n</del>\nNeeds clean start: no', 'no'],
+    ['<!--\nNeeds clean start: no\n-->', null],
+    ['<!--\nNeeds clean start: no\n-->\nNeeds clean start: yes', 'yes'],
+    ['<!-- a --> Needs clean start: no', 'no'],
+    ['<!-- a\nb --> Needs clean start: yes', 'yes'],
+    ['\n    Needs clean start: no', null],
+    ['    Needs clean start: no', null],
+    ['\tNeeds clean start: no', null],
+    ['text\n\n    code\n    Needs clean start: no', null],
+    ['para\n    Needs clean start: no', 'no'],
+    ['```js\n```py\nNeeds clean start: no\n```', null],
     ['', null],
     ['Closes #1\n\nA summary.', null],
     ['A PR says Needs clean start: yes in its body.', null],
@@ -458,8 +481,11 @@ describe('clean-start check', () => {
   const MAIN = 'aaaaaaa';
   const log = (extra = ` main=${MAIN}`) => [runLine(0, extra), closed(1, 3)].join('\n');
   type Commit = { sha: string; subject: string; files: string[] };
-  const gitOut = (commits: Commit[]) =>
-    commits.map((c) => `\0${c.sha}\t${c.subject}\n\n${c.files.join('\n')}\n`).join('');
+  // `git log` prints `<sha>\t<subject>` lines; `git diff-tree -z` NUL-terminated raw paths.
+  const gitOut = (commits: Commit[], args: string[]) =>
+    args[0] === 'log'
+      ? commits.map((c) => `${c.sha}\t${c.subject}\n`).join('')
+      : (commits.find((c) => c.sha === args.at(-1))?.files ?? []).map((f) => `${f}\0`).join('');
   const sha = (n: number) => String(n).padStart(40, 'b');
   const merged = (n: number, body: string | null, over: object = {}) =>
     JSON.stringify({ number: n, state: 'MERGED', body, mergeCommit: { oid: sha(n) }, ...over });
@@ -472,7 +498,7 @@ describe('clean-start check', () => {
     const result = cleanStart(text, {
       git: (args) => {
         calls.push(['git', ...args]);
-        return gitOut(commits);
+        return gitOut(commits, args);
       },
       gh: (args) => {
         calls.push(['gh', ...args]);
@@ -495,17 +521,13 @@ describe('clean-start check', () => {
       { 320: merged(320, 'Needs clean start: yes'), 321: merged(321, 'Closes #221') },
     );
     expect(result).toEqual({ run_main: MAIN, checked: 2, clean_start: [320] });
-    expect(calls[0]).toEqual([
-      'git',
-      'log',
-      '--first-parent',
-      '--diff-merges=first-parent',
-      '--name-only',
-      '--format=%x00%H%x09%s',
-      `${MAIN}..HEAD`,
-    ]);
-    expect(calls.slice(1)).toEqual([
+    const diff = (n: number) =>
+      ['git', 'diff-tree', '-r', '-z', '--no-renames', '--name-only', `${sha(n)}^`, sha(n)];
+    expect(calls).toEqual([
+      ['git', 'log', '--first-parent', '--format=%H%x09%s', `${MAIN}..HEAD`],
+      diff(320),
       ['gh', 'pr', 'view', '320', '--json', 'number,state,body,mergeCommit'],
+      diff(321),
       ['gh', 'pr', 'view', '321', '--json', 'number,state,body,mergeCommit'],
     ]);
   });
@@ -521,6 +543,12 @@ describe('clean-start check', () => {
     [['CLAUDE.md'], null, true],
     [['docs/factory.md'], null, true],
     [['scripts/run-lock.mjs'], null, true],
+    [['.claude/café.md'], null, true],
+    [['factory/a"b.mjs'], null, true],
+    [['factory/tab\there.mjs'], null, true],
+    [['factory/new\nline.mjs'], null, true],
+    [['.CLAUDE/skills/next-task/SKILL.md'], null, true],
+    [['Factory/next.sh'], null, true],
     [['apps/web/x.ts', 'factory/pick.jq'], 'Closes #1', true],
     [['factory/next.sh'], 'Needs clean start: no', false],
     [['factory/next.sh'], 'Needs clean start: yes', true],
@@ -613,6 +641,13 @@ describe('cli', () => {
   const base = commit('chore: start (#400)', 'README.md');
   const shaA = commit('feat(factory): a (#301) (#401)', 'factory/x.mjs');
   const shaB = commit('fix(web): b (#302) (#402)', 'apps/web/y.ts');
+  // Paths git would C-quote without -z, and a rename out of factory/ (review, #305 round 2).
+  const quoted = ['.claude/café.md', 'factory/a"b.mjs', 'factory/tab\there.mjs'].map((file, i) =>
+    commit(`feat: q${i} (#${303 + i}) (#${403 + i})`, file),
+  );
+  git('mv', 'factory/x.mjs', 'apps/moved.mjs');
+  git('commit', '-q', '-m', 'refactor: move (#306) (#406)');
+  const shaMove = git('rev-parse', 'HEAD');
   const pr = (n: number, oid: string, body: string) =>
     writeFileSync(
       join(fake, `pr-${n}.json`),
@@ -620,6 +655,8 @@ describe('cli', () => {
     );
   pr(401, shaA, 'Closes #301');
   pr(402, shaB, 'Closes #302');
+  quoted.forEach((oid, i) => pr(403 + i, oid, `Closes #${303 + i}`));
+  pr(406, shaMove, 'Closes #306');
   writeFileSync(
     join(bin, 'gh'),
     '#!/bin/sh\nf="$FAKE_GH/pr-$3.json"\nif [ "$1 $2" = "pr view" ] && [ -f "$f" ]; then cat "$f"; else echo "no pull requests found" >&2; exit 1; fi\n',
@@ -658,10 +695,26 @@ describe('cli', () => {
     expect(res.err).toBe('');
     expect(JSON.parse(res.out)).toEqual({
       run_main: base.slice(0, 7),
-      checked: 2,
-      clean_start: [401],
+      checked: 6,
+      clean_start: [401, 403, 404, 405, 406],
     });
   });
+
+  it('fails the clean-start check when a gh call hangs past the timeout', async () => {
+    const slow = join(dir, 'slow bin');
+    mkdirSync(slow);
+    writeFileSync(join(slow, 'gh'), '#!/bin/sh\nexec sleep 12\n');
+    chmodSync(join(slow, 'gh'), 0o755);
+    const started = Date.now();
+    const res = await run(['--clean-start', '--log', runLog], {
+      cwd: repo,
+      env: { ...env, PATH: `${slow}:${process.env.PATH ?? ''}`, FACTORY_CLEAN_START_TIMEOUT_MS: '1000' },
+    });
+    expect(res.code).toBe(2);
+    // gh hangs; under load a git call may time out first, which drains just the same.
+    expect(res.err).toMatch(/^lane-close: (PR #40\d: )?.*ETIMEDOUT/);
+    expect(Date.now() - started).toBeLessThan(10000);
+  }, 20000);
 
   it('fails the clean-start check when gh or git fails, or the log is missing', async () => {
     const noGh = await run(['--clean-start', '--log', runLog], {
@@ -669,7 +722,7 @@ describe('cli', () => {
       env: { ...env, FAKE_GH: join(dir, 'nowhere') },
     });
     expect(noGh.code).toBe(2);
-    expect(noGh.err).toMatch(/^lane-close: PR #402: Command failed: gh pr view 402 .* no pull requests found\n$/);
+    expect(noGh.err).toMatch(/^lane-close: PR #406: Command failed: gh pr view 406 .* no pull requests found\n$/);
     const noRepo = await run(['--clean-start', '--log', runLog], { cwd: fake, env });
     expect(noRepo.code).toBe(2);
     expect(noRepo.err).toMatch(/^lane-close: Command failed: git log/);
