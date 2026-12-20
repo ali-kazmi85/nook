@@ -42,6 +42,16 @@ const EVENTS = [
 ] as const;
 type Event = (typeof EVENTS)[number];
 
+/** Whether `read` gets through its bytes without throwing. */
+function decodes(read: () => unknown): boolean {
+  try {
+    read();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function frameOf(type: number, write: (e: encoding.Encoder) => void): Uint8Array {
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, type);
@@ -136,38 +146,57 @@ describe('SyncProvider: Syncing over generated runs (issue 242)', () => {
             }
             break;
           case 'step2':
-            if (alive(socket)) {
-              socket.receive(
-                syncFrame((e) => syncProtocol.writeSyncStep2(e, server, Y.encodeStateVector(doc))),
-              );
-              synced.add(socket);
+          case 'foreignStep2': {
+            if (!alive(socket) || synced.has(socket)) break;
+            if (event === 'foreignStep2' && !hadStep1.has(socket)) break;
+            const step2 =
+              event === 'step2'
+                ? syncFrame((e) => syncProtocol.writeSyncStep2(e, server, Y.encodeStateVector(doc)))
+                : syncFrame((e) => syncProtocol.writeSyncStep2(e, other, new Uint8Array([0])));
+            socket.receive(step2);
+            // Synced if it kept the socket; dropped (4400) if it didn't bring the
+            // gateway's step-1 state (issue 224), which a readable junk step 1 can skew.
+            if (socket.closedWith === null) synced.add(socket);
+            else {
+              failedStep2.add(socket);
+              expect(socket.closedWith).toBe(SyncCloseCode.invalidMessage);
             }
             break;
-          case 'foreignStep2':
-            if (alive(socket) && !synced.has(socket) && hadStep1.has(socket)) {
-              socket.receive(
-                syncFrame((e) => syncProtocol.writeSyncStep2(e, other, new Uint8Array([0]))),
-              );
-              // It syncs only if the doc already held the gateway's state (from an
-              // earlier socket); otherwise it's dropped, as issue 224 has it.
-              const held = Y.decodeStateVector(Y.encodeStateVector(server));
-              const covered = [...held].every(
-                ([client, clock]) => Y.getState(doc.store, client) >= clock,
-              );
-              if (covered) synced.add(socket);
-              else {
-                failedStep2.add(socket);
-                expect(socket.closedWith).toBe(SyncCloseCode.invalidMessage);
-              }
-            }
-            break;
+          }
           case 'garbage':
             if (alive(socket)) {
-              const bytes = prng.uint8Array(gen, prng.int32(gen, 0, 12));
-              socket.receive(Uint8Array.of(SyncMessage.sync, ...bytes));
-              // Bytes that read as a sync message (y-protocols swallows an update Yjs
-              // can't apply) keep the socket, and count as the gateway's sync frame.
-              if (alive(socket) && !synced.has(socket)) lastSyncFrame.set(socket, now());
+              // Unreadable evidence only ever pushes toward failure: an update or step 1
+              // Yjs can't read, or an unknown sync message type, drops the socket.
+              const kind = prng.oneOf(gen, ['update', 'step1', 'type'] as const);
+              const payload = prng.uint8Array(gen, prng.int32(gen, 0, 12));
+              const wasSynced = synced.has(socket);
+              let readable = false;
+              if (kind === 'update') readable = decodes(() => Y.decodeUpdate(payload));
+              if (kind === 'step1') readable = decodes(() => Y.decodeStateVector(payload));
+              socket.receive(
+                kind === 'type'
+                  ? Uint8Array.of(SyncMessage.sync, prng.int32(gen, 3, 127), ...payload)
+                  : syncFrame((e) => {
+                      encoding.writeVarUint(
+                        e,
+                        kind === 'update'
+                          ? syncProtocol.messageYjsUpdate
+                          : syncProtocol.messageYjsSyncStep1,
+                      );
+                      encoding.writeVarUint8Array(e, payload);
+                    }),
+              );
+              if (readable && !wasSynced) {
+                expect(socket.closedWith).toBeNull();
+                lastSyncFrame.set(socket, now());
+                if (kind === 'step1') hadStep1.add(socket);
+              } else if (kind === 'update' && wasSynced) {
+                // Once synced, an update goes through y-protocols as before: one it
+                // can't apply is logged, and the socket stays.
+                expect(socket.closedWith).toBeNull();
+              } else if (!readable) {
+                expect(socket.closedWith).toBe(SyncCloseCode.invalidMessage);
+              }
             }
             break;
           case 'heartbeat':

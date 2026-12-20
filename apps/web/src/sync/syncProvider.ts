@@ -47,10 +47,11 @@ export const MAX_QUIET_FAILURES = 3;
  */
 export const STABLE_AFTER_MS = HEARTBEAT_INTERVAL_MS;
 /**
- * How long after the gateway's last sync frame on a socket not yet synced the status
- * may still say Syncing (issue 242): the silence the heartbeat allows. Heartbeat replies
- * don't count, so a gateway that answers them but sends no more of its step 2 turns
- * back to Reconnecting.
+ * How long after the gateway's last readable sync frame on a socket not yet synced (its
+ * step 1, or any sync update that applies: a step 2 piece or a relayed change) the
+ * status may still say Syncing (issue 242): the silence the heartbeat allows. Heartbeat
+ * replies don't count, so a gateway that answers them but sends no more of its step 2
+ * turns back to Reconnecting.
  */
 export const SYNCING_FOR_MS = HEARTBEAT_TIMEOUT_MS;
 
@@ -221,8 +222,9 @@ function frame(type: number, write: (encoder: encoding.Encoder) => void): Uint8A
  * Status: Live while synced; Reconnecting once disconnected for 1 s; Offline when
  * the browser is offline or more than 3 attempts in a row failed. Null until the
  * first connection has had 1 s to succeed. Syncing instead of Reconnecting while the
- * open socket's sync is under way: the gateway's step 1 or a step 2 piece arrived in
- * the last 25 s (issue 242), as on a slow first download of a large board.
+ * open socket's sync is under way: the gateway's step 1 or a sync update that applies
+ * (a step 2 piece, or a change relayed meanwhile) arrived in the last 25 s (issue 242),
+ * as on a slow first download of a large board. One that can't be read drops the socket.
  */
 export class SyncProvider {
   private socket: SyncSocket | null = null;
@@ -420,6 +422,8 @@ export class SyncProvider {
         if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1) {
           decoding.readVarUint(decoder);
           const stateVector = decoding.readVarUint8Array(decoder);
+          // One that can't be read is no sign of a sync under way: it drops the socket.
+          Y.decodeStateVector(stateVector);
           this.serverState = stateVector;
           // The reply is this client's state: not while receive-only or fetching.
           if (!this.receiveOnly && !this.fetching) this.sendStateAsUpdate(stateVector);
@@ -431,8 +435,12 @@ export class SyncProvider {
           this.receiveStep2(socket, decoding.readVarUint8Array(decoder));
           return;
         }
+        if (!this.synced && decoding.peekVarUint(decoder) === syncProtocol.messageYjsUpdate) {
+          decoding.readVarUint(decoder);
+          this.receivePiece(socket, decoding.readVarUint8Array(decoder));
+          return;
+        }
         syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), this.target(), this);
-        this.syncFrameArrived();
       } else if (this.fetching) {
         // Presence belongs to the doc this provider hands over, not the one it leaves.
         return;
@@ -452,21 +460,39 @@ export class SyncProvider {
    * The gateway's sync step 2: synced once it's all in (issue 224). One that isn't (see
    * `applyStep2`) is treated like any unreadable frame: the socket is dropped and the
    * next one runs the handshake again, with backoff, so the status never says Live
-   * without the gateway's state and turns Offline if it keeps failing. A doc being
-   * fetched after a refusal starts again empty, so what it hands over holds only what a
-   * whole step 2 brought.
+   * without the gateway's state and turns Offline if it keeps failing.
    */
   private receiveStep2(socket: SyncSocket, update: Uint8Array): void {
     const failure = applyStep2(this.target(), update, this, this.serverState);
-    if (failure) {
-      console.warn(`Dropped a sync connection after a sync step 2 that was ${failure}`);
-      if (this.fetching) {
-        this.fetching.destroy();
-        this.fetching = new Y.Doc();
-      }
-      this.dropUnreadable(socket);
-    } else if (this.fetching) this.handOver(this.fetching);
+    if (failure) this.dropFailedSync(socket, `a sync step 2 that was ${failure}`);
+    else if (this.fetching) this.handOver(this.fetching);
     else this.onSynced();
+  }
+
+  /**
+   * A sync update on a socket not yet synced: a step 2 piece (issue 152), or another's
+   * change relayed meanwhile. Only one that applies counts as the sync under way (issue
+   * 242). One Yjs can't read or apply, which y-protocols would log and swallow, drops
+   * the socket like an unreadable frame, so a gateway sending only those turns
+   * Reconnecting, then Offline, and never holds the status on Syncing.
+   */
+  private receivePiece(socket: SyncSocket, update: Uint8Array): void {
+    const failure = applyStep2(this.target(), update, this, null);
+    if (failure) this.dropFailedSync(socket, `a sync update that was ${failure}`);
+    else this.syncFrameArrived();
+  }
+
+  /**
+   * Drops a socket whose sync failed (`what` says how). A doc being fetched after a
+   * refusal starts again empty, so what it hands over holds only what a whole sync brought.
+   */
+  private dropFailedSync(socket: SyncSocket, what: string): void {
+    console.warn(`Dropped a sync connection after ${what}`);
+    if (this.fetching) {
+      this.fetching.destroy();
+      this.fetching = new Y.Doc();
+    }
+    this.dropUnreadable(socket);
   }
 
   private dropUnreadable(socket: SyncSocket): void {
