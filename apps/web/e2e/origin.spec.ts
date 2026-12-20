@@ -161,8 +161,13 @@ test('a page on another site cannot create boards; the app on its own origin can
   const url = new URL('/api/boards', baseURL).href;
 
   await openForeignPage(page);
-  // Refused (403), so the page sees a failed fetch and no board is created.
-  expect(await postBoard(page, url, name)).toBe('failed');
+  // The request goes to the API with the page's own headers (Origin included), and its
+  // answer comes back to the page as is: Playwright's fulfilled responses skip the CORS
+  // checks, so the page sees the API's own status. Without the Origin check that was a
+  // 201 and a new board; a failed preflight alone would show here as a failed fetch.
+  await page.route(url, async (route) => route.fulfill({ response: await route.fetch() }));
+  expect(await postBoard(page, url, name)).toBe(403);
+  await page.unroute(url);
 
   await page.goto('/');
   expect((await page.request.get(`/api/boards/${name}`)).status()).toBe(404);
