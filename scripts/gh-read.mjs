@@ -101,9 +101,10 @@ function main(argv) {
   return run.status ?? 1;
 }
 
-// Compare real paths: Node resolves import.meta.url through symlinks (macOS's /tmp is one),
-// argv[1] only to an absolute path, and a mismatch would skip main and exit 0 silently.
+// Compare real paths on both sides: argv[1] is only made absolute, and import.meta.url keeps a
+// symlink under --preserve-symlinks-main (also via NODE_OPTIONS) but not otherwise (macOS's /tmp
+// is one). A mismatch would skip main and exit 0 silently.
 const entry = process.argv[1];
-if (entry !== undefined && realpathSync(entry) === fileURLToPath(import.meta.url)) {
+if (entry !== undefined && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
   process.exitCode = main(process.argv.slice(2));
 }

@@ -230,11 +230,18 @@ describe('gh-read.mjs with a fake gh', () => {
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+  /** How the script is started: its path, the cwd, node's own flags, and NODE_OPTIONS. */
+  interface Entry {
+    entry?: string;
+    cwd?: string;
+    node?: string[];
+    nodeOptions?: string;
+  }
   let calls = 0;
   function run(
     argv: string[],
     exit = 0,
-    { entry = script, cwd }: { entry?: string; cwd?: string } = {},
+    { entry = script, cwd, node = [], nodeOptions }: Entry = {},
   ) {
     const log = join(dir, `call-${calls++}.json`);
     return new Promise<{
@@ -245,7 +252,7 @@ describe('gh-read.mjs with a fake gh', () => {
     }>((resolve) => {
       execFile(
         process.execPath,
-        [entry, ...argv],
+        [...node, entry, ...argv],
         {
           cwd,
           env: {
@@ -253,6 +260,7 @@ describe('gh-read.mjs with a fake gh', () => {
             PATH: `${dir}:${process.env.PATH}`,
             FAKE_GH_LOG: log,
             FAKE_GH_EXIT: String(exit),
+            ...(nodeOptions === undefined ? {} : { NODE_OPTIONS: nodeOptions }),
           },
         },
         (error, stdout, stderr) =>
@@ -291,13 +299,29 @@ describe('gh-read.mjs with a fake gh', () => {
 
   // Every way of starting the script must reach main: a skipped main exits 0 with no output,
   // which an agent could read as an empty answer. macOS's tmpdir is itself behind a symlink.
-  it('runs main from a symlinked directory or file, and from relative paths in other dirs', async () => {
+  it('runs main from a symlinked directory or file, with or without preserved symlinks, and from relative paths', async () => {
     const scripts = dirname(script);
     symlinkSync(scripts, join(dir, 'linked-scripts'));
     symlinkSync(script, join(dir, 'linked-gh-read.mjs'));
-    const entries: [string, { entry: string; cwd?: string }][] = [
-      ['a symlinked directory', { entry: join(dir, 'linked-scripts', 'gh-read.mjs') }],
-      ['a symlinked file', { entry: join(dir, 'linked-gh-read.mjs') }],
+    const linkedDir = join(dir, 'linked-scripts', 'gh-read.mjs');
+    const linkedFile = join(dir, 'linked-gh-read.mjs');
+    const keep = '--preserve-symlinks-main';
+    const entries: [string, Entry][] = [
+      ['a symlinked directory', { entry: linkedDir }],
+      ['a symlinked file', { entry: linkedFile }],
+      // These keep the link path in import.meta.url (#165 review), so the guard resolves both sides.
+      [`a symlinked directory with ${keep}`, { entry: linkedDir, node: [keep] }],
+      [`a symlinked file with ${keep}`, { entry: linkedFile, node: [keep] }],
+      [`a symlinked directory with NODE_OPTIONS=${keep}`, { entry: linkedDir, nodeOptions: keep }],
+      [`a symlinked file with NODE_OPTIONS=${keep}`, { entry: linkedFile, nodeOptions: keep }],
+      [
+        `a symlinked directory with --preserve-symlinks ${keep}`,
+        { entry: linkedDir, node: ['--preserve-symlinks', keep] },
+      ],
+      [
+        `a symlinked file with --preserve-symlinks ${keep}`,
+        { entry: linkedFile, node: ['--preserve-symlinks', keep] },
+      ],
       ['a relative path from scripts/', { entry: './gh-read.mjs', cwd: scripts }],
       [
         'a relative path from the repo root',
