@@ -33,7 +33,7 @@ export interface BoardsDeps {
 /** Which pages may call the boards API: the gateway's rule (ADR-013, #227). */
 export interface OriginCheck {
   policy: OriginPolicy;
-  /** Read `X-Forwarded-Host` too (behind Vercel's proxy, like `x-forwarded-for`). */
+  /** Read `X-Forwarded-Host` and `-Proto` (behind Vercel's proxy, like `x-forwarded-for`). */
   trustProxy: boolean;
 }
 

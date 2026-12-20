@@ -95,8 +95,9 @@ function firstValue(header: string | string[] | undefined): string | undefined {
  * value anyway, a same-origin GET, or another site's link, image or script, which only
  * `Sec-Fetch-Site` gives away (`same-site`, `cross-site`). A present header
  * must be one canonical http(s) origin, as browsers send it, naming the request's own
- * host (`Host`, or `X-Forwarded-Host` behind a trusted proxy), an allowed origin, or a
- * loopback host when the policy allows those.
+ * host (`Host`, or `X-Forwarded-Host` behind a trusted proxy) over the scheme it arrived
+ * over (`requestProtocol`), an allowed origin, or a loopback host when the policy allows
+ * those.
  */
 export function refuseOrigin(
   headers: IncomingHttpHeaders,
