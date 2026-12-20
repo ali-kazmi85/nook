@@ -619,7 +619,8 @@ describe('cli', () => {
       );
     });
 
-  // A real git repo for `main`, and a `gh` on PATH that serves `pr view` from files.
+  // A real git repo for `main`; its tests start several processes each, so they get time
+  // to spare under the full `pnpm check` load., and a `gh` on PATH that serves `pr view` from files.
   const repo = join(dir, 'main checkout');
   const fake = join(dir, 'gh prs');
   const bin = join(dir, 'bin');
@@ -698,7 +699,7 @@ describe('cli', () => {
       checked: 6,
       clean_start: [401, 403, 404, 405, 406],
     });
-  });
+  }, 30000);
 
   it('fails the clean-start check when a gh call hangs past the timeout', async () => {
     const slow = join(dir, 'slow bin');
@@ -729,7 +730,7 @@ describe('cli', () => {
     const noLog = await run(['--clean-start', '--log', join(dir, 'nope.log')], { cwd: repo, env });
     expect(noLog.code).toBe(2);
     expect(noLog.err).toMatch(/^lane-close: ENOENT/);
-  });
+  }, 30000);
 
   it.each([
     [[]],
