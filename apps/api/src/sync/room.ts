@@ -223,8 +223,13 @@ export class Room {
     this.sockets.add(ws);
     const doc = await this.ready().catch(() => null);
     if (!doc || ws.readyState !== ws.OPEN) return;
-    this.send(ws, syncStep1Frame(Y.encodeStateVector(doc)));
-    this.sendAwareness(ws);
+    // The gateway doesn't wait for this (#221).
+    try {
+      this.send(ws, syncStep1Frame(Y.encodeStateVector(doc)));
+      this.sendAwareness(ws);
+    } catch (error) {
+      this.failSocket(ws, error);
+    }
   }
 
   /**
@@ -249,7 +254,9 @@ export class Room {
         this.send(ws, HEARTBEAT_FRAME);
         return;
       case 'sync-step1':
-        void this.answerSyncStep1(ws, frame.stateVector);
+        this.answerSyncStep1(ws, frame.stateVector).catch((error: unknown) =>
+          this.failSocket(ws, error),
+        );
         return;
       case 'doc-update':
         if (this.inbox.push({ ws, update: frame.update, receivedAt: performance.now() })) {
@@ -328,7 +335,8 @@ export class Room {
    */
   private onResubscribed(): void {
     if (this.closed) return;
-    this.log({ event: 'bus_resubscribed' });
+    // Runs in the bus's own promise chain, which has no catch (#221).
+    this.logSafely({ event: 'bus_resubscribed' });
     this.recoverBus();
   }
 
@@ -353,8 +361,12 @@ export class Room {
         this.recoverQueued = false;
         return this.recover();
       })
-      // Keep the queue alive for the updates behind it.
-      .catch((error: unknown) => this.log({ event: 'bus_resync_fail', ...errorSummary(error) }));
+      // Keep the queue alive for the updates behind it. The sockets may have missed what
+      // the reload brought, so they re-sync (#221).
+      .catch((error: unknown) => {
+        this.resyncSockets();
+        this.logSafely({ event: 'bus_resync_fail', ...errorSummary(error) });
+      });
   }
 
   private async recover(): Promise<void> {
@@ -369,21 +381,23 @@ export class Room {
       state = await this.ctx.store.load(this.ctx.board.id);
       this.loaded(state);
     } catch (error) {
+      // The sockets keep their doc sync; only what was missed waits for the retry. It is
+      // set before logging, so a log sink that throws can't cancel it (#221).
+      if (!this.closed) {
+        this.recoverRetry = setTimeout(() => {
+          this.recoverRetry = undefined;
+          this.recoverFromStore();
+        }, this.ctx.recoverRetryMs);
+      }
       this.logUnrecoverable(error);
-      this.log({ event: 'bus_resync_fail', ...errorSummary(error) });
-      if (this.closed) return;
-      // The sockets keep their doc sync; only what was missed waits for the retry.
-      this.recoverRetry = setTimeout(() => {
-        this.recoverRetry = undefined;
-        this.recoverFromStore();
-      }, this.ctx.recoverRetryMs);
+      this.logSafely({ event: 'bus_resync_fail', ...errorSummary(error) });
       return;
     }
     // A reload since then read the store after the gap, or a coming one will.
     if (this.doc !== doc) return;
     const effective = this.applyRemote(doc, state.update);
-    this.log({ event: 'bus_resync', bytes: effective?.byteLength ?? 0 });
     if (effective) this.broadcast(updateFrame(effective));
+    this.logSafely({ event: 'bus_resync', bytes: effective?.byteLength ?? 0 });
   }
 
   /** Waits until `reloadIntervalMs` has passed since the last load, then marks a new one. */
@@ -460,7 +474,11 @@ export class Room {
         // `load` logs a failed load and closes the sockets.
         () => undefined,
       )
-      .catch((error: unknown) => this.log({ event: 'update_fail', ...errorSummary(error) }))
+      // The sockets may have missed what the reload brought, so they re-sync (#221).
+      .catch((error: unknown) => {
+        this.resyncSockets();
+        this.logFailure(error);
+      })
       .finally(() => doc.destroy());
   }
 
@@ -659,6 +677,8 @@ export class Room {
         this.logUnrecoverable(error);
         this.log({ event: 'compact_fail', ...errorSummary(error) });
       })
+      // `waitUntil` may not handle a rejection, and a log sink can throw (#221).
+      .catch(this.logFailure)
       .finally(() => {
         this.compacting = false;
       });
@@ -869,20 +889,26 @@ export class Room {
         const taken = doc && !this.closed ? this.unsent.take(doc) : null;
         // A catch-up that reaches no peer is itself missed and sent again later.
         if (taken) {
-          const oversized = taken.update.byteLength > this.ctx.maxCatchUpBytes;
-          if (oversized) this.log({ event: 'catch_up_reload', bytes: taken.update.byteLength });
-          this.publishNow(oversized ? RELOAD_FRAME : updateFrame(taken.update), () => {
+          try {
+            const oversized = taken.update.byteLength > this.ctx.maxCatchUpBytes;
+            if (oversized) this.log({ event: 'catch_up_reload', bytes: taken.update.byteLength });
+            this.publishNow(oversized ? RELOAD_FRAME : updateFrame(taken.update), () => {
+              taken.restore();
+              this.catchUpMissedAt = performance.now();
+              this.catchUpPeers();
+            });
+          } catch (error) {
+            // Not sent: the updates wait for the next catch-up again (#221).
             taken.restore();
-            this.catchUpMissedAt = performance.now();
-            this.catchUpPeers();
-          });
+            throw error;
+          }
         }
         this.publishLocalPresence();
       })
       // Keep the queue alive for the updates behind it.
       .catch((error: unknown) => {
         this.catchUpQueued = false;
-        this.log({ event: 'catch_up_fail', ...errorSummary(error) });
+        this.logSafely({ event: 'catch_up_fail', ...errorSummary(error) });
       });
   }
 
@@ -963,7 +989,9 @@ export class Room {
           missed?.();
           this.log({ event: 'bus_publish_fail', ...errorSummary(error) });
         },
-      );
+      )
+      // Either handler can throw: a log sink, `missed`, a catch-up (#221).
+      .catch(this.logFailure);
   }
 
   private busPublish(data: Uint8Array): Promise<number> {
@@ -1001,7 +1029,8 @@ export class Room {
   private checkBehind(): void {
     const { drained, stuck } = this.behind.check();
     for (const ws of stuck) this.dropSlow(ws, 'stalled');
-    for (const ws of drained) void this.catchUp(ws);
+    for (const ws of drained)
+      this.catchUp(ws).catch((error: unknown) => this.failSocket(ws, error));
     this.stopBehindCheckIfIdle();
   }
 
@@ -1078,6 +1107,37 @@ export class Room {
   private log(event: Record<string, unknown>): void {
     this.ctx.log({ ...event, board: this.ctx.board.id, instance: this.ctx.instanceId });
   }
+
+  /**
+   * Logs from the end of a promise chain nobody awaits, where a log sink that throws
+   * would leave an unhandled rejection in the gateway process (#221). Such a sink has
+   * nowhere left to report its own failure, so it is dropped.
+   */
+  private logSafely(event: Record<string, unknown>): void {
+    try {
+      this.log(event);
+    } catch {
+      // The sink itself failed.
+    }
+  }
+
+  /**
+   * Work nobody awaits failed after `ws` may have missed frames it needed (its sync
+   * step 2, its catch-up), so it is closed and its client re-syncs (#221).
+   */
+  private failSocket(ws: WebSocket, error: unknown): void {
+    ws.close(SyncCloseCode.persistFailed, 'update failed');
+    this.logFailure(error);
+  }
+
+  /** Closes every socket, so each client re-syncs, after a broadcast that may not have reached them all (#221). */
+  private resyncSockets(): void {
+    for (const ws of this.sockets) ws.close(SyncCloseCode.persistFailed, 'update failed');
+  }
+
+  /** Background work that failed, from a chain nobody awaits (#221). */
+  private readonly logFailure = (error: unknown): void =>
+    this.logSafely({ event: 'update_fail', ...errorSummary(error) });
 }
 
 /**
