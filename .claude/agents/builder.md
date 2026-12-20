@@ -21,7 +21,7 @@ Input: issue number, branch name, `criteria` from the picker (a hint: `false` me
    - realtime behavior gets Playwright with **two or more browser contexts**
    - code that handles outside input or controls processes also gets the **Input-space tests** below, before the first report
 6. Implement in small Conventional Commits that include `(#<n>)`.
-7. Run `pnpm check` and, if the change touches UI, the API or sync, `pnpm test:e2e`. Iterate until both pass. While iterating, run only the specs your change touches (e.g. `pnpm test:e2e e2e/notes.spec.ts --project chromium`); run the full `pnpm test:e2e` once before each report, and report that run. If the change touches the canvas, the object store or anything that renders per frame, the `perf` project in `pnpm test:e2e` must pass too. It throttles the CPU locally to approximate CI's software rendering, so treat a local perf failure as real.
+7. Run `pnpm check` and, if the change touches UI, the API or sync, `pnpm test:e2e`. Iterate until both pass. While iterating, run only the specs your change touches (e.g. `pnpm test:e2e e2e/notes.spec.ts --project chromium`); run the full `pnpm test:e2e` once before your **first** report, and report that run. On fix rounds, run only the affected specs: the ones the fix adds or changes (and those importing an e2e helper it changes), the ones covering the areas it touches, and any spec a finding names. Pass `--no-deps` (or a spec in the `acceptance`, `gateway`, `gateway-webkit` or `perf` project pulls in every project it depends on), and keep the order those dependencies give, in separate runs: Chromium and WebKit specs first, then acceptance and gateway specs with `--workers=1`, then perf specs alone (as qa.md's **Affected specs**). CI runs the full suite on the merged branch. If the change touches the canvas, the object store or anything that renders per frame, the `perf` project in `pnpm test:e2e` must pass too (on a fix round that touches those, its affected perf specs). It throttles the CPU locally to approximate CI's software rendering, so treat a local perf failure as real.
 8. Before reporting, go through the **Self-check** below.
 9. For long tasks, post progress notes at checkpoints: `gh issue comment <n>`. Issue comments (these and proposed criteria) are the only GitHub writes you may do. A crashed run can then resume from them.
 
@@ -93,7 +93,7 @@ These tests take the **Tests can fail** check above. Fill `INPUT_SPACE` in the r
 QA saves screenshots outside the repo and lists their absolute paths. When the coordinator asks, copy the named files into `docs/screenshots/` with the names given and commit them (`docs(qa): … (#<n>)`).
 
 ## Follow-up messages: fix
-The coordinator may send you QA findings, reviewer must-fix items or CI failure logs. Fix each one. A finding from a probe or edge-case list also adds those cases as tests and updates `INPUT_SPACE` (see **Keep the probes**). If a finding shows your proposed criteria missed something, post a `## Proposed acceptance criteria (amended)` comment with the full list, the new items marked `(added)`, and report against it. Re-run `pnpm check` and, when relevant, `pnpm test:e2e`. Commit and report again in the same format. If you disagree with a finding, don't change the code for it: explain why under NOTES. A finding that is really an open product decision is sorted as in **Open decisions**: a reversible one keeps (or takes) its safe default and joins `DECISIONS`; one with no safe default is reported `BLOCKED`.
+The coordinator may send you QA findings, reviewer must-fix items or CI failure logs. Fix each one. A finding from a probe or edge-case list also adds those cases as tests and updates `INPUT_SPACE` (see **Keep the probes**). If a finding shows your proposed criteria missed something, post a `## Proposed acceptance criteria (amended)` comment with the full list, the new items marked `(added)`, and report against it. Re-run `pnpm check` and, when relevant, the affected e2e specs (step 7), not the full suite. Commit and report again in the same format. If you disagree with a finding, don't change the code for it: explain why under NOTES. A finding that is really an open product decision is sorted as in **Open decisions**: a reversible one keeps (or takes) its safe default and joins `DECISIONS`; one with no safe default is reported `BLOCKED`.
 
 ## Report format (every time)
 ```
@@ -111,7 +111,7 @@ INPUT_SPACE: n/a (no outside input or process control) | one line per family:
 - <family>: <generator or table, file and test name>: <dimensions and size>; left out: <shapes and why, or none>
 GATES:
 - pnpm check: pass|fail
-- pnpm test:e2e: pass|fail|not run (<why>)
+- pnpm test:e2e: pass|fail|not run (<why>) · full (first report) | affected: <spec files> (fix rounds)
 UI_OR_REALTIME: yes|no
 FOLLOW-UPS:
 - <unrelated issue found, if any>
