@@ -14,6 +14,22 @@ import { session } from '../test/sessions';
 
 const databaseUrl = testDatabaseUrl();
 
+/** Every struct clock (Skip structs left out) and deleted clock of `update`, as keys. */
+function clocksOf(update: Uint8Array): string[] {
+  const { structs, ds } = Y.decodeUpdate(update);
+  const keys: string[] = [];
+  for (const struct of structs) {
+    if (struct instanceof Y.Skip) continue;
+    for (let i = 0; i < struct.length; i++) keys.push(`${struct.id.client}:${struct.id.clock + i}`);
+  }
+  for (const [client, items] of ds.clients) {
+    for (const { clock, len } of items) {
+      for (let i = 0; i < len; i++) keys.push(`d${client}:${clock + i}`);
+    }
+  }
+  return keys;
+}
+
 describe.skipIf(!databaseUrl)(
   'pending content in snapshots, one generation (#215, Postgres)',
   () => {
@@ -88,6 +104,20 @@ describe.skipIf(!databaseUrl)(
         await b.append(Y.encodeStateAsUpdate(other, before));
       };
       return { b, a, seqs, lost, other, edit };
+    }
+
+    /**
+     * The exact oracle: whether the server (snapshot, previous generation and every
+     * stored row) holds every struct clock and deleted clock of each of `updates`. Clock
+     * by clock, so content after a gap counts only for the clocks it really holds.
+     */
+    async function serverHolds(boardId: string, updates: Uint8Array[]): Promise<boolean> {
+      const { state, previousState } = await snapshotOf(boardId);
+      const rows = (await storedRows(boardId)).map((r) => r.update);
+      const held = new Set(
+        [state, previousState as Uint8Array, ...rows].filter(parses).flatMap(clocksOf),
+      );
+      return updates.every((u) => clocksOf(u).every((clock) => held.has(clock)));
     }
 
     /** Whether every update in `updates` is held, as bytes, by a stored row of the board. */
@@ -255,16 +285,15 @@ describe.skipIf(!databaseUrl)(
     });
 
     it('a healed snapshot keeps the pending content of its previous generation whose rows are gone', async () => {
-      const { b, a, lost, other, edit } = await corruptedTrace();
+      const { b, a, other, edit } = await corruptedTrace();
       const [, a1, a2, a3] = a as [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
       await compact(handle.db, b.id); // the snapshot holds a2 and a3 pending
       await edit('b0');
       await compact(handle.db, b.id); // it becomes the previous generation
       // As after a compaction from before #215: the rows a2 and a3 came from are gone.
       const rows = await storedRows(b.id);
-      const gone = rows.filter(
-        (r) => r.seq !== lost && (covers(r.update, a2) || covers(r.update, a3)),
-      );
+      const hex = (u: Uint8Array) => Buffer.from(u).toString('hex');
+      const gone = rows.filter((r) => [hex(a2), hex(a3)].includes(hex(r.update)));
       expect(gone).toHaveLength(2);
       for (const { seq } of gone)
         await handle.db.delete(boardUpdates).where(eq(boardUpdates.seq, seq));
@@ -273,17 +302,52 @@ describe.skipIf(!databaseUrl)(
         .set({ state: new Uint8Array([0xde, 0xad]) })
         .where(eq(boardSnapshots.boardId, b.id));
 
-      await edit('b1');
+      // A keeps writing after the gap, so its later rows reach past a2 and a3.
+      const later = [await b.note('a4')];
       expect(await compact(handle.db, b.id)).toMatchObject({ corruptSnapshot: expect.any(Number) });
-      for (let i = 2; i < 5; i++) {
-        await edit(`b${i}`);
+      for (let i = 5; i < 9; i++) {
+        later.push(await b.note(`a${i}`));
         expect(await compact(handle.db, b.id)).toMatchObject({ corruptSnapshot: null });
+        expect(await serverHolds(b.id, [a2, a3, ...later]), `after a${i}`).toBe(true);
       }
 
       // With no row left to hold them, a2 and a3 never expire from the snapshot.
       const { state } = await snapshotOf(b.id);
-      expect(covers(state, a2) && covers(state, a3)).toBe(true);
-      expect(textsOf([state, a1])).toEqual(noteTexts(other));
+      const both = new Set([...noteTexts(b.doc), ...noteTexts(other)]);
+      expect(textsOf([state, a1])).toEqual([...both].sort());
+    });
+
+    it('the author writing on after the gap loses nothing over many compactions (review trace 3)', async () => {
+      const { b, a } = await corruptedTrace();
+      const [a0, a1, a2, a3] = a as [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+      await compact(handle.db, b.id); // C1, after a3
+      const later: Uint8Array[] = [];
+      for (let i = 4; i < 9; i++) {
+        later.push(await b.note(`a${i}`));
+        await compact(handle.db, b.id);
+        // Every row A sent, except the corrupted a1, is still on the server.
+        expect(await serverHolds(b.id, [a0, a2, a3, ...later]), `after a${i}`).toBe(true);
+      }
+      const { state, previousState } = await snapshotOf(b.id);
+      const rows = (await storedRows(b.id)).map((r) => r.update);
+      expect(textsOf([state, previousState as Uint8Array, ...rows, a1])).toEqual(noteTexts(b.doc));
+    });
+
+    it('content from rows that are gone never expires, even with later rows of its client', async () => {
+      const { b, a, lost } = await corruptedTrace();
+      const [a0, a1, a2, a3] = a as [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+      await compact(handle.db, b.id); // the snapshot holds a2 and a3 pending
+      // As after a compaction from before #215: the rows the snapshot was merged from are gone.
+      for (const { seq } of await storedRows(b.id)) {
+        if (seq !== lost) await handle.db.delete(boardUpdates).where(eq(boardUpdates.seq, seq));
+      }
+      const later: Uint8Array[] = [];
+      for (let i = 4; i < 9; i++) {
+        later.push(await b.note(`a${i}`));
+        expect(await compact(handle.db, b.id)).toMatchObject({ corruptSnapshot: null });
+        expect(await serverHolds(b.id, [a0, a2, a3, ...later]), `after a${i}`).toBe(true);
+      }
+      expect(textsOf([(await snapshotOf(b.id)).state, a1])).toEqual(noteTexts(b.doc));
     });
 
     /**
@@ -297,7 +361,7 @@ describe.skipIf(!databaseUrl)(
     it('over generated boards, no compaction removes the last server copy of a row, and none rebuilds', async () => {
       const seen = { unusable: 0, expired: 0, late: 0, never: 0, keptRows: 0 };
       const SHAPES = ['bogus struct', 'bogus deletion', 'bit flip', 'garbage'] as const;
-      for (let seed = 1; seed <= 160; seed++) {
+      for (let seed = 1; seed <= 320; seed++) {
         const { log, pick } = session(seed);
         if (log.length < 3) continue;
         const shape = SHAPES[seed % SHAPES.length] as (typeof SHAPES)[number];
@@ -352,15 +416,12 @@ describe.skipIf(!databaseUrl)(
           const before = snap.length > 0 ? (await snapshotOf(b.id)).state : null;
           const result = await compact(handle.db, b.id);
           expect(result.corruptSnapshot, label).toBeNull();
-          const { state, previousState } = await snapshotOf(b.id);
-          const rows = (await storedRows(b.id)).map((r) => r.update).filter(parses);
+          const { state } = await snapshotOf(b.id);
           // Every row sent so far is still on the server: in the snapshot, the previous
           // generation or a stored row.
-          const server = Y.mergeUpdates(
-            [state, previousState as Uint8Array, ...rows].filter(parses),
-          );
-          for (const u of sent) expect(covers(server, u), label).toBe(true);
-          if (before && !covers(state, before)) seen.expired += 1;
+          expect(await serverHolds(b.id, sent), label).toBe(true);
+          const held = new Set(clocksOf(state));
+          if (before && !clocksOf(before).every((k) => held.has(k))) seen.expired += 1;
         }
         // Content that waited on what a client sent again integrates; the rest is kept.
         if (injected) {
@@ -370,11 +431,11 @@ describe.skipIf(!databaseUrl)(
           seen.keptRows += 1;
         }
       }
-      expect(seen.unusable).toBeGreaterThan(200);
-      expect(seen.expired).toBeGreaterThan(120);
-      expect(seen.late).toBeGreaterThan(6);
-      expect(seen.never).toBeGreaterThan(6);
-      expect(seen.keptRows).toBeGreaterThan(60);
-    }, 120_000);
+      expect(seen.unusable).toBeGreaterThan(400);
+      expect(seen.expired).toBeGreaterThan(240);
+      expect(seen.late).toBeGreaterThan(12);
+      expect(seen.never).toBeGreaterThan(12);
+      expect(seen.keptRows).toBeGreaterThan(120);
+    }, 300_000);
   },
 );

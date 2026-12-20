@@ -232,18 +232,10 @@ function deletesWithin(
  * has lost content, even if it parses (#143).
  */
 export function covers(later: Uint8Array, earlier: Uint8Array): boolean {
-  return covering(later)(earlier);
-}
-
-/**
- * `covers` with `later` read once, for checking many updates against one state: a
- * compaction checks each row it would delete against the snapshot it writes (#215).
- */
-export function covering(later: Uint8Array): (earlier: Uint8Array) => boolean {
   const vector = (update: Uint8Array) => Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update));
-  const has = { vector: vector(later), to: Y.parseUpdateMeta(later).to, ds: deletedRanges(later) };
-  return (earlier) =>
-    reaches(has.vector, vector(earlier)) &&
-    reaches(has.to, Y.parseUpdateMeta(earlier).to) &&
-    deletesWithin(has.ds, deletedRanges(earlier));
+  return (
+    reaches(vector(later), vector(earlier)) &&
+    reaches(Y.parseUpdateMeta(later).to, Y.parseUpdateMeta(earlier).to) &&
+    deletesWithin(deletedRanges(later), deletedRanges(earlier))
+  );
 }

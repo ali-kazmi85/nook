@@ -1,13 +1,8 @@
 import { and, asc, eq, gt, lt, lte, notInArray, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import type { Db } from './client';
-import {
-  CorruptSnapshotError,
-  covering,
-  covers,
-  mergeSkippingCorrupt,
-  usableSnapshot,
-} from './merge';
+import { CorruptSnapshotError, covers, mergeSkippingCorrupt, usableSnapshot } from './merge';
+import { clientsOf, contentOf, isEmpty, minus, union, type Content } from './ranges';
 import { boardSnapshots, boardUpdates, boards, type Board } from './schema';
 
 export type { Board };
@@ -309,13 +304,20 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
   if (previous === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
   const between = await rowsAfter(db, boardId, range.after, range.upto);
   if (read) {
-    // `previous` is usable, so this merge can't fail.
-    const expected = mergeSkippingCorrupt([previous], between) as {
-      update: Uint8Array;
-      corrupt: number[];
-    };
-    if (covers(snapshot.state, expected.update)) {
-      return result(read, { deleteRange: { ...range, keep: expected.corrupt }, between });
+    // `previous` is usable, so these merges can't fail. A snapshot is merged with expiry,
+    // or without it where `keepDropped` left nothing out (#215); either one will do. The
+    // second merge runs only when the first doesn't match: expiry rebuilds the state from
+    // a doc, whose delete set also lists the children of deleted objects.
+    const expected = (expire: boolean) =>
+      mergeSkippingCorrupt([previous], between, { expire }) as {
+        update: Uint8Array;
+        corrupt: number[];
+      };
+    const coveredBy = (merge: { update: Uint8Array; corrupt: number[] }) =>
+      covers(snapshot.state, merge.update) ? merge : null;
+    const match = coveredBy(expected(true)) ?? coveredBy(expected(false));
+    if (match) {
+      return result(read, { deleteRange: { ...range, keep: match.corrupt }, between });
     }
     // After an old-code compaction the rows after `previous_for_seq` are gone, so the
     // snapshot can't be rebuilt: keep the rows.
@@ -363,27 +365,45 @@ async function deleteRows(db: Db, boardId: string, { after, upto, keep }: Delete
 /**
  * What a compaction writes and deletes when its snapshot left out expired pending
  * content of the one it replaces (#215). No compaction may remove the last server copy of
- * content a client sent, and the replaced snapshot is overwritten by the next one. So the
- * rows in the delete range the new snapshot doesn't cover stay, as corrupt rows do; and
- * if the snapshot and the rows that stay don't cover the replaced snapshot, which happens
- * when the rows its pending content came from are gone or weren't read (no delete
- * range), nothing is left out: the snapshot is merged again with `expire` off.
+ * content a client sent, and the next compaction overwrites the replaced snapshot. So:
+ * - Content is left out only when this compaction read its delete range.
+ * - Every row in the delete range with a struct or deletion of a client whose content
+ *   was left out stays, as corrupt rows do, with no judgement of what it covers.
+ * - The content left out (what the replaced snapshot holds that the new one doesn't) and
+ *   every row deleted must lie inside the new snapshot and those rows, by exact struct
+ *   ids and deletions (`contentOf`).
+ * Otherwise nothing is left out: the snapshot is merged again with `expire` off, and the
+ * delete range is the one `readState` checked. That's the case when the content came
+ * from rows that are gone or that no delete range reads (a snapshot from before #215,
+ * one rebuilt by healing, no usable previous generation).
  */
 function keepDropped(
   replaced: Uint8Array,
   { state, tail, deleteRange, between }: ReadResult,
 ): { update: Uint8Array; deleteRange: DeleteRange | null } {
-  const covered = covering(state.update);
-  const kept = deleteRange
-    ? between.filter((r) => !deleteRange.keep.includes(r.seq) && !covered(r.update))
-    : [];
-  if (covers(Y.mergeUpdates([state.update, ...kept.map((r) => r.update)]), replaced)) {
-    const keep = [...(deleteRange?.keep ?? []), ...kept.map((r) => r.seq)];
-    return { update: state.update, deleteRange: deleteRange && { ...deleteRange, keep } };
-  }
-  // The replaced snapshot is usable (it was merged), so this merge can't fail.
-  const whole = mergeSkippingCorrupt([replaced], tail, { expire: false }) as { update: Uint8Array };
-  return { update: whole.update, deleteRange };
+  const whole = () => {
+    // The replaced snapshot is usable (it was merged), so this merge can't fail.
+    const merged = mergeSkippingCorrupt([replaced], tail, { expire: false }) as {
+      update: Uint8Array;
+    };
+    return { update: merged.update, deleteRange };
+  };
+  if (!deleteRange) return whole();
+  const next = contentOf(state.update);
+  const dropped = minus(contentOf(replaced), next);
+  const clients = clientsOf(dropped);
+  const rows = between
+    .filter((r) => !deleteRange.keep.includes(r.seq))
+    .map((r) => ({ seq: r.seq, content: contentOf(r.update) }));
+  const keeps = (r: { content: Content }) =>
+    [...clientsOf(r.content)].some((client) => clients.has(client));
+  const kept = rows.filter(keeps);
+  // Exactly: what leaves the snapshots or is deleted is in the new snapshot or a kept row.
+  const removed = union([dropped, ...rows.filter((r) => !keeps(r)).map((r) => r.content)]);
+  const held = union([next, ...kept.map((r) => r.content)]);
+  if (!isEmpty(minus(removed, held))) return whole();
+  const keep = [...deleteRange.keep, ...kept.map((r) => r.seq)];
+  return { update: state.update, deleteRange: { ...deleteRange, keep } };
 }
 
 /**
