@@ -14,6 +14,7 @@ import {
   RECONNECTING_AFTER_ROTATION_MS,
   SYNCING_FOR_MS,
   SyncProvider,
+  type SyncReset,
   type SyncResume,
 } from './syncProvider';
 
@@ -81,6 +82,7 @@ describe('SyncProvider: Syncing while a first download is under way (issue 242)'
   let sockets: FakeSocket[];
   let provider: SyncProvider;
   let statuses: (ConnectionStatus | null)[];
+  let resets: SyncReset[];
   let server: Y.Doc;
   let updates: Uint8Array[];
   let warn: ReturnType<typeof vi.spyOn>;
@@ -101,7 +103,7 @@ describe('SyncProvider: Syncing while a first download is under way (issue 242)'
         sockets.push(socket);
         return socket;
       },
-      onReset: () => undefined,
+      onReset: (reset) => resets.push(reset),
       random: () => 1,
       ...(resumed && { resumed }),
     });
@@ -128,12 +130,14 @@ describe('SyncProvider: Syncing while a first download is under way (issue 242)'
     environment = new FakeEnvironment();
     sockets = [];
     statuses = [];
+    resets = [];
     ({ server, updates } = serverBoard(20));
   });
 
   afterEach(() => {
     provider.destroy();
     awareness.destroy();
+    for (const reset of resets) reset.doc.destroy();
     warn.mockRestore();
     vi.useRealTimers();
   });
@@ -407,5 +411,99 @@ describe('SyncProvider: Syncing while a first download is under way (issue 242)'
     expect(socket.closedWith).toBeNull();
     expect(provider.getStatus()).toBe('syncing');
     expect(doc.getMap('board').get('k0')).toBe('x'.repeat(40));
+  });
+
+  describe('across a handover after a refused change (issue 148)', () => {
+    /**
+     * Synced, then a change the gateway refuses (4422): the fetch socket's frames come
+     * after the grace, so it shows Reconnecting, then Syncing, then hands over.
+     */
+    function fetchSlowly(): SyncReset {
+      start();
+      const first = latest();
+      first.open();
+      first.receive(step1(server));
+      first.receive(step2(server, doc));
+      doc.getMap('board').set('refused', 'x');
+      first.fireClose(SyncCloseCode.updateRejected, 'invalid-object');
+      const fetch = latest();
+      fetch.open();
+      vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+      expect(provider.getStatus()).toBe('reconnecting');
+      fetch.receive(step1(server));
+      fetch.receive(piece(0));
+      fetch.receive(step2(server, new Y.Doc()));
+      expect(resets).toHaveLength(1);
+      const [reset] = resets;
+      if (!reset) throw new Error('no reset');
+      expect(reset.status).toBe('syncing');
+      return reset;
+    }
+
+    const awarenesses: Awareness[] = [];
+    afterEach(() => awarenesses.forEach((a) => a.destroy()));
+    const resumedAwareness = (target: Y.Doc) => {
+      const a = new Awareness(target);
+      awarenesses.push(a);
+      return a;
+    };
+
+    /** The board's next provider for the fetched doc, as `useBoardSync` makes it. */
+    function resume(reset: SyncReset) {
+      const before = sockets.length;
+      provider = new SyncProvider({
+        url: 'ws://nook.test/api/sync/retro',
+        doc: reset.doc,
+        awareness: resumedAwareness(reset.doc),
+        environment,
+        createSocket: (url) => {
+          const socket = new FakeSocket(url);
+          sockets.push(socket);
+          return socket;
+        },
+        onReset: (next) => resets.push(next),
+        random: () => 1,
+        resumed: { receiveOnly: reset.receiveOnly, status: reset.status },
+      });
+      provider.subscribe(() => statuses.push(provider.getStatus()));
+      expect(sockets).toHaveLength(before + 1);
+      return latest();
+    }
+
+    it('keeps Syncing through the next provider’s grace, then goes Live: Reconnecting shows once', () => {
+      const reset = fetchSlowly();
+      const next = resume(reset);
+      expect(provider.getStatus()).toBe('syncing');
+      next.open();
+      vi.advanceTimersByTime(RECONNECTING_AFTER_MS + 500);
+      expect(provider.getStatus()).toBe('syncing');
+      next.receive(step1(server));
+      next.receive(step2(server, reset.doc));
+      expect(provider.getStatus()).toBe('live');
+      expect(statuses).toEqual(['live', 'reconnecting', 'syncing', 'live']);
+    });
+
+    it('carries the Syncing window along, not the label alone: 25 s with no sync frame turns Reconnecting', () => {
+      const reset = fetchSlowly();
+      const next = resume(reset);
+      next.open();
+      for (let waited = 0; waited < SYNCING_FOR_MS - 1_000; waited += 1_000) {
+        vi.advanceTimersByTime(1_000);
+        next.receive(HEARTBEAT_FRAME);
+      }
+      expect(provider.getStatus()).toBe('syncing');
+      vi.advanceTimersByTime(1_000);
+      next.receive(HEARTBEAT_FRAME);
+      expect(provider.getStatus()).toBe('reconnecting');
+      expect(statuses).toEqual(['live', 'reconnecting', 'syncing', 'reconnecting']);
+    });
+
+    it('says Reconnecting at once if the next provider’s socket drops', () => {
+      const reset = fetchSlowly();
+      const next = resume(reset);
+      next.open();
+      next.fireClose(1006);
+      expect(provider.getStatus()).toBe('reconnecting');
+    });
   });
 });

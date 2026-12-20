@@ -289,6 +289,10 @@ export class SyncProvider {
       visible: this.onVisible,
     });
     this.startGrace();
+    // A Syncing handed over comes with its window: the gateway's whole step 2 has just
+    // arrived on the fetch socket, so the sync is under way until this one goes Live,
+    // drops, or hears nothing for `SYNCING_FOR_MS` (issue 242).
+    if (this.status === 'syncing') this.syncFrameArrived();
     this.refreshStatus();
     if (options.environment.isOnline()) this.connect();
   }
