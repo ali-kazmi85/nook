@@ -1,4 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdtempSync,
@@ -135,6 +136,24 @@ describe('run lock', { timeout: 120_000 }, () => {
     writeFileSync(lockOf(repo), content());
     expect((await lock(repo, 'take', '--session', parent)).code).toBe(0);
     expect(holderIn(repo).pid).toBe(process.ppid);
+  });
+
+  it('refuses, once, while another take is clearing a stale lock, and leaves both alone', async () => {
+    const repo = gitRepo();
+    writeFileSync(lockOf(repo), 'locked');
+    // The breaker process-lock takes for this exact stale content, held by a live session.
+    const breaker = `${lockOf(repo)}.break-${createHash('sha256').update('locked').digest('hex').slice(0, 16)}`;
+    const breaking = { pid: process.ppid, started: processStart(process.ppid), cwd: repo };
+    writeFileSync(breaker, JSON.stringify(breaking));
+    const take = await lock(repo, 'take', '--session', me);
+    expect(take.code).toBe(1);
+    expect(take.out).toMatch(
+      new RegExp(`^run lock: \\S+ is being taken over by PID ${parent} \\(running in ${repo}\\)`),
+    );
+    expect(take.out).not.toContain('run lock: run lock:');
+    expect(take.out).toContain('a coordinator never removes the lock');
+    expect(readFileSync(lockOf(repo), 'utf8')).toBe('locked');
+    expect(JSON.parse(readFileSync(breaker, 'utf8'))).toEqual(breaking);
   });
 
   it('a human removes a live session’s lock with release --force', async () => {
