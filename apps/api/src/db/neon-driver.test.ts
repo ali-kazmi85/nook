@@ -18,6 +18,7 @@ import {
   journalMigrations,
   migrateToInit,
   previousGenerationColumns,
+  FRESH_DATABASE_TEST_TIMEOUT_MS,
   GIVE_UP_WITHIN_MS,
   settleWithin,
   testDatabaseUrl,
@@ -51,11 +52,12 @@ function startWsProxy(): Promise<Server> {
 /**
  * Every query goes through the WebSocket relay above, in this process, and the first
  * test opens the pool's connections: a fraction of a second alone, past Vitest's 5 s
- * default when other test runs share the machine (#205).
+ * default when other test runs share the machine (#205). The migrator tests also create
+ * a database of their own.
  */
 describe.skipIf(!databaseUrl)(
   'Neon serverless driver (via a local WebSocket proxy)',
-  { timeout: 30_000 },
+  { timeout: FRESH_DATABASE_TEST_TIMEOUT_MS },
   () => {
     let proxy: Server;
     let handle: DbHandle;

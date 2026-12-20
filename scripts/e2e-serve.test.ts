@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
@@ -58,10 +58,25 @@ async function foreign(host?: string, port = 0, holder: Holder = 'ok'): Promise<
   return address.port;
 }
 
+/**
+ * A port nothing listens on, below the ephemeral ranges (49152 up on macOS, 32768 up on
+ * Linux) where other processes' listeners on port 0 land: a busy machine leaves seconds
+ * between this check and the guard's own, and one did take the port in between (#205).
+ * Ports ending in 0 to 3 are left to the factory's e2e runs (.claude/agents/builder.md).
+ */
 async function freePort(): Promise<number> {
-  const port = await foreign();
-  await close(servers.pop());
-  return port;
+  for (;;) {
+    const port = 20_000 + 10 * randomInt(1_200) + 5 + randomInt(5);
+    const probe = createServer();
+    const free = await new Promise<boolean>((resolve) => {
+      probe.once('error', () => resolve(false));
+      probe.listen(port, () => resolve(true));
+    });
+    if (free) {
+      await new Promise((done) => probe.close(done));
+      return port;
+    }
+  }
 }
 
 const hasIpv6 = await new Promise<boolean>((resolve) => {

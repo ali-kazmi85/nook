@@ -44,13 +44,16 @@ describe(
 
     it('kills a child that never exits and rejects instead of reporting a failure exit', async () => {
       const started = Date.now();
+      // Long enough for node to start and print first, which took over 500 ms while
+      // another full test run shared the machine (#205); far short of the default.
+      const timeoutMs = CHILD_EXIT_TIMEOUT_MS / 4;
       await expect(
         runNode(
           ['-e', 'console.log("still here"); setInterval(() => {}, 1000)'],
           {},
-          { timeoutMs: 500 },
+          { timeoutMs },
         ),
-      ).rejects.toThrow(/did not exit within 500 ms[\s\S]*still here/);
+      ).rejects.toThrow(new RegExp(`did not exit within ${timeoutMs} ms[\\s\\S]*still here`));
       // Killed on the given timeout, long before the default one would fire.
       expect(Date.now() - started).toBeLessThan(CHILD_EXIT_TIMEOUT_MS / 2);
     });

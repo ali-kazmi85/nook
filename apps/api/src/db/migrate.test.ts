@@ -17,6 +17,7 @@ import {
   journalMigrations,
   migrateToInit,
   previousGenerationColumns,
+  FRESH_DATABASE_TEST_TIMEOUT_MS,
   GIVE_UP_WITHIN_MS,
   settleWithin,
   testDatabaseUrl,
@@ -52,12 +53,10 @@ async function withIsolatedDb(use: (handle: DbHandle, url: string) => Promise<vo
   });
 }
 
-/**
- * Several tests create a database of their own and migrate it, which Postgres does in a
- * fraction of a second alone but can take seconds when other test runs share its
- * container and the CPU (#205): past Vitest's 5 s default.
- */
-describe.skipIf(!databaseUrl)('migrateDb (Postgres)', { timeout: 30_000 }, () => {
+/** Most tests create a database of their own and migrate it (#205). */
+const OWN_DATABASE = { timeout: FRESH_DATABASE_TEST_TIMEOUT_MS };
+
+describe.skipIf(!databaseUrl)('migrateDb (Postgres)', OWN_DATABASE, () => {
   it('migrates a fresh database once, even when three migrators race', async () => {
     await withIsolatedDb(async (fresh, url) => {
       await Promise.all([migrateDb(fresh), migrateDb(fresh), migrateDb(fresh)]);

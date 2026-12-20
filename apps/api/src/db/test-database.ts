@@ -17,6 +17,14 @@ export function testDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string | 
  * Creates an empty database next to the test database, passes its URL to `use`,
  * and drops it afterwards. For tests that need an unmigrated schema.
  */
+/**
+ * A Vitest timeout for a test that runs in a database of its own. Creating one copies a
+ * template and dropping it forces a checkpoint, which waits for every dirty page to be
+ * written: well under a second alone, past 30 s once while another full test run shared
+ * the machine and its disk (#205).
+ */
+export const FRESH_DATABASE_TEST_TIMEOUT_MS = 120_000;
+
 export async function withFreshDatabase(
   testUrl: string,
   use: (url: string) => Promise<void>,
