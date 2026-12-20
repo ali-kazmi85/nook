@@ -291,7 +291,9 @@ export function cli(args) {
     });
     return { code: 0, out: JSON.stringify(verdict) };
   } catch (error) {
-    return { code: 2, out: `lane-close: ${/** @type {Error} */ (error).message}` };
+    // One line, so the coordinator can quote it in a lanes.log line.
+    const message = /** @type {Error} */ (error).message.replace(/\s+/g, ' ').trim();
+    return { code: 2, out: `lane-close: ${message}` };
   }
 }
 

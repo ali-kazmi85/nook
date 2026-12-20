@@ -669,7 +669,7 @@ describe('cli', () => {
       env: { ...env, FAKE_GH: join(dir, 'nowhere') },
     });
     expect(noGh.code).toBe(2);
-    expect(noGh.err).toMatch(/^lane-close: PR #402: .*no pull requests found/s);
+    expect(noGh.err).toMatch(/^lane-close: PR #402: Command failed: gh pr view 402 .* no pull requests found\n$/);
     const noRepo = await run(['--clean-start', '--log', runLog], { cwd: fake, env });
     expect(noRepo.code).toBe(2);
     expect(noRepo.err).toMatch(/^lane-close: Command failed: git log/);
