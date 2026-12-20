@@ -15,10 +15,12 @@ import { SyncProvider, type SyncReset } from './syncProvider';
  * Generated boards and step 2s damaged every way bytes can be (issue 224): whatever
  * arrives, the provider says Live, or hands over a fetched doc, only once its doc holds
  * everything the gateway's step 1 said it has; otherwise it drops the socket, and an
- * update Yjs can't read never touches the doc.
+ * update Yjs can't read never touches the doc. Others' writes landing between the
+ * gateway's step 1 and its step 2, relayed before or after it, never stop an intact step 2
+ * from counting.
  */
 
-const SEEDS = 240;
+const SEEDS = 480;
 const DAMAGE = ['intact', 'prefix', 'flip', 'insert', 'garbage', 'foreign'] as const;
 type Damage = (typeof DAMAGE)[number];
 
@@ -83,6 +85,36 @@ const step2Frame = (update: Uint8Array) =>
     encoding.writeVarUint(e, syncProtocol.messageYjsSyncStep2);
     encoding.writeVarUint8Array(e, update);
   });
+
+/**
+ * When a write by another participant, made between the gateway's step 1 and its step 2,
+ * happens and reaches the client: in the gateway's doc before it answers and relayed
+ * before the step 2 (`before`); in the doc before it answers but relayed after the step 2,
+ * as a write fanned out from another instance can be (`late`); or after it answered, so
+ * only relayed after the step 2 (`after`).
+ */
+const TIMINGS = ['before', 'late', 'after'] as const;
+type Timing = (typeof TIMINGS)[number];
+
+/**
+ * A write to the gateway's doc, one key set or replaced, by one of the board's writers
+ * (clients 1–3, whose clocks the step 1 named) or by a newcomer (`newcomer`). Returns
+ * its update.
+ */
+function remoteWrite(gen: prng.PRNG, server: Y.Doc, newcomer: number): Uint8Array {
+  const writer = new Y.Doc();
+  Y.applyUpdate(writer, Y.encodeStateAsUpdate(server));
+  // Set after the load: Yjs gives a doc a new id when a load brings structs of its own id.
+  writer.clientID = prng.oneOf(gen, [1, 2, 3, newcomer]);
+  const before = Y.encodeStateVector(writer);
+  writer.getMap('board').set(`k${prng.int32(gen, 0, 5)}`, prng.word(gen, 0, 12));
+  const update = Y.encodeStateAsUpdate(writer, before);
+  Y.applyUpdate(server, update);
+  writer.destroy();
+  return update;
+}
+
+const updateFrame = (update: Uint8Array) => syncFrame((e) => syncProtocol.writeUpdate(e, update));
 
 const decodes = (update: Uint8Array) => {
   try {
@@ -179,20 +211,39 @@ describe('SyncProvider: generated step 2s, damaged (issue 224)', () => {
         doc.getMap('local').set('refused', seed);
         socket.fireClose(SyncCloseCode.tooLarge);
       }
-      const before = Y.encodeStateVector(doc);
-      // A client already holding the whole board is synced whatever else comes.
-      const holdsAll = !fetchPath && covers(doc, Y.encodeStateVector(server));
       const { socket, clientState } = open();
+      const stepOneState = Y.encodeStateVector(server);
+      // 0–4 writes by others (newcomers are clients 21–24) between its step 1 and step 2.
+      const timings = Array.from({ length: prng.int32(gen, 0, 4) }, (): Timing =>
+        prng.oneOf(gen, [...TIMINGS]),
+      );
+      const relayLater: Uint8Array[] = [];
+      timings.forEach((timing, i) => {
+        if (timing === 'after') return;
+        const write = remoteWrite(gen, server, 21 + i);
+        if (timing === 'before') socket.receive(updateFrame(write));
+        else relayLater.push(write);
+      });
+      const answeredState = Y.encodeStateVector(server);
+      // A client already holding the whole board is synced whatever else comes.
+      const holdsAll = !fetchPath && covers(doc, stepOneState);
+      const before = Y.encodeStateVector(doc);
       const update = damage(gen, kind, Y.encodeStateAsUpdate(server, clientState));
       socket.receive(step2Frame(update));
+      timings.forEach((timing, i) => {
+        if (timing === 'after') relayLater.push(remoteWrite(gen, server, 21 + i));
+      });
+      for (const write of relayLater) socket.receive(updateFrame(write));
 
       const accepted = fetchPath ? resets.length === 1 : provider.getStatus() === 'live';
-      const context = `seed ${seed}, ${kind}, ${fetchPath ? 'fetch' : 'normal'}`;
+      const context = `seed ${seed}, ${kind}, ${fetchPath ? 'fetch' : 'normal'}, writes ${timings.join(' ') || 'none'}`;
       if (kind === 'intact') expect(accepted, context).toBe(true);
       if (kind === 'foreign' && !holdsAll) expect(accepted, context).toBe(false);
       if (accepted) {
         const target = fetchPath ? (resets[0]?.doc ?? new Y.Doc()) : doc;
-        expect(covers(target, Y.encodeStateVector(server)), context).toBe(true);
+        expect(covers(target, stepOneState), context).toBe(true);
+        // An intact step 2 also brings the writes the gateway had when it answered.
+        if (kind === 'intact') expect(covers(target, answeredState), context).toBe(true);
       } else {
         expect(socket.closedWith, context).toBe(SyncCloseCode.invalidMessage);
         if (!decodes(update)) {
