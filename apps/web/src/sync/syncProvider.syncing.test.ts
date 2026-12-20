@@ -402,6 +402,61 @@ describe('SyncProvider: Syncing while a first download is under way (issue 242)'
     },
   );
 
+  it.each([
+    {
+      name: 'an insert and a delete on text the doc lacks yet',
+      edit: (peer: Y.Doc) => {
+        const text = peer.getText('notes');
+        text.insert(5, ' there');
+        text.delete(0, 1);
+      },
+      expected: (doc: Y.Doc) => doc.getText('notes').toString() === 'ello there world',
+    },
+    {
+      name: 'a set in a nested map whose parent the doc lacks yet',
+      edit: (peer: Y.Doc) => {
+        const nested = peer.getMap('board').get('nested');
+        if (!(nested instanceof Y.Map)) throw new Error('no nested map');
+        nested.set('color', 'sage');
+      },
+      expected: (doc: Y.Doc) =>
+        (doc.getMap('board').get('nested') as Y.Map<string> | undefined)?.get('color') === 'sage',
+    },
+  ])(
+    'keeps a relayed change that waits on content not downloaded yet ($name), and merges it at the step 2',
+    ({ edit, expected }) => {
+      // The gateway's board, written by client 1; a peer (client 2) edits it meanwhile.
+      const board = new Y.Doc();
+      board.clientID = 1;
+      board.getText('notes').insert(0, 'hello world');
+      board.getMap('board').set('nested', new Y.Map());
+      const peer = new Y.Doc();
+      peer.clientID = 2;
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(board));
+      const before = Y.encodeStateVector(peer);
+      edit(peer);
+      const relayed = Y.encodeStateAsUpdate(peer, before);
+      Y.applyUpdate(board, relayed);
+
+      start();
+      const socket = latest();
+      socket.open();
+      socket.receive(step1(board));
+      vi.advanceTimersByTime(RECONNECTING_AFTER_MS);
+      // Relayed before the step 2 brings client 1's content: Yjs holds it as pending.
+      socket.receive(syncFrame((e) => syncProtocol.writeUpdate(e, relayed)));
+      expect(doc.store.pendingStructs).not.toBeNull();
+      expect(socket.closedWith).toBeNull();
+      expect(provider.getStatus()).toBe('syncing');
+      socket.receive(step2(board, doc));
+      expect(provider.getStatus()).toBe('live');
+      expect(doc.store.pendingStructs).toBeNull();
+      expect(expected(doc)).toBe(true);
+      board.destroy();
+      peer.destroy();
+    },
+  );
+
   it('still counts a readable update, as a piece', () => {
     start();
     const socket = latest();
