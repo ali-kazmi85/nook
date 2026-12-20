@@ -122,12 +122,16 @@ describe('local API server: test gateway limits (#96)', { timeout: CHILD_TEST_TI
       '"event":"gateway_test_limits","maxSocketsPerIp":20,"connectionsPerMinute":100',
     );
 
-    // 18 open sockets: more than the production 16.
-    for (let i = 0; i < 18; i++) expect(await open(`${base}/${slug}`)).toBe('open');
-    // 80 connections in all within the minute: more than the production 60.
+    // 80 connections in all within the minute: more than the production 60. These come
+    // first: a refused upgrade holds its socket slot until the server sees its socket
+    // close, which can be after the client has its 404 and connects again. Behind 18 open
+    // sockets, two such slots made a 429 (#205). Ahead of them, three would have to
+    // outlast 18 handshakes.
     for (let i = 0; i < 62; i++) {
       await expect(connect(`${base}/no-such-board`)).rejects.toThrow('404');
     }
+    // 18 open sockets: more than the production 16.
+    for (let i = 0; i < 18; i++) expect(await open(`${base}/${slug}`)).toBe('open');
     // The raised socket limit still holds: 20 open at most.
     expect([await open(`${base}/${slug}`), await open(`${base}/${slug}`)]).toEqual([
       'open',
