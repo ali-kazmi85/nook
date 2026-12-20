@@ -27,7 +27,7 @@ Throughout the run, keep a short **friction log**: each event that cost a round,
 Run `./factory/next.sh` and act on `status`. If it exits non-zero (it couldn't read the proposals tracker, or the tracker has no `## Pending` heading), report its message, **end the loop** if under `/loop`, and stop. For `resume` and `ready`, also note `criteria`: `false` means the picker found no acceptance-criteria section in the issue body. It's a hint for the builder, which makes the final call (step 2).
 - `preflight` → the tracker has `rows` awaiting step 0. Run all of step 0, then `./factory/next.sh` again. If it still returns `preflight`, filing failed: comment once on the tracker naming the rows and why, report it, **end the loop** if under `/loop`, and stop.
 - `resume` → find the existing branch `t/<n>-*` (`git branch -a --list '*t/<n>-*'`) and check it out, or create one if none exists. Read the issue comments for progress notes to pass to the builder.
-- `ready` → `gh issue edit <n> --add-label factory:in-progress`, then `git checkout -b t/<n>-<short-slug>`.
+- `ready` → `gh issue edit <n> --add-label factory:in-progress`, then `git checkout -b t/<n>-<short-slug>`. Keep the branch name within 33 characters: Vercel shortens a longer branch's preview alias with a hash, and the preview e2e (step 2) can't predict it.
 - `empty` → report "Backlog complete". If under `/loop`, **end the loop**. Stop.
 - `blocked` → list each open issue and why it's waiting (blocked, triage or needs-human-merge label, or unmet deps). Report it, end the loop if under `/loop`, and stop.
 
@@ -44,6 +44,23 @@ Act on its report:
 - `STATUS: DONE` but a `CRITERIA` row has no test, or its Code path cell is neither a `file:symbol` (one per clause) nor `n/a: not a code path` / `n/a: shown by later runs` → send it back once: "every criterion needs a test and a code path confirmed to fail it". Still not → **Blocked**.
 - File every `FOLLOW-UPS` item: `gh issue create --label factory,factory:triage --title … --body …`.
 - Check every `DECISIONS` item against **Open decisions** below. One that has no safe default or can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`. If it still ships it, go to **Blocked**. Don't file `DECISIONS` here: step 4 files them once, from the builder's final report.
+- `PREVIEW_E2E: n/a` although a `CRITERIA` row mentions a deployed, preview or production build, Vercel or `wss://` (a case-insensitive word match: it can only ask a question, never skip a check) → send it back once: "report `needed`, or say why no deployed build is involved". A report with no `PREVIEW_E2E` line is sent back the same way.
+- `PREVIEW_E2E: needed` → run the **Preview e2e** below, then go on to step 3 once the builder reports `pass` at its current SHA. `fail` → **Blocked**, with its NOTES.
+
+### Preview e2e
+For a task whose criteria depend on a deployed build, the builder runs the e2e against the branch's own Vercel preview before QA (#166): local runs can't exercise Vercel's routing, headers or gateway (#24, #67). The **preview push** that gets that preview is a plain push of the task branch, with no PR. Apart from **Blocked**, which pushes a branch as the task stops, it's the only push before step 4 (in a lanes run, before the lane ships, L3). Each time a builder report says `PREVIEW_E2E: needed`:
+1. **Skip** it, telling the builder to report `PREVIEW_E2E: skipped (<reason>)`, if any of these holds:
+   - `test -s ~/.config/nook/vercel-bypass` fails: the bypass secret isn't on this machine (owner action). Never read or print that file;
+   - `git diff --name-only origin/main...HEAD -- apps/api/drizzle` prints anything: every preview build migrates the shared Neon `dev` branch, and a migration a preview has applied can't be edited afterwards (docs/architecture.md, "Preview builds migrate the shared `dev` branch"), so a branch with a migration gets no preview push before review;
+   - `node scripts/preview-url.mjs <branch>` exits non-zero: the preview URL can't be predicted (its message says why, e.g. a resumed branch over 33 characters).
+
+   A skipped preview e2e isn't friction; say in the PR body what the deployed criteria rely on instead (QA, CI).
+2. Note `git rev-parse HEAD` as the **preview SHA**, then make the preview push: `git push -u origin HEAD`. Never `gh pr create` here.
+3. Wait for the `Vercel` status on the preview SHA, read-only, as 4b does: `gh api repos/{owner}/{repo}/commits/<preview SHA>/status --jq '.statuses[] | select(.context=="Vercel") | .state'`, every 30 s for up to 15 min. `failure` or `error`, or no `success` by 15 min → **Blocked**: the build log behind the status's `target_url` needs the owner's Vercel login.
+4. Send the builder (SendMessage) `PREVIEW: <the URL preview-url.mjs printed> SHA: <preview SHA>`. It runs `E2E_BASE_URL=<url> E2E_EXPECT_VERSION=<sha> VERCEL_AUTOMATION_BYPASS_SECRET="$(cat ~/.config/nook/vercel-bypass)" pnpm test:e2e` (builder.md, **Preview e2e**).
+5. Its report: `pass (<url> @ <sha>)` with the preview SHA → go on. `needed` again (it fixed a preview failure in a new commit) → repeat from item 1; the push is then a plain `git push`. Still not `pass` after the third preview push, or `fail` → **Blocked**. Each preview e2e failure goes in the friction log.
+
+Safety: the bypass secret is only ever passed inside the builder's command as `"$(cat ~/.config/nook/vercel-bypass)"`, never printed, logged, put in a brief or a report, or committed. The preview e2e never targets production: the #67 guard refuses production's host and `git-main` alias when the config loads (`e2eTarget`, `scripts/e2e-target.mjs`), and any deployment whose `/api/health` doesn't report `preview` before a board is created (`checkTargetEnvironment`, from `apps/web/e2e/remoteTarget.ts`); `preview-url.mjs` only ever prints a branch alias that passes `e2eTarget`. Nobody POSTs to production, and agents still never run `pnpm dev`, `pnpm start` or `pnpm db:migrate`. A preview e2e creates boards in the preview's database and spends its Redis quota, so only one runs at a time on the machine (L2).
 
 ### Open decisions
 **Never ask the owner mid-run**, whether the builder, QA, the reviewer or you meet the decision. Under `/loop` nobody is watching, and a question stalls the run. Sort each open product decision (the PRD, the ADRs and the issue don't settle it) as builder.md's **Open decisions** does:
@@ -72,7 +89,7 @@ Each round:
    - Add any `SHOULD-FIX` items you judge cheap and in scope.
    - When you send the first batch, tell the builder that a second batch may follow, and to commit and report once per batch.
    - If the second report arrives while the builder is still fixing, send it as soon as it arrives. Its findings join the same round.
-   - **Start the next round only when** both of this round's verifiers have reported (or only the reviewer, for non-UI tasks), **and** the builder has reported after receiving the last batch. Never run two rounds' verifiers at once.
+   - **Start the next round only when** both of this round's verifiers have reported (or only the reviewer, for non-UI tasks), **and** the builder has reported after receiving the last batch, **and** any `PREVIEW_E2E: needed` in that report has passed through step 2's **Preview e2e** (a fix that touches a deployed-build criterion, or a preview-only finding). Never run two rounds' verifiers at once.
 
    If SendMessage is unavailable or the builder is gone, launch a fresh `builder` with the issue, the branch, and the findings. Tell it the earlier work is already committed on the branch.
 
@@ -80,13 +97,13 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 
 ## 4. Ship
 - If QA listed screenshots, have the builder copy the ones worth keeping into `docs/screenshots/` and commit them (`docs(qa): … (#<n>)`). Give it the source path and target name for each.
-- `git push -u origin HEAD`.
+- `git push -u origin HEAD` (a plain push if a preview push already published the branch).
 - **File the decisions** once, from the builder's final report: for each `DECISIONS` item, `gh issue create --label factory,factory:triage[,area:<the issue's area>] --title "Decision: <title>" --body …`. First check for an issue with exactly that title, open or closed, so a resumed run doesn't file it twice: `gh issue list --label factory --state all --limit 500 --json number,title --jq '.[] | select(.title == "Decision: <title>") | .number'`. If it prints a number, use that issue instead of filing. The body gives the options, the trade-off, the default #<n> ships, and the cost to change it, and ends with `From #<n>.` Keep the numbers for the PR and the report (step 5). If a CI fix report later adds `DECISIONS` items, file the new ones the same way and add them to the PR body.
 - `gh pr create --title "<conventional title> (#<n>)" --body` with:
   - `Closes #<n>`
   - a summary
   - the builder report's full `CRITERIA` table (criterion → test → code path checked), in the wording of its `CRITERIA_SOURCE`, so the `n/a` rows can be audited. If the criteria came from a proposed-criteria comment, link it (`CRITERIA_SOURCE`)
-  - the gate results
+  - the gate results, including the preview e2e (`pass (<url> @ <sha>)`, or why it was `n/a` or `skipped`)
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
   - **Decisions:** one line per `DECISIONS` item: the default shipped and its "Decision:" issue (`#<k>`). Omit the section if there were none
@@ -123,6 +140,7 @@ Skip this step if the friction log is empty. Friction is any of these:
 - more than one review round
 - a QA `FAIL`
 - a gate sent back to the builder
+- a preview e2e failure (step 2)
 - a CI attempt beyond the first (a perf re-run counts)
 - a verifier report discarded or a builder relaunched
 - a **Blocked** run
@@ -150,7 +168,7 @@ In a lanes run, this runs per lane as each lane closes, and once more at the end
 Then stop. Under `/loop`, the next iteration picks up the next task with a fresh builder.
 
 ## Blocked
-1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
+1. If the branch has commits, push it (`git push -u origin HEAD`, which also works for a branch a preview push already published). Don't open a PR.
 2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far. If the builder's last report had `DECISIONS` and step 4 hasn't filed them yet, list them in this comment instead of filing them. If step 4 already filed them, link the filed "Decision:" issues.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
 4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.
@@ -163,7 +181,7 @@ Only when the run was started with `--lanes N` (N from 2 to 9; start with 2), op
 - **One lane, one of each:** an issue, a branch `t/<n>-<slug>`, a worktree at `.claude/lanes/<n>` (absolute path from the main checkout), a builder, and a status file `.claude/lanes/<n>.json`.
 - **Status file:** `{"issue", "branch", "worktree", "phase", "builder", "sha", "round", "ci_attempts", "pr", "started", "updated"}`. `phase` is one of `build`, `verify`, `ready-to-ship`, `shipping`, `merged`, `awaiting-human`, `blocked`, `parked`. Rewrite it at every change, so a crashed run can see where each lane stood.
 - **Friction log:** tag each item with its lane's issue, so L5 can reflect on one lane's friction.
-- **Log:** append one line per event to `.claude/lanes/lanes.log`: `<UTC ISO time> #<n> <event> <detail>`. Events: `run` (at the start, with no `#<n>`, as `run lanes=<N> cap=<k> triage=<count> …` followed by picked, overlapping and lost; see L1), `start` (resume or ready), `report` (builder report, SHA), `round <k>` (QA and review verdicts), `ci <attempt> pass|fail|rerun`, `update clean|conflict`, `merged <PR>`, `prod ok|broken`, `awaiting-human <PR>`, `blocked <reason>`, `reflect <rows>` (the tracker rows a lane's close added or bumped, L5), `digest triage=<count>` (a triage digest posted at a lane close, L5), `refill` (after a lane closes: held, picked, overlapping, waiting, lost, skipped-lost), `refill none: run cap reached (<which>)` or `refill failed <why>`, `held-refused <lane> <picker message>` (a held issue the refill's picker refused; see L5), `port-clash <details>` (any report that names a port another run held), `checkout <details>` (any damage to a checkout: unknown dirt, a worktree in the wrong state), `closed`. The trial is judged from this file (see `docs/factory.md`).
+- **Log:** append one line per event to `.claude/lanes/lanes.log`: `<UTC ISO time> #<n> <event> <detail>`. Events: `run` (at the start, with no `#<n>`, as `run lanes=<N> cap=<k> triage=<count> …` followed by picked, overlapping and lost; see L1), `start` (resume or ready), `report` (builder report, SHA), `preview <sha> pushed|pass|fail|skipped <reason>` (step 2's **Preview e2e**), `round <k>` (QA and review verdicts), `ci <attempt> pass|fail|rerun`, `update clean|conflict`, `merged <PR>`, `prod ok|broken`, `awaiting-human <PR>`, `blocked <reason>`, `reflect <rows>` (the tracker rows a lane's close added or bumped, L5), `digest triage=<count>` (a triage digest posted at a lane close, L5), `refill` (after a lane closes: held, picked, overlapping, waiting, lost, skipped-lost), `refill none: run cap reached (<which>)` or `refill failed <why>`, `held-refused <lane> <picker message>` (a held issue the refill's picker refused; see L5), `port-clash <details>` (any report that names a port another run held), `checkout <details>` (any damage to a checkout: unknown dirt, a worktree in the wrong state), `closed`. The trial is judged from this file (see `docs/factory.md`).
 
 ### L1. Pick
 Run step 0. Then run `./factory/next.sh --lanes N` instead of step 1's `./factory/next.sh`:
@@ -172,17 +190,17 @@ Run step 0. Then run `./factory/next.sh --lanes N` instead of step 1's `./factor
 
 ### L2. Open a lane
 For issue `<n>`, from the main checkout:
-- **Branch:** for `resume`, the existing `t/<n>-*` branch (`git branch -a --list '*t/<n>-*'`), or a new one if none exists; for `ready`, a new `t/<n>-<short-slug>`. New branches start at `main`.
+- **Branch:** for `resume`, the existing `t/<n>-*` branch (`git branch -a --list '*t/<n>-*'`), or a new one if none exists; for `ready`, a new `t/<n>-<short-slug>`, within 33 characters as in step 1. New branches start at `main`.
 - **Worktree:** if `.claude/lanes/<n>` already exists (a run that crashed), reuse it only if `git -C .claude/lanes/<n> branch --show-current` is this lane's branch, and tell the builder it may hold uncommitted work. If it's on another branch, stop and report it (`checkout` event). Otherwise `git worktree add .claude/lanes/<n> <branch>` (with `-b <branch> main` for a new one). Then `cd .claude/lanes/<n> && pnpm install --frozen-lockfile --prefer-offline`.
 - Write its status file (`phase: build`) and log `start`.
 - **Builder:** launch it as step 2, adding `WORKTREE: <absolute worktree path>`. Save its id in the status file.
 
-Lanes then run steps 2 and 3 side by side, each on its own: its builder's reports, its verifiers (pinned to its SHA, taken with `git -C <worktree> rev-parse --short HEAD`), and its findings, routed only to its own builder. Verifiers still get their own worktrees (`isolation: "worktree"`). Every lane's e2e has its own ports, build folder and service containers, since they follow the issue number (#80), and only one perf project runs at a time on the machine (the e2e harness's perf lock).
+Lanes then run steps 2 and 3 side by side, each on its own: its builder's reports, its verifiers (pinned to its SHA, taken with `git -C <worktree> rev-parse --short HEAD`), and its findings, routed only to its own builder. Verifiers still get their own worktrees (`isolation: "worktree"`). Every lane's e2e has its own ports, build folder and service containers, since they follow the issue number (#80), and only one perf project runs at a time on the machine (the e2e harness's perf lock). **One preview e2e at a time:** a lane's preview push (step 2's **Preview e2e**, from its worktree: `git -C <worktree> rev-parse HEAD`, `git -C <worktree> diff --name-only origin/main...HEAD -- apps/api/drizzle`, `git -C <worktree> push -u origin HEAD`) may happen while the lane builds, but send `PREVIEW:` to one builder at a time, and to the next only after that builder has reported: every run creates boards through the same IP, inside the API's per-IP creation limit. Log each step as `preview`. The lane's phase stays `build` or `verify`.
 
 ### L3. Ship one lane at a time
-A lane that passes step 3 joins the **ship queue** (`phase: ready-to-ship`), in the order lanes get there. Only the lane at the head of the queue ships. The other lanes keep building and verifying meanwhile, but none pushes a PR, merges or checks production until the head lane is done. To ship the head lane (`phase: shipping`):
+A lane that passes step 3 joins the **ship queue** (`phase: ready-to-ship`), in the order lanes get there. Only the lane at the head of the queue ships. The other lanes keep building and verifying meanwhile, but none opens a PR, merges or checks production until the head lane is done. Apart from **Blocked** and parking, which push a branch as its lane stops, the only push a lane makes before it reaches the head is a preview push (step 2's **Preview e2e**): a plain push of its branch, with no PR, that only gets Vercel to build a preview. It needs no rule of its own anywhere else: item 2 merges rather than rebases, and **Blocked**, parking and L5 push or keep a branch whether or not it was pushed before. To ship the head lane (`phase: shipping`):
 1. Screenshots as step 4: its builder commits them in its worktree.
-2. **Bring it up to date with `main`:** `git -C <worktree> fetch origin`, then `git -C <worktree> merge --no-edit origin/main`. Merge, never rebase: the branch may already be pushed (a resumed lane was pushed when it blocked or was parked), a merge needs no force push, and the PR is squash-merged anyway.
+2. **Bring it up to date with `main`:** `git -C <worktree> fetch origin`, then `git -C <worktree> merge --no-edit origin/main`. Merge, never rebase: the branch may already be pushed (a preview push, or a resumed lane pushed when it blocked or was parked), a merge needs no force push, and the PR is squash-merged anyway.
    - **Clean** (log `update clean`): go on. CI tests the merged branch.
    - **Conflict** (log `update conflict`): `git -C <worktree> merge --abort`, then send the builder: "merge origin/main into your branch, resolve the conflicts, run `pnpm check` and the affected e2e specs, commit and report". Then run one more round of step 3 on its new SHA, with the reviewer on the full diff (no BASE) and, for a UI or realtime lane, QA with `SCOPE: full`. It counts toward the lane's 3 rounds; if the lane has none left, it gets exactly one extra round for the conflict resolution. If that round doesn't pass, the lane is **Blocked**.
 3. Push, file the decisions and open the PR as step 4, from its worktree (`git -C <worktree> push -u origin HEAD`). Watch CI as step 4, logging each attempt.
