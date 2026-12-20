@@ -60,10 +60,13 @@ export default async function checkRemoteTarget(
     redirect: 'manual',
   });
   const cookie = bypassCookie(target, reply.status, reply.headers.getSetCookie());
-  // A fresh folder only this user can enter, whatever an earlier run left there.
+  // A fresh folder only this user can enter, whatever an earlier run left there. Neither
+  // step accepts what someone else may create in between (the folder, or a symlink in
+  // place of the file): `mkdir` without `recursive` and the `wx` flag both fail instead.
   await rm(stateDir, { recursive: true, force: true });
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await mkdir(stateDir, { mode: 0o700 });
   await writeFile(statePath, JSON.stringify({ cookies: cookie ? [cookie] : [], origins: [] }), {
+    flag: 'wx',
     mode: 0o600,
   });
   return () => rm(stateDir, { recursive: true, force: true });

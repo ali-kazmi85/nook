@@ -119,6 +119,12 @@ const localProjects: PlaywrightTestConfig['projects'] = [
  * (`e2e/remoteTarget.ts`, #166), for every browser context, and removes it at the end.
  */
 const bypassStatePath = `${local.resultsDir}-bypass/state.json`;
+const browserEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    (entry): entry is [string, string] =>
+      entry[0] !== 'VERCEL_AUTOMATION_BYPASS_SECRET' && entry[1] !== undefined,
+  ),
+);
 
 /**
  * A preview deployment (`E2E_BASE_URL`, `e2e/remote.ts`): the realtime suite and the
@@ -132,6 +138,8 @@ const remoteProjects: PlaywrightTestConfig['projects'] = [
     use: {
       ...devices['Desktop Chrome'],
       ...(sendsBypass ? { storageState: bypassStatePath } : {}),
+      // Browsers start without the bypass secret in their environment.
+      launchOptions: { env: browserEnv },
     },
     testMatch: [/(^|\/)realtime\.spec\.ts$/, deployableSpecs],
     workers: 1,

@@ -1,4 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +33,18 @@ let scratch: string | undefined;
  * setup's settled outcome (its teardown, undefined, or the error), the requests it made
  * and where its bypass cookie file goes.
  */
-async function runSetup(env: Record<string, string>, answers: Answer[], storageState?: unknown) {
+/**
+ * Someone else acting on the cookie folder between the setup's steps: right after it
+ * removes the folder, or right after it creates it (once each).
+ */
+type Interloper = { afterRm?: (dir: string) => void; afterMkdir?: (dir: string) => void };
+
+async function runSetup(
+  env: Record<string, string>,
+  answers: Answer[],
+  storageState?: unknown,
+  interloper: Interloper = {},
+) {
   vi.stubEnv('E2E_BASE_URL', preview);
   vi.stubEnv('NOOK_SMOKE', undefined);
   vi.stubEnv('VERCEL_AUTOMATION_BYPASS_SECRET', env.VERCEL_AUTOMATION_BYPASS_SECRET);
@@ -45,6 +66,24 @@ async function runSetup(env: Record<string, string>, answers: Answer[], storageS
   const config = {
     projects: [{ use: { storageState: storageState ?? statePath } }],
   } as unknown as SetupConfig;
+  vi.doMock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    const once = { ...interloper };
+    return {
+      ...actual,
+      rm: async (...args: Parameters<typeof actual.rm>) => {
+        await actual.rm(...args);
+        once.afterRm?.(String(args[0]));
+        delete once.afterRm;
+      },
+      mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+        const made = await actual.mkdir(...args);
+        once.afterMkdir?.(String(args[0]));
+        delete once.afterMkdir;
+        return made;
+      },
+    };
+  });
   vi.resetModules();
   const { default: checkRemoteTarget } = await import('../apps/web/e2e/remoteTarget');
   // Settles the promise either way, so a rejection before the assertion isn't unhandled.
@@ -72,6 +111,7 @@ const at = (version: string, environment = 'preview'): Health => ({
 
 describe('preview e2e global setup (remoteTarget.ts)', () => {
   afterEach(() => {
+    vi.doUnmock('node:fs/promises');
     if (scratch) rmSync(scratch, { recursive: true, force: true });
     scratch = undefined;
     vi.useRealTimers();
@@ -219,4 +259,41 @@ describe('preview e2e global setup (remoteTarget.ts)', () => {
       expect(requests).toHaveLength(1);
     },
   );
+
+  it('fails rather than use a cookie folder someone else creates after the removal', async () => {
+    let planted = '';
+    const { outcome, statePath } = await runSetup(
+      { VERCEL_AUTOMATION_BYPASS_SECRET: SECRET },
+      [at('abcdef0'), bypassReply(307, '_vercel_jwt=abc')],
+      undefined,
+      {
+        afterRm: (dir) => {
+          planted = dir;
+          mkdirSync(dir, { mode: 0o777 });
+        },
+      },
+    );
+    expect(await outcome).toMatchObject({ code: 'EEXIST' });
+    expect(planted).toBe(join(statePath, '..'));
+    expect(existsSync(statePath)).toBe(false);
+  });
+
+  it('fails rather than write through a symlink planted in place of the file', async () => {
+    let victim = '';
+    const { outcome, statePath } = await runSetup(
+      { VERCEL_AUTOMATION_BYPASS_SECRET: SECRET },
+      [at('abcdef0'), bypassReply(307, '_vercel_jwt=abc')],
+      undefined,
+      {
+        afterMkdir: (dir) => {
+          victim = join(dir, '..', 'victim.txt');
+          writeFileSync(victim, 'untouched');
+          symlinkSync(victim, join(dir, 'state.json'));
+        },
+      },
+    );
+    expect(await outcome).toMatchObject({ code: 'EEXIST' });
+    expect(lstatSync(statePath).isSymbolicLink()).toBe(true);
+    expect(readFileSync(victim, 'utf8')).toBe('untouched');
+  });
 });

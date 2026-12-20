@@ -224,6 +224,8 @@ describe('Playwright config: a preview run writes no secret to files (#166)', ()
     const [project] = config.projects ?? [];
     expect(project?.use?.extraHTTPHeaders).toBeUndefined();
     expect(project?.use?.storageState).toBe('/tmp/nook-e2e-builder-1-results-bypass/state.json');
+    expect(project?.use?.launchOptions?.env).toBeDefined();
+    expect(project?.use?.launchOptions?.env).not.toHaveProperty('VERCEL_AUTOMATION_BYPASS_SECRET');
     expect(JSON.stringify(config)).not.toContain('s3cret');
   });
 
