@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { createObject, deleteObjects, getObjectsMap, updateObject } from '@nook/shared';
-import { covers } from './merge';
+import { covers, mergeSkippingCorrupt } from './merge';
 
 const REMOTE = Symbol('remote');
 
@@ -109,9 +109,14 @@ type Op = 'create' | 'replace' | 'delete' | 'text-insert' | 'text-delete' | 'tex
 const OPS: Op[] = ['create', 'replace', 'delete', 'text-insert', 'text-delete', 'text-replace'];
 
 /**
- * A board edited by 1–3 clients that sync now and then, so edits between syncs are
- * concurrent (two clients can delete the same object or text). Returns every local
- * update in the order it was made: a causal order, like the rows of `board_updates`.
+ * A board edited by 1–3 clients (gc on, like the browser) through a server whose rows are
+ * `log`. An online client sends each local update as a row and pulls the server's state
+ * now and then, so edits between pulls are concurrent (two clients can delete the same
+ * object or text). An offline client sends nothing; on reconnect it sends one batched row,
+ * `encodeStateAsUpdate(doc, serverStateVector)`, which can hold GC structs (content it
+ * created and deleted while offline) and carries its whole delete set, other clients'
+ * deletions included, then pulls. `log` is in arrival order: a causal order, like the
+ * rows of `board_updates`.
  */
 function session(seed: number) {
   const { random, pick } = generator(seed);
@@ -120,18 +125,45 @@ function session(seed: number) {
     doc.clientID = 1 + i + 4 * seed;
     return doc;
   });
+  const online = docs.map(() => true);
   const log: Uint8Array[] = [];
-  for (const doc of docs) {
+  /** Indexes in `log` of reconnect rows. */
+  const reconnects: number[] = [];
+  const shapes = { reconnect: 0, gcStructs: 0, othersDeletions: 0 };
+  docs.forEach((doc, i) => {
     doc.on('update', (update: Uint8Array, origin: unknown) => {
-      if (origin !== REMOTE) log.push(update);
+      if (origin !== REMOTE && online[i]) log.push(update);
     });
-  }
+  });
+  const pull = (doc: Y.Doc) => {
+    const server = Y.mergeUpdates(log);
+    Y.applyUpdate(doc, Y.diffUpdate(server, Y.encodeStateVector(doc)), REMOTE);
+  };
   const ops = new Map<Op, number>();
-  for (let step = 0, steps = 6 + pick(9); step < steps; step++) {
-    const doc = docs[pick(docs.length)] as Y.Doc;
-    if (docs.length > 1 && random() < 0.25) {
-      const other = docs[pick(docs.length)] as Y.Doc;
-      Y.applyUpdate(other, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(other)), REMOTE);
+  for (let step = 0, steps = 10 + pick(13); step < steps; step++) {
+    const c = pick(docs.length);
+    const doc = docs[c] as Y.Doc;
+    const roll = random();
+    if (roll < 0.2) {
+      if (online[c]) {
+        online[c] = false;
+        continue;
+      }
+      const row = Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(Y.mergeUpdates(log)));
+      const { structs, ds } = Y.decodeUpdate(row);
+      shapes.reconnect += 1;
+      if (structs.some((struct) => struct instanceof Y.GC)) shapes.gcStructs += 1;
+      if ([...ds.clients.keys()].some((client) => client !== doc.clientID)) {
+        shapes.othersDeletions += 1;
+      }
+      reconnects.push(log.length);
+      log.push(row);
+      online[c] = true;
+      pull(doc);
+      continue;
+    }
+    if (roll < 0.35 && online[c]) {
+      pull(doc);
       continue;
     }
     const ids = [...getObjectsMap(doc).keys()];
@@ -170,7 +202,7 @@ function session(seed: number) {
     }
     ops.set(op, (ops.get(op) ?? 0) + 1);
   }
-  return { log, ops, random, pick };
+  return { log, reconnects, shapes, ops, random, pick };
 }
 
 /** A doc's state (state vector and delete set) after applying `update`. */
@@ -205,11 +237,13 @@ const deleteOnly = (update: Uint8Array) => Y.decodeUpdate(update).structs.length
 
 describe('covers over generated sessions (#211)', () => {
   it('agrees with the oracle for every pair of prefixes, merged in any order', () => {
-    const seen = { covered: 0, missing: 0, missingDeletesOnly: 0 };
+    const seen = { covered: 0, missing: 0, missingDeletesOnly: 0, missingReconnect: 0 };
+    const shapes = { reconnect: 0, gcStructs: 0, othersDeletions: 0 };
     const ops = new Map<Op, number>();
     for (let seed = 1; seed <= 150; seed++) {
-      const { log, ops: used, random } = session(seed);
+      const { log, reconnects, shapes: made, ops: used, random } = session(seed);
       used.forEach((n, op) => ops.set(op, (ops.get(op) ?? 0) + n));
+      for (const key of Object.keys(shapes) as (keyof typeof shapes)[]) shapes[key] += made[key];
       const prefix = (n: number) =>
         Y.mergeUpdates(log.slice(0, n).sort(() => (random() < 0.5 ? -1 : 1)));
       for (let i = 0; i <= log.length; i++) {
@@ -223,6 +257,7 @@ describe('covers over generated sessions (#211)', () => {
           if (covered) seen.covered += 1;
           else seen.missing += 1;
           if (!covered && log.slice(j, i).every(deleteOnly)) seen.missingDeletesOnly += 1;
+          if (!covered && reconnects.some((r) => j <= r && r < i)) seen.missingReconnect += 1;
         }
       }
     }
@@ -231,6 +266,48 @@ describe('covers over generated sessions (#211)', () => {
     // Prefixes whose missing rows hold deletions only: what the struct measures can't see.
     expect(seen.missingDeletesOnly).toBeGreaterThan(200);
     for (const op of OPS) expect(ops.get(op) ?? 0, op).toBeGreaterThan(100);
+    // Reconnect batches, with GC structs and other clients' deletions, are among the rows.
+    expect(shapes.reconnect).toBeGreaterThan(100);
+    expect(shapes.gcStructs).toBeGreaterThan(10);
+    expect(shapes.othersDeletions).toBeGreaterThan(10);
+    expect(seen.missingReconnect).toBeGreaterThan(1000);
+  }, 60_000);
+
+  it("every compaction's snapshot covers its previous generation plus the rows between", () => {
+    const seen = { checks: 0, staleMissing: 0, staleMissingDeletesOnly: 0 };
+    for (let seed = 1; seed <= 300; seed++) {
+      const { log, pick } = session(seed);
+      const rows = log.map((update, i) => ({ seq: i + 1, update }));
+      // Like repository.ts: a board's first snapshot has the empty update as its previous.
+      let previous = Y.mergeUpdates([]);
+      let previousUpto = 0;
+      let snapshot: Uint8Array | null = null;
+      let upto = 0;
+      for (let cut = 1 + pick(3); cut <= rows.length + 3; cut += 1 + pick(4)) {
+        const end = Math.min(cut, rows.length);
+        if (snapshot) {
+          const between = rows.slice(previousUpto, upto);
+          const expected = mergeSkippingCorrupt([previous], between)?.update as Uint8Array;
+          expect(covers(snapshot, expected), `seed ${seed}, compaction at ${end}`).toBe(true);
+          // The snapshot put back to its previous generation: trusted only if nothing is lost.
+          const stale = covers(previous, expected);
+          expect(stale, `seed ${seed}, stale at ${end}`).toBe(holds(previous, expected));
+          seen.checks += 1;
+          if (!stale) seen.staleMissing += 1;
+          if (!stale && between.every((r) => deleteOnly(r.update))) {
+            seen.staleMissingDeletesOnly += 1;
+          }
+        }
+        const next = mergeSkippingCorrupt(snapshot ? [snapshot] : [], rows.slice(upto, end));
+        previous = snapshot ?? previous;
+        previousUpto = upto;
+        snapshot = next?.update as Uint8Array;
+        upto = end;
+      }
+    }
+    expect(seen.checks).toBeGreaterThan(800);
+    expect(seen.staleMissing).toBeGreaterThan(500);
+    expect(seen.staleMissingDeletesOnly).toBeGreaterThan(30);
   }, 60_000);
 
   it('a merge that leaves out delete-only rows covers them only when another row deletes the same', () => {
@@ -253,8 +330,8 @@ describe('covers over generated sessions (#211)', () => {
     }
     expect(seen.lost).toBeGreaterThan(500);
     // Concurrent clients deleting the same object or text: dropping one copy loses nothing.
-    expect(seen.alsoDeletedElsewhere).toBeGreaterThan(10);
+    expect(seen.alsoDeletedElsewhere).toBeGreaterThan(100);
     // A dropped text deletion inside an object deleted later is still reported missing.
-    expect(seen.impliedByParent).toBeGreaterThan(40);
+    expect(seen.impliedByParent).toBeGreaterThan(25);
   }, 60_000);
 });
