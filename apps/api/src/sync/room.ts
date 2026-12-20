@@ -43,7 +43,7 @@ import { CorruptSnapshotError } from '../db/merge';
 import type { BoardState } from '../db/repository';
 import { UpdateInbox } from './inbox';
 import { SocketOutbox } from './outbox';
-import { catchUpFrames, syncStep2Frames } from './step2';
+import { catchUpFrames, reloadFrames, syncStep2Frames } from './step2';
 import { PresenceOwners, type PresenceSource } from './presence-owners';
 import type { BoardRef, BoardStore } from './store';
 
@@ -468,8 +468,13 @@ export class Room {
     reload
       .then(
         (fresh) => {
-          const missed = newIn(doc, Y.encodeStateAsUpdate(fresh, Y.encodeStateVector(doc)));
-          if (missed) this.broadcast(updateFrame(missed));
+          const stateVector = Y.encodeStateVector(doc);
+          const missed = newIn(doc, Y.encodeStateAsUpdate(fresh, stateVector));
+          if (!missed) return;
+          // In pieces under the message limit when large (#235), one after another in
+          // this turn, so nothing comes between them.
+          for (const frame of reloadFrames(fresh, stateVector, missed, this.logSplitFail))
+            this.broadcast(frame);
         },
         // `load` logs a failed load and closes the sockets.
         () => undefined,
