@@ -7,17 +7,19 @@
 //   - the digest refresh: post the triage digest again once the open `factory:triage` count
 //     has grown by DIGEST_GROWTH or more since the run's last `digest triage=<count>` line,
 //     or else since the `triage=<count>` on its `run` line;
-//   - the clean-start check: which PRs merged since the run started say in their body that
-//     a running coordinator can't pick them up (`Needs clean start: yes`), so it stops refilling.
+//   - the clean-start check: which PRs merged into the checkout's `main` since the run started
+//     (`main=<sha>` on its `run` line) a running coordinator can't pick up, so it stops refilling.
 // The current run starts at the last `run lanes=<N> …` line.
 //
 //   node factory/lane-close.mjs --log <lanes.log> --triage <count> [--now <ISO time>]
-//   node factory/lane-close.mjs --clean-start <prs.json | -> --since <ISO time>
-// The second reads `gh pr list --json number,mergedAt,body` output (`-` for stdin).
-// Each prints one JSON object. Exit codes: 0 done, 2 a usage error or input it can't trust:
-// a log with no `run lanes=` line, or a bad time or `checkpoint_lanes=` on the last one, or a
-// bad time on this run's last `checkpoint` line (never an earlier run's or checkpoint's line);
-// a PR list that isn't a full, well-formed `gh pr list` answer.
+//   node factory/lane-close.mjs --clean-start --log <lanes.log>
+// The second runs `git log` in the current directory (the main checkout) and `gh pr view`
+// (GET only) for each commit. Each prints one JSON object. Exit codes: 0 done, 2 a usage
+// error or input it can't trust: a log with no `run lanes=` line, or a bad time or
+// `checkpoint_lanes=` on the last one, or a bad time on this run's last `checkpoint` line
+// (never an earlier run's or checkpoint's line); for the clean-start check, also no `main=`
+// on the run line, a git or gh failure, or a commit it can't match to its merged PR.
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -27,12 +29,10 @@ export const CHECKPOINT_LANES = 6;
 export const CHECKPOINT_WALL_MIN = 240;
 /** Triage growth since the last digest that posts it again at a lane close. */
 export const DIGEST_GROWTH = 10;
-/** A PR list this long may have been cut short by `gh pr list --limit 1000`. */
-const PR_LIST_LIMIT = 1000;
 
 const USAGE = [
   'usage: lane-close.mjs --log <lanes.log> --triage <count> [--now <ISO time>]',
-  '       lane-close.mjs --clean-start <prs.json | -> --since <ISO time>',
+  '       lane-close.mjs --clean-start --log <lanes.log>',
 ].join('\n');
 const COUNT = /^(0|[1-9][0-9]{0,5})$/;
 const LANES = /^[1-9][0-9]?$/;
@@ -50,7 +50,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
  *   checkpoint: boolean, checkpoint_reason: string | null,
  *   triage: number, triage_base: number | null, digest: boolean
  * }} Verdict
- * @typedef {{ since: string, checked: number, clean_start: number[] }} CleanStart
+ * @typedef {{ run_main: string, checked: number, clean_start: number[] }} CleanStart
  */
 
 /** @param {string} raw @returns {Line | undefined} */
@@ -83,11 +83,10 @@ function duration(min) {
 }
 
 /**
- * @param {string} log the whole of lanes.log
- * @param {{ triage: number, now: Date }} at
- * @returns {Verdict}
+ * The current run: its `run lanes=` line, or throw rather than fall back to an earlier one.
+ * @param {string} log
  */
-export function laneClose(log, { triage, now }) {
+function currentRun(log) {
   const raw = log.split(/\r?\n/);
   // A line that parses starts a run only as a `run lanes=…` event (a checkpoint only as a
   // `checkpoint` event); one that doesn't (a bad time) is matched on its raw text, so it
@@ -99,7 +98,17 @@ export function laneClose(log, { triage, now }) {
   if (start === -1) throw new Error('no `run lanes=…` line in the log');
   const run = lines[start];
   const startedMs = timeOf(run, raw[start] ?? '', 'run');
-  const lanesText = field(run?.detail ?? '', 'checkpoint_lanes');
+  return { raw, lines, start, run: /** @type {Line} */ (run), startedMs };
+}
+
+/**
+ * @param {string} log the whole of lanes.log
+ * @param {{ triage: number, now: Date }} at
+ * @returns {Verdict}
+ */
+export function laneClose(log, { triage, now }) {
+  const { raw, lines, start, run, startedMs } = currentRun(log);
+  const lanesText = field(run.detail, 'checkpoint_lanes');
   if (lanesText !== undefined && !LANES.test(lanesText)) {
     throw new Error(`bad checkpoint_lanes on the run line: checkpoint_lanes=${lanesText} (want 1 to 99)`);
   }
@@ -143,13 +152,22 @@ export function laneClose(log, { triage, now }) {
   };
 }
 
+/** Step 4's factory paths, plus the run lock: a PR touching one needs a clean start unless its body says `no`. */
+const FACTORY_PATH = /^(\.claude\/|factory\/|\.github\/|CLAUDE\.md$|docs\/factory\.md$|scripts\/run-lock\.mjs$)/;
+const SHA = /^[0-9a-f]{7,40}$/;
+
 /**
- * Whether a PR body asks for a clean start: a line, outside code fences, reading
- * `Needs clean start: <value>` (any case; list, heading, quote or bold markers before it are
- * ignored). Any value but `no` counts, so a typo or an empty value errs towards draining.
+ * What a PR body says about a clean start: `yes`, `no`, or `null` with no marker line. A
+ * marker line, outside code fences, reads `Needs clean start: <value>` (any case), once
+ * backticks, `*`, `_` and HTML tags are dropped and list (`-`, `+`, `1.`, `1)`), heading and
+ * quote markers before it are stripped. Only a value whose first word is `no` means no, so a
+ * typo or an empty value errs towards draining, and a `yes` line anywhere wins.
  * @param {string} body
+ * @returns {'yes' | 'no' | null}
  */
-export function needsCleanStart(body) {
+export function cleanStartMarker(body) {
+  /** @type {'yes' | 'no' | null} */
+  let said = null;
   let fence = '';
   for (const line of body.split(/\r?\n/)) {
     const opener = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
@@ -163,52 +181,78 @@ export function needsCleanStart(body) {
       fence = opener;
       continue;
     }
-    const text = line.replace(/^[\s>#*+-]+/, '').replace(/\*/g, '');
+    const text = line
+      .replace(/<[^>]*>/g, '')
+      .replace(/[`*_]/g, '')
+      .replace(/^(?:[\s>#+-]|\d+[.)](?=\s))+/, '');
     const m = /^needs clean start\s*:\s*(.*)$/i.exec(text);
-    if (m && (m[1] ?? '').trim().toLowerCase() !== 'no') return true;
+    if (!m) continue;
+    const word = ((m[1] ?? '').trim().split(/\s+/)[0] ?? '').replace(/^\W+|\W+$/g, '');
+    if (word.toLowerCase() !== 'no') return 'yes';
+    said = 'no';
   }
-  return false;
+  return said;
+}
+
+/** The PR a squash or merge commit on `main` came from, by its subject. @param {string} subject */
+function prOf(subject) {
+  const m = /\(#([1-9][0-9]*)\)\s*$/.exec(subject) ?? /^Merge pull request #([1-9][0-9]*) /.exec(subject);
+  return m ? Number(m[1]) : undefined;
 }
 
 /**
- * The PRs merged at or after `since` whose body asks for a clean start.
- * @param {string} json `gh pr list --json number,mergedAt,body` output
- * @param {string} since ISO time
+ * The commits on `main` since this run started (`main=<sha>` on its `run` line), each with
+ * its PR and whether that PR needs a clean start: its body says so, or it touches a factory
+ * path and its body has no marker line. Throws on anything it can't vouch for, so the run
+ * drains: no `main=` on the run line, a git or gh failure, a commit that names no PR, or a PR
+ * that isn't the merged PR of that commit.
+ * @param {string} log the whole of lanes.log
+ * @param {{ git: (args: string[]) => string, gh: (args: string[]) => string }} run
  * @returns {CleanStart}
  */
-export function cleanStart(json, since) {
-  const sinceMs = Date.parse(since);
-  if (!ISO.test(since) || Number.isNaN(sinceMs)) throw new Error(`bad --since: ${since}`);
-  /** @type {unknown} */
-  let prs;
-  try {
-    prs = JSON.parse(json);
-  } catch {
-    throw new Error('the PR list is not JSON (did `gh pr list` fail?)');
+export function cleanStart(log, { git, gh }) {
+  const { run: line } = currentRun(log);
+  const main = field(line.detail, 'main');
+  if (main === undefined || !SHA.test(main)) {
+    throw new Error(`no main=<sha> on the run line (main=${main ?? ''})`);
   }
-  if (!Array.isArray(prs)) throw new Error('the PR list is not a JSON array');
-  if (prs.length >= PR_LIST_LIMIT) {
-    throw new Error(`the PR list has ${prs.length} entries, so it may be cut short`);
-  }
+  const out = git([
+    'log',
+    '--first-parent',
+    '--diff-merges=first-parent',
+    '--name-only',
+    '--format=%x00%H%x09%s',
+    `${main}..HEAD`,
+  ]);
+  const commits = out
+    .split('\0')
+    .slice(1)
+    .map((chunk) => {
+      const [head = '', ...files] = chunk.split('\n');
+      const tab = head.indexOf('\t');
+      return { sha: head.slice(0, tab), subject: head.slice(tab + 1), files: files.filter(Boolean) };
+    });
   const hits = [];
-  let checked = 0;
-  for (const pr of prs) {
-    const { number, mergedAt, body } = /** @type {Record<string, unknown>} */ (pr ?? {});
-    const mergedMs = typeof mergedAt === 'string' ? Date.parse(mergedAt) : NaN;
-    if (
-      typeof number !== 'number' ||
-      !Number.isInteger(number) ||
-      number < 1 ||
-      Number.isNaN(mergedMs) ||
-      !(typeof body === 'string' || body === null)
-    ) {
-      throw new Error(`not a merged PR with number, mergedAt and body: ${JSON.stringify(pr)}`);
+  for (const { sha, subject, files } of commits) {
+    const number = prOf(subject);
+    if (number === undefined) throw new Error(`commit ${sha.slice(0, 7)} names no PR: ${subject}`);
+    /** @type {unknown} */
+    let pr;
+    try {
+      pr = JSON.parse(gh(['pr', 'view', String(number), '--json', 'number,state,body,mergeCommit']));
+    } catch (error) {
+      throw new Error(`PR #${number}: ${/** @type {Error} */ (error).message}`, { cause: error });
     }
-    if (mergedMs < sinceMs) continue;
-    checked += 1;
-    if (needsCleanStart(body ?? '')) hits.push(number);
+    const { number: n, state, body, mergeCommit } = /** @type {Record<string, any>} */ (pr ?? {});
+    if (n !== number || state !== 'MERGED' || mergeCommit?.oid !== sha || typeof body !== 'string') {
+      throw new Error(`PR #${number} is not the merged PR of commit ${sha.slice(0, 7)}`);
+    }
+    const said = cleanStartMarker(body);
+    if (said === 'yes' || (said === null && files.some((f) => FACTORY_PATH.test(f)))) {
+      hits.push(number);
+    }
   }
-  return { since, checked, clean_start: hits.sort((a, b) => a - b) };
+  return { run_main: main, checked: commits.length, clean_start: hits.sort((a, b) => a - b) };
 }
 
 /** @param {string[]} args @param {string[]} allowed @returns {Record<string, string> | undefined} */
@@ -229,12 +273,13 @@ export function cli(args) {
   const usage = { code: 2, out: USAGE };
   try {
     if (args.includes('--clean-start')) {
-      const opts = options(args, ['--clean-start', '--since']);
-      const file = opts?.['--clean-start'];
-      const since = opts?.['--since'];
-      if (!file || since === undefined || !ISO.test(since)) return usage;
-      const json = readFileSync(file === '-' ? 0 : file, 'utf8');
-      return { code: 0, out: JSON.stringify(cleanStart(json, since)) };
+      const [flag, logFlag, file, ...rest] = args;
+      if (flag !== '--clean-start' || logFlag !== '--log' || !file || rest.length > 0) return usage;
+      /** @param {string} cmd @returns {(args: string[]) => string} */
+      const runner = (cmd) => (a) =>
+        execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const verdict = cleanStart(readFileSync(file, 'utf8'), { git: runner('git'), gh: runner('gh') });
+      return { code: 0, out: JSON.stringify(verdict) };
     }
     const opts = options(args, ['--log', '--triage', '--now']);
     if (opts === undefined) return usage;

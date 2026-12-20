@@ -1,15 +1,16 @@
-import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+
+import { execFile, execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   CHECKPOINT_LANES,
   CHECKPOINT_WALL_MIN,
   DIGEST_GROWTH,
   cleanStart,
+  cleanStartMarker,
   laneClose,
-  needsCleanStart,
 } from './lane-close.mjs';
 
 // factory/lane-close.mjs (#277, #305): the checkpoint, the digest refresh and the clean-start
@@ -401,96 +402,180 @@ describe('generated logs', () => {
   });
 });
 
-describe('needs clean start', () => {
+describe('clean-start marker', () => {
   it.each([
-    ['Needs clean start: yes', true],
-    ['needs clean start: YES', true],
-    ['Needs clean start:yes', true],
-    ['Needs clean start : yes  ', true],
-    ['**Needs clean start:** yes', true],
-    ['- Needs clean start: yes', true],
-    ['* Needs clean start: yes', true],
-    ['+ Needs clean start: yes', true],
-    ['## Needs clean start: yes', true],
-    ['> Needs clean start: yes', true],
-    ['Closes #1\r\n\r\nNeeds clean start: yes\r\n', true],
-    ['Needs clean start: yse', true],
-    ['Needs clean start:', true],
-    ['Needs clean start: maybe', true],
-    ['Needs clean start: no', false],
-    ['Needs clean start: NO ', false],
-    ['**Needs clean start:** no', false],
-    ['', false],
-    ['Closes #1\n\nA summary.', false],
-    ['A PR says Needs clean start: yes in its body.', false],
-    ['`Needs clean start: yes`', false],
-    ['```\nNeeds clean start: yes\n```', false],
-    ['~~~md\nNeeds clean start: yes\n~~~', false],
-    ['````\n```\nNeeds clean start: yes\n```\n````', false],
-    ['```\nunclosed fence\nNeeds clean start: yes', false],
-    ['```\ncode\n```\nNeeds clean start: yes', true],
-    ['Needs clean start: no\nNeeds clean start: yes', true],
-    ['Needs a clean start: yes', false],
+    ['Needs clean start: yes', 'yes'],
+    ['needs clean start: YES', 'yes'],
+    ['Needs clean start:yes', 'yes'],
+    ['Needs clean start : yes  ', 'yes'],
+    ['**Needs clean start:** yes', 'yes'],
+    ['- Needs clean start: yes', 'yes'],
+    ['* Needs clean start: yes', 'yes'],
+    ['+ Needs clean start: yes', 'yes'],
+    ['## Needs clean start: yes', 'yes'],
+    ['> Needs clean start: yes', 'yes'],
+    ['Closes #1\r\n\r\nNeeds clean start: yes\r\n', 'yes'],
+    // Review probes (#305 round 1): explicit yeses that must not read as no.
+    ['`Needs clean start: yes`', 'yes'],
+    ['- `Needs clean start: yes`', 'yes'],
+    ['1. Needs clean start: yes', 'yes'],
+    ['1) Needs clean start: yes', 'yes'],
+    ['_Needs clean start:_ yes', 'yes'],
+    ['__Needs clean start:__ yes', 'yes'],
+    ['<b>Needs clean start:</b> yes', 'yes'],
+    ['Needs clean start: **yes**', 'yes'],
+    ['Needs clean start: yse', 'yes'],
+    ['Needs clean start:', 'yes'],
+    ['Needs clean start: maybe', 'yes'],
+    ['Needs clean start: not sure', 'yes'],
+    ['Needs clean start: nope', 'yes'],
+    ['Needs clean start: no\nNeeds clean start: yes', 'yes'],
+    ['```\ncode\n```\nNeeds clean start: yes', 'yes'],
+    ['Needs clean start: no', 'no'],
+    ['Needs clean start: NO ', 'no'],
+    ['**Needs clean start:** no', 'no'],
+    ['Needs clean start: no (wording only)', 'no'],
+    ['Needs clean start: `no`', 'no'],
+    ['Needs clean start: No.', 'no'],
+    ['Needs clean start: _no_', 'no'],
+    ['2. `Needs clean start: no`', 'no'],
+    ['', null],
+    ['Closes #1\n\nA summary.', null],
+    ['A PR says Needs clean start: yes in its body.', null],
+    ['A PR says `Needs clean start: yes` in its body.', null],
+    ['Needs a clean start: yes', null],
+    ['<!-- Needs clean start: yes -->', null],
+    ['```\nNeeds clean start: yes\n```', null],
+    ['~~~md\nNeeds clean start: yes\n~~~', null],
+    ['````\n```\nNeeds clean start: yes\n```\n````', null],
+    ['```\nunclosed fence\nNeeds clean start: yes', null],
   ])('%j → %s', (body, want) => {
-    expect(needsCleanStart(body)).toBe(want);
+    expect(cleanStartMarker(body)).toBe(want);
   });
 });
 
 describe('clean-start check', () => {
-  const since = '2026-12-20T06:26:07Z';
-  const pr = (number: number, mergedAt: string, body: string | null) => ({
-    number,
-    mergedAt,
-    body,
+  const MAIN = 'aaaaaaa';
+  const log = (extra = ` main=${MAIN}`) => [runLine(0, extra), closed(1, 3)].join('\n');
+  type Commit = { sha: string; subject: string; files: string[] };
+  const gitOut = (commits: Commit[]) =>
+    commits.map((c) => `\0${c.sha}\t${c.subject}\n\n${c.files.join('\n')}\n`).join('');
+  const sha = (n: number) => String(n).padStart(40, 'b');
+  const merged = (n: number, body: string | null, over: object = {}) =>
+    JSON.stringify({ number: n, state: 'MERGED', body, mergeCommit: { oid: sha(n) }, ...over });
+  const check = (
+    commits: Commit[],
+    prs: Record<number, string>,
+    text = log(),
+  ): { result: ReturnType<typeof cleanStart>; calls: string[][] } => {
+    const calls: string[][] = [];
+    const result = cleanStart(text, {
+      git: (args) => {
+        calls.push(['git', ...args]);
+        return gitOut(commits);
+      },
+      gh: (args) => {
+        calls.push(['gh', ...args]);
+        const body = prs[Number(args[2])];
+        if (body === undefined) throw new Error('no pull requests found');
+        return body;
+      },
+    });
+    return { result, calls };
+  };
+  const c = (n: number, files: string[], subject = `feat: thing (#${n - 100}) (#${n})`) => ({
+    sha: sha(n),
+    subject,
+    files,
   });
 
-  it('lists the PRs merged since the run started that ask for a clean start', () => {
-    const prs = [
-      pr(320, '2026-12-20T09:00:00Z', 'Closes #305\n\nNeeds clean start: yes'),
-      pr(311, '2026-12-20T08:00:00Z', 'Closes #297\n\nNeeds clean start: no'),
-      pr(312, '2026-12-20T06:26:07Z', 'Needs clean start: yes'),
-      pr(307, '2026-12-20T06:22:31Z', 'Needs clean start: yes'),
-      pr(313, '2026-12-20T07:00:00Z', null),
-    ];
-    expect(cleanStart(JSON.stringify(prs), since)).toEqual({
-      since,
-      checked: 4,
-      clean_start: [312, 320],
-    });
-    expect(cleanStart('[]', since)).toEqual({ since, checked: 0, clean_start: [] });
+  it('checks every commit on main since the run line, one GET per PR', () => {
+    const { result, calls } = check(
+      [c(320, ['factory/lane-close.mjs']), c(321, ['apps/web/a.ts'])],
+      { 320: merged(320, 'Needs clean start: yes'), 321: merged(321, 'Closes #221') },
+    );
+    expect(result).toEqual({ run_main: MAIN, checked: 2, clean_start: [320] });
+    expect(calls[0]).toEqual([
+      'git',
+      'log',
+      '--first-parent',
+      '--diff-merges=first-parent',
+      '--name-only',
+      '--format=%x00%H%x09%s',
+      `${MAIN}..HEAD`,
+    ]);
+    expect(calls.slice(1)).toEqual([
+      ['gh', 'pr', 'view', '320', '--json', 'number,state,body,mergeCommit'],
+      ['gh', 'pr', 'view', '321', '--json', 'number,state,body,mergeCommit'],
+    ]);
+  });
+
+  it('with no commits since the run line, checks nothing and asks gh nothing', () => {
+    expect(check([], {})).toEqual({ result: { run_main: MAIN, checked: 0, clean_start: [] }, calls: [expect.any(Array)] });
   });
 
   it.each([
-    ['', /not JSON/],
-    ['gh: error', /not JSON/],
-    ['{"number":1}', /not a JSON array/],
-    ['[1]', /not a merged PR/],
-    ['[null]', /not a merged PR/],
-    ['[{"mergedAt":"2026-12-20T07:00:00Z","body":""}]', /not a merged PR/],
-    ['[{"number":"1","mergedAt":"2026-12-20T07:00:00Z","body":""}]', /not a merged PR/],
-    ['[{"number":1.5,"mergedAt":"2026-12-20T07:00:00Z","body":""}]', /not a merged PR/],
-    ['[{"number":0,"mergedAt":"2026-12-20T07:00:00Z","body":""}]', /not a merged PR/],
-    ['[{"number":1,"body":""}]', /not a merged PR/],
-    ['[{"number":1,"mergedAt":null,"body":""}]', /not a merged PR/],
-    ['[{"number":1,"mergedAt":"soon","body":""}]', /not a merged PR/],
-    ['[{"number":1,"mergedAt":"2026-12-20T07:00:00Z"}]', /not a merged PR/],
-    ['[{"number":1,"mergedAt":"2026-12-20T07:00:00Z","body":7}]', /not a merged PR/],
-  ])('refuses %j, so the run drains', (json, error) => {
-    expect(() => cleanStart(json, since)).toThrow(error);
+    [['factory/next.sh'], null, true],
+    [['.claude/skills/next-task/SKILL.md'], null, true],
+    [['.github/workflows/ci.yml'], null, true],
+    [['CLAUDE.md'], null, true],
+    [['docs/factory.md'], null, true],
+    [['scripts/run-lock.mjs'], null, true],
+    [['apps/web/x.ts', 'factory/pick.jq'], 'Closes #1', true],
+    [['factory/next.sh'], 'Needs clean start: no', false],
+    [['factory/next.sh'], 'Needs clean start: yes', true],
+    [['apps/web/x.ts'], null, false],
+    [['apps/web/x.ts'], 'Needs clean start: yes', true],
+    [['docs/factory.md.bak', 'xfactory/a', 'docs/architecture.md', 'scripts/other.mjs'], '', false],
+    [[], 'Closes #1', false],
+  ])('files %j, body %j: clean start %s', (files, body, want) => {
+    const { result } = check([c(330, files)], { 330: merged(330, body ?? 'Closes #230') });
+    expect(result.clean_start).toEqual(want ? [330] : []);
   });
 
-  it('refuses a list that may have been cut short at 1000', () => {
-    const prs = Array.from({ length: 1000 }, (_, i) => pr(i + 1, '2026-12-20T07:00:00Z', ''));
-    expect(() => cleanStart(JSON.stringify(prs), since)).toThrow(/may be cut short/);
-    expect(cleanStart(JSON.stringify(prs.slice(1)), since).checked).toBe(999);
+  it('reads the PR from a merge commit subject too', () => {
+    let clean: number[] = [];
+    expect(() => {
+      clean = check([c(340, ['apps/a.ts'], 'Merge pull request #340 from x/y')], {
+        340: merged(340, 'Needs clean start: yes'),
+      }).result.clean_start;
+    }).not.toThrow();
+    expect(clean).toEqual([340]);
   });
 
-  it.each(['', 'yesterday', '2026-13-45T10:00:00Z', '2026-12-20T06:26:07+00:00'])(
-    'refuses --since %j',
-    (bad) => {
-      expect(() => cleanStart('[]', bad)).toThrow(/bad --since/);
-    },
-  );
+  it.each([
+    ['no main= on the run line', [], {}, log(''), /no main=<sha> on the run line/],
+    ['a bad main=', [], {}, log(' main=HEAD~1'), /no main=<sha>/],
+    ['a short main=', [], {}, log(' main=abc'), /no main=<sha>/],
+    ['a bad run line', [], {}, `yesterday run lanes=2 main=${MAIN}`, /bad time on the run line/],
+    ['a commit with no PR', [c(350, ['a'], 'chore: direct push')], {}, log(), /names no PR/],
+    ['a PR gh can’t find (search lag, or an issue number)', [c(351, ['a'])], {}, log(), /PR #351: no pull requests found/],
+    ['gh printing no JSON', [c(352, ['a'])], { 352: '' }, log(), /PR #352/],
+    ['another PR number', [c(353, ['a'])], { 353: merged(353, '', { number: 354 }) }, log(), /not the merged PR/],
+    ['an open PR', [c(355, ['a'])], { 355: merged(355, '', { state: 'OPEN' }) }, log(), /not the merged PR/],
+    ['another merge commit', [c(356, ['a'])], { 356: merged(356, '', { mergeCommit: { oid: 'c'.repeat(40) } }) }, log(), /not the merged PR/],
+    ['no merge commit', [c(357, ['a'])], { 357: merged(357, '', { mergeCommit: null }) }, log(), /not the merged PR/],
+    ['a body that isn’t text', [c(358, ['a'])], { 358: merged(358, null) }, log(), /not the merged PR/],
+    ['JSON null', [c(359, ['a'])], { 359: 'null' }, log(), /not the merged PR/],
+  ])('refuses %s, so the run drains', (_name, commits, prs, text, error) => {
+    expect(() => check(commits as Commit[], prs as Record<number, string>, text as string)).toThrow(error);
+  });
+
+  it('refuses when git fails', () => {
+    expect(() =>
+      cleanStart(log(), {
+        git: () => {
+          throw new Error('fatal: bad revision');
+        },
+        gh: () => '',
+      }),
+    ).toThrow(/bad revision/);
+  });
+
+  it('never reads an earlier run’s main=', () => {
+    const text = [runLine(-100, ' main=bbbbbbb'), closed(-50, 1), runLine(0), closed(1, 2)].join('\n');
+    expect(() => check([], {}, text)).toThrow(/no main=<sha>/);
+  });
 });
 
 describe('cli', () => {
@@ -499,18 +584,50 @@ describe('cli', () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const log = join(dir, "lanes 'q'.log");
   writeFileSync(log, [runLine(0, ' triage=5'), closed(1, 3)].join('\n'));
-  const prs = join(dir, 'prs "x".json');
-  writeFileSync(
-    prs,
-    JSON.stringify([{ number: 9, mergedAt: at(5), body: 'Needs clean start: yes' }]),
-  );
-  const run = (args: string[], input?: string) =>
+  const run = (args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
     new Promise<{ code: number; out: string; err: string }>((done) => {
-      const child = execFile('node', [cli, ...args], (error, out, err) =>
+      execFile('node', [cli, ...args], opts, (error, out, err) =>
         done({ code: error ? Number(error.code) : 0, out, err }),
       );
-      child.stdin?.end(input ?? '');
     });
+
+  // A real git repo for `main`, and a `gh` on PATH that serves `pr view` from files.
+  const repo = join(dir, 'main checkout');
+  const fake = join(dir, 'gh prs');
+  const bin = join(dir, 'bin');
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+      encoding: 'utf8',
+    }).trim();
+  const commit = (subject: string, file: string) => {
+    mkdirSync(join(repo, dirname(file)), { recursive: true });
+    writeFileSync(join(repo, file), subject);
+    git('add', '-A');
+    git('commit', '-q', '-m', subject);
+    return git('rev-parse', 'HEAD');
+  };
+  mkdirSync(repo);
+  mkdirSync(fake);
+  mkdirSync(bin);
+  git('init', '-q', '-b', 'main');
+  const base = commit('chore: start (#400)', 'README.md');
+  const shaA = commit('feat(factory): a (#301) (#401)', 'factory/x.mjs');
+  const shaB = commit('fix(web): b (#302) (#402)', 'apps/web/y.ts');
+  const pr = (n: number, oid: string, body: string) =>
+    writeFileSync(
+      join(fake, `pr-${n}.json`),
+      JSON.stringify({ number: n, state: 'MERGED', body, mergeCommit: { oid } }),
+    );
+  pr(401, shaA, 'Closes #301');
+  pr(402, shaB, 'Closes #302');
+  writeFileSync(
+    join(bin, 'gh'),
+    '#!/bin/sh\nf="$FAKE_GH/pr-$3.json"\nif [ "$1 $2" = "pr view" ] && [ -f "$f" ]; then cat "$f"; else echo "no pull requests found" >&2; exit 1; fi\n',
+  );
+  chmodSync(join(bin, 'gh'), 0o755);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, FAKE_GH: fake };
+  const runLog = join(dir, 'run "main".log');
+  writeFileSync(runLog, [runLine(0, ` main=${base.slice(0, 7)}`), closed(1, 3)].join('\n'));
 
   it('prints the verdict as JSON', async () => {
     const res = await run(['--log', log, '--triage', '15', '--now', at(30)]);
@@ -536,22 +653,29 @@ describe('cli', () => {
     expect(JSON.parse(res.out).elapsed_min).toBeGreaterThan(0);
   });
 
-  it('checks a PR list from a file or stdin, since the run started', async () => {
-    const since = '2026-12-19T10:00:00.000Z';
-    const fromFile = await run(['--clean-start', prs, '--since', since]);
-    expect(fromFile.code).toBe(0);
-    expect(JSON.parse(fromFile.out)).toEqual({ since, checked: 1, clean_start: [9] });
-    const fromStdin = await run(['--since', since, '--clean-start', '-'], '[]');
-    expect(JSON.parse(fromStdin.out)).toEqual({ since, checked: 0, clean_start: [] });
+  it('checks the commits on main since the run line with git and gh', async () => {
+    const res = await run(['--clean-start', '--log', runLog], { cwd: repo, env });
+    expect(res.err).toBe('');
+    expect(JSON.parse(res.out)).toEqual({
+      run_main: base.slice(0, 7),
+      checked: 2,
+      clean_start: [401],
+    });
   });
 
-  it('fails the clean-start check on empty stdin (a `gh` that failed in the pipe)', async () => {
-    const res = await run(['--clean-start', '-', '--since', at(0)], '');
-    expect(res.code).toBe(2);
-    expect(res.err).toMatch(/^lane-close: the PR list is not JSON/);
-    const missing = await run(['--clean-start', join(dir, 'nope.json'), '--since', at(0)]);
-    expect(missing.code).toBe(2);
-    expect(missing.err).toMatch(/^lane-close: ENOENT/);
+  it('fails the clean-start check when gh or git fails, or the log is missing', async () => {
+    const noGh = await run(['--clean-start', '--log', runLog], {
+      cwd: repo,
+      env: { ...env, FAKE_GH: join(dir, 'nowhere') },
+    });
+    expect(noGh.code).toBe(2);
+    expect(noGh.err).toMatch(/^lane-close: PR #402: .*no pull requests found/s);
+    const noRepo = await run(['--clean-start', '--log', runLog], { cwd: fake, env });
+    expect(noRepo.code).toBe(2);
+    expect(noRepo.err).toMatch(/^lane-close: Command failed: git log/);
+    const noLog = await run(['--clean-start', '--log', join(dir, 'nope.log')], { cwd: repo, env });
+    expect(noLog.code).toBe(2);
+    expect(noLog.err).toMatch(/^lane-close: ENOENT/);
   });
 
   it.each([
@@ -570,12 +694,14 @@ describe('cli', () => {
     [['--log', log, '--triage', '1', '--checkpoint-lanes', '3']],
     [['--log', log, '--triage', '1', '--now', 'yesterday']],
     [['--log', log, '--triage', '1', '--now', '2026-12-19T10:00:00+01:00']],
-    [['--clean-start', prs]],
-    [['--clean-start', '', '--since', at(0)]],
-    [['--clean-start', prs, '--since', 'yesterday']],
-    [['--clean-start', prs, '--since', at(0), '--log', log]],
-    [['--clean-start', prs, '--clean-start', prs, '--since', at(0)]],
-    [['--log', log, '--triage', '1', '--clean-start', prs]],
+    [['--clean-start']],
+    [['--clean-start', '--log']],
+    [['--clean-start', '--log', '']],
+    [['--log', log, '--clean-start']],
+    [['--clean-start', log]],
+    [['--clean-start', '--log', log, '--triage', '1']],
+    [['--clean-start', '--since', at(0)]],
+    [['--log', log, '--triage', '1', '--clean-start', '--log', log]],
   ])('refuses %j', async (args) => {
     const res = await run(args);
     expect(res.code).toBe(2);
