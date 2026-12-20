@@ -1,7 +1,7 @@
 // Files one "Decision:" triage issue for a run's DECISIONS item (#201), unless an issue
 // with that title already exists, open or closed. The title and body arrive on stdin, so
 // the coordinator writes them in a quoted heredoc and never shell-quotes them: quotes,
-// backslashes, `$(…)` and unicode in a title reach GitHub unchanged.
+// backslashes, `$(\u2026)` and unicode in a title reach GitHub unchanged.
 //
 //   node factory/decision-issue.mjs [--area <area>] <<'END_DECISION'
 //   Decision: <title>
@@ -9,7 +9,7 @@
 //   From #<n>.
 //   END_DECISION
 //
-// Prints one JSON object: `{"action":"existing"|"filed","number":<k>,"title":…}`, plus
+// Prints one JSON object: `{"action":"existing"|"filed","number":<k>,"title":\u2026}`, plus
 // `"matched"` (the existing issue's title) when it differs from ours only in case,
 // whitespace, quote or dash style or unicode form.
 // It errs toward never filing a duplicate: an exact or near title match is used, never
@@ -67,9 +67,9 @@ export function parseInput(text) {
 export function fold(title) {
   return title
     .normalize('NFKC')
-    .replace(/[‘’‚‛′´`]/g, "'")
-    .replace(/[“”„‟″]/g, '"')
-    .replace(/[‐-―−]/g, '-')
+    .replace(/[\u2018\u2019\u201a\u201b\u2032\u00b4`]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
