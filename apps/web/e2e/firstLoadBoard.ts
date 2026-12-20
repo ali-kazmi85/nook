@@ -160,8 +160,17 @@ export async function throttle(
  * frame and in order, as a slow connection delivers them: a frame arrives only once its
  * bytes would have, and frames behind it wait. For WebKit, which Playwright can't
  * throttle through CDP. Pages' frames go to the gateway unpaced.
+ *
+ * Returns a switch that stalls the link (true) and lets it go again (false): while
+ * stalled, nothing more reaches the page on any board socket, heartbeat replies
+ * included, as on a connection gone dead with the socket still open.
  */
-export async function pacedLink(context: BrowserContext, mbps: number): Promise<void> {
+export async function pacedLink(
+  context: BrowserContext,
+  mbps: number,
+): Promise<(stalled: boolean) => void> {
+  let gate = Promise.resolve();
+  let release: () => void = () => undefined;
   await context.routeWebSocket(/\/api\/sync\//, (page) => {
     const server = page.connectToServer();
     let tail = Promise.resolve();
@@ -169,11 +178,29 @@ export async function pacedLink(context: BrowserContext, mbps: number): Promise<
       const bytes = typeof message === 'string' ? message.length : message.byteLength;
       const ms = (bytes * 8 * 1000) / (mbps * MB);
       tail = tail
+        .then(() => gate)
         .then(() => new Promise((resolve) => setTimeout(resolve, ms)))
         .then(() => page.send(message))
         .catch(() => undefined);
     });
   });
+  return (stalled) => {
+    release();
+    if (stalled) {
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+    }
+  };
+}
+
+/**
+ * While the download is under way the top bar says Syncing (#242), and from then on
+ * only Live: never Reconnecting or Offline while pieces are arriving.
+ */
+export async function expectSyncingUntilLive(page: Page) {
+  const log = await statusLog(page);
+  expect(log.slice(log.indexOf('syncing'))).toEqual(['syncing', 'live']);
 }
 
 /**
