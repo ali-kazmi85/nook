@@ -9,6 +9,7 @@ import { appendUpdate, compact, createBoardIfAbsent, loadBoardState } from './re
 import { boardSnapshots, boardUpdates } from './schema';
 import { testDatabaseUrl } from './test-database';
 import { addNote, noteTexts } from '../test/board';
+import { deleteObjects, getObjectsMap } from '@nook/shared';
 
 const databaseUrl = testDatabaseUrl();
 const pgQuery = pg.Client.prototype.query;
@@ -57,7 +58,20 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
     const notes = async (prefix: string, n: number) => {
       for (let i = 0; i < n; i++) await note(`${prefix}${i}`);
     };
-    return { id: board.id, doc, note, notes };
+    /** Deletes the notes whose text starts with `prefix`, one row each; returns their seqs. */
+    const remove = async (prefix: string) => {
+      const ids = [...getObjectsMap(doc)]
+        .filter(([, map]) => String(map.get('text')).startsWith(prefix))
+        .map(([id]) => id);
+      const seqs: number[] = [];
+      for (const id of ids) {
+        const before = Y.encodeStateVector(doc);
+        deleteObjects(doc, [id]);
+        seqs.push(await appendUpdate(handle.db, board.id, Y.encodeStateAsUpdate(doc, before)));
+      }
+      return seqs;
+    };
+    return { id: board.id, doc, note, notes, remove };
   }
 
   async function snapshotOf(boardId: string) {
@@ -217,6 +231,38 @@ describe.skipIf(!databaseUrl)('corrupt snapshot recovery (#143, Postgres)', () =
       expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
     });
   }
+
+  it('a stale snapshot whose missing rows hold deletions only is rebuilt, and the deletions survive (#211)', async () => {
+    const b = await board();
+    await b.notes('keep', 2);
+    await b.notes('gone', 2);
+    await compact(handle.db, b.id);
+    const gen1 = (await snapshotOf(b.id)) as typeof boardSnapshots.$inferSelect;
+    const deletions = await b.remove('gone');
+    expect(deletions).toHaveLength(2);
+    for (const { seq, update } of await rowsOf(b.id)) {
+      if (deletions.includes(seq)) expect(Y.decodeUpdate(update).structs).toHaveLength(0);
+    }
+    await compact(handle.db, b.id);
+    const gen2 = (await snapshotOf(b.id)) as typeof boardSnapshots.$inferSelect;
+    expect(gen2.previousUptoSeq).toBe(gen1.uptoSeq);
+    // Back to the older generation: what the snapshot lacks is the delete-only rows.
+    await setSnapshot(b.id, { state: gen1.state });
+    await b.note('tail');
+
+    expect((await compact(handle.db, b.id)).corruptSnapshot).toBe(gen2.uptoSeq);
+    expect(await loadedTexts(b.id)).toEqual(['keep0', 'keep1', 'tail']);
+
+    // Two more compactions: the second deletes the delete-only rows, now that a snapshot
+    // checked to cover them holds their deletions.
+    for (const text of ['more0', 'more1']) {
+      await b.note(text);
+      expect((await compact(handle.db, b.id)).corruptSnapshot).toBeNull();
+      expect(await loadedTexts(b.id)).toEqual(noteTexts(b.doc));
+    }
+    for (const seq of deletions) expect(await storedSeqs(b.id)).not.toContain(seq);
+    expect(await loadedTexts(b.id)).toEqual(['keep0', 'keep1', 'more0', 'more1', 'tail']);
+  });
 
   it('AC4: a fallback skips corrupt rows the previous range holds, and no compaction deletes them', async () => {
     const b = await board();
