@@ -1,5 +1,5 @@
-import { SyncCloseCode } from '@nook/shared';
-import { docOfClient } from '@nook/shared/test-fixtures';
+import { MAX_TEXT_LENGTH, SyncCloseCode } from '@nook/shared';
+import { addNotes, docOfClient } from '@nook/shared/test-fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type WebSocket from 'ws';
 import * as Y from 'yjs';
@@ -359,6 +359,41 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     throwsOn.clear();
     const fresh = await synced(room);
     expect(textsOf(fresh.received)).toEqual(['elsewhere']);
+    await stillRelays(setupResult, fresh, 'after');
+  });
+
+  it('reloadAfter: a broadcast that fails between pieces (#235) closes the sockets, which re-sync to the whole board', async () => {
+    const setupResult = await setup({ maxBufferedBytes: 8 * 1024 * KB });
+    const { room, store, board } = setupResult;
+    const receiver = await synced(room);
+    const writer = fakeSocket();
+    await room.join(writer.ws);
+    // Another instance stored about 3 MB this room hasn't seen: the reload sends it in pieces.
+    const elsewhere = docOfClient(55);
+    addNotes(elsewhere, new Array<number>(300).fill(MAX_TEXT_LENGTH));
+    await store.append(board.id, [Y.encodeStateAsUpdate(elsewhere)], PEER);
+    const send = receiver.socket.send.bind(receiver.socket);
+    let sent = 0;
+    receiver.socket.send = (data: Uint8Array) => {
+      // The first piece goes; the second breaks the socket.
+      if (data.byteLength > 100 * KB && ++sent === 2) throw new Error('socket send broke');
+      send(data);
+    };
+
+    // An update that fails validation drops the live doc, which is reloaded.
+    const rogue = docOfClient(7);
+    rogue.getMap('evil').set('x', 1);
+    room.receive(writer.ws, updateFrame(Y.encodeStateAsUpdate(rogue)));
+    await room.drained();
+    await vi.waitFor(() => expect(store.loads).toBe(2));
+    await settle();
+
+    expect(sent).toBe(2);
+    expect(unhandled).toEqual([]);
+    // It got part of what the reload brought: closed, so its client re-syncs.
+    expect(receiver.closes).toEqual([SyncCloseCode.persistFailed]);
+    const fresh = await synced(room);
+    expect(textsOf(fresh.received)).toHaveLength(300);
     await stillRelays(setupResult, fresh, 'after');
   });
 
