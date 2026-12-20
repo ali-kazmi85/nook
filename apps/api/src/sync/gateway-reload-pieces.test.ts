@@ -78,7 +78,7 @@ describe('gateway: what a reload brought, in pieces (#235)', { timeout: 30_000 }
 
     const all = noteTexts(store.docOf(board.id));
     expect(all).toHaveLength(301);
-    await a.until(() => noteTexts(a.doc).length === all.length, SETTLED_MS);
+    await a.until(() => JSON.stringify(noteTexts(a.doc)) === JSON.stringify(all), SETTLED_MS);
     expect(noteTexts(a.doc)).toEqual(all);
     expect(a.closes).toEqual([]);
 
@@ -93,11 +93,12 @@ describe('gateway: what a reload brought, in pieces (#235)', { timeout: 30_000 }
     const notesIn = (updates: Uint8Array[]) => {
       const scratch = new Y.Doc();
       for (const update of updates) Y.applyUpdate(scratch, update);
-      return noteTexts(scratch).length;
+      return noteTexts(scratch);
     };
+    // On the contents, not the count: a piece can end between a note and its text.
     await expect
       .poll(() => notesIn(docUpdates(raw.received)), { timeout: SETTLED_MS })
-      .toBe(all.length);
+      .toEqual(all);
     const pieces = raw.received.slice(before).filter((f) => decodeFrame(f)?.type === 'doc-update');
     for (const frame of pieces) expect(frame.byteLength).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
     expect(pieces.length).toBeGreaterThanOrEqual(6);
