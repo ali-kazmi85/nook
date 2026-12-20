@@ -230,7 +230,12 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
 
   it('converges doc and presence across instances after Redis drops every connection (#90)', async () => {
     const { id, slug } = await board();
-    const fresh = () => new Redis(redisUrl ?? '', { retryStrategy: () => 300 });
+    const connections: Redis[] = [];
+    const fresh = () => {
+      const redis = new Redis(redisUrl ?? '', { retryStrategy: () => 300 });
+      connections.push(redis);
+      return redis;
+    };
     const logs: Record<string, unknown>[][] = [[], []];
     const [first, second] = await Promise.all(
       logs.map((events) =>
@@ -241,16 +246,24 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       ),
     );
     if (!first || !second) throw new Error('no instances');
+    // Asked before any room subscribes: a connection in subscriber mode can't run CLIENT ID.
+    const ids = await Promise.all(connections.map((redis) => redis.client('ID')));
     const admin = new Redis(redisUrl ?? '');
+    const bystander = new Redis(redisUrl ?? '');
+    const bystanderId = await bystander.client('ID');
     try {
       const a = await joined(first, slug);
       const b = await joined(second, slug);
       addNote(a.doc, 'before');
       await b.until(() => noteTexts(b.doc).includes('before'));
 
-      // Like a Redis restart: every subscriber and publisher connection drops at once.
-      await admin.call('CLIENT', 'KILL', 'TYPE', 'pubsub');
-      await admin.call('CLIENT', 'KILL', 'TYPE', 'normal', 'SKIPME', 'yes');
+      // Like a Redis restart: both instances' subscriber and publisher connections drop at
+      // once. Only theirs: test files running beside this one share the Redis (#205).
+      const kill = admin.multi();
+      for (const clientId of ids) kill.call('CLIENT', 'KILL', 'ID', String(clientId));
+      expect(await kill.exec()).toEqual(ids.map(() => [null, 1]));
+      // Still the same connection: a dropped one would have reconnected under a new id.
+      expect(await bystander.client('ID')).toBe(bystanderId);
       addNote(a.doc, 'from a');
       addNote(b.doc, 'from b');
       a.awareness.setLocalState({ name: 'Ada' });
@@ -270,6 +283,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       }
     } finally {
       admin.disconnect();
+      bystander.disconnect();
     }
   }, 15_000);
 
