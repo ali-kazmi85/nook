@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer as createHttpServer } from 'node:http';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,10 +70,43 @@ const hasIpv6 = await new Promise<boolean>((resolve) => {
   probe.listen(0, '::1', () => probe.close(() => resolve(true)));
 });
 
-/** A shell command that starts an HTTP server on `port`, on `host` or all interfaces. */
-const httpServer = (port: number, { delay = 0, host = '' } = {}) =>
-  `${delay ? `sleep ${delay}; ` : ''}exec "${process.execPath}" -e ` +
-  `"require('http').createServer((q, r) => r.end('ours')).listen(${port}${host ? `, '${host}'` : ''})"`;
+/**
+ * A file the test creates to let a server command go on: what a fixed delay did before,
+ * without racing the test on a busy machine (#193, #205).
+ */
+function gate() {
+  const file = join(scratch, `gate-${randomUUID()}`);
+  return {
+    file,
+    /** A shell loop that returns once the gate is open. */
+    shell: `while [ ! -e '${file}' ]; do sleep 0.05; done`,
+    open: () => writeFileSync(file, ''),
+  };
+}
+
+/** JavaScript that runs `then` once `file` exists. */
+const afterFile = (file: string, then: string) =>
+  `const t = setInterval(() => { if (require('fs').existsSync('${file}')) { clearInterval(t); ${then} } }, 10)`;
+
+/**
+ * A shell command that starts an HTTP server on `port`, on `host` or all interfaces:
+ * once `after` is open, if given. With `answerAfter`, it listens at once but holds every
+ * reply until that gate is open.
+ */
+const httpServer = (
+  port: number,
+  {
+    after,
+    answerAfter,
+    host = '',
+  }: { after?: ReturnType<typeof gate>; answerAfter?: ReturnType<typeof gate>; host?: string } = {},
+) => {
+  const reply = answerAfter ? afterFile(answerAfter.file, "r.end('ours');") : "r.end('ours')";
+  return (
+    `${after ? `${after.shell}; ` : ''}exec "${process.execPath}" -e ` +
+    `"require('http').createServer((q, r) => { ${reply} }).listen(${port}${host ? `, '${host}'` : ''})"`
+  );
+};
 
 /** Runs `scripts/e2e-serve.mjs` for a server on `port`, collecting its output. */
 function serve(port: number, command: string, url = `http://localhost:${port}`) {
@@ -103,20 +136,62 @@ function serve(port: number, command: string, url = `http://localhost:${port}`) 
   return { guard, output, exited, printed };
 }
 
-/** A URL that answers 503 after `ms`, on a server closed after the test. */
-async function slowHealth(ms: number): Promise<string> {
-  const server = createHttpServer((_req, res) => {
-    setTimeout(() => res.writeHead(503).end(), ms);
+/**
+ * A health URL that answers 503 and counts the requests it gets (each one a poll of the
+ * guard, which checks the port's listeners after every poll). With `hold`, its replies
+ * wait until `release()`: the status line goes out at once and a header line every
+ * 0.5 s, so the guard's 2 s request timeout never fires and its poll stays in flight.
+ * Closed after the test.
+ */
+async function health({ hold = false } = {}) {
+  let requests = 0;
+  let released = !hold;
+  const waiting = new Set<() => void>();
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    requests += 1;
+    const finish = () => socket.end('Content-Length: 0\r\n\r\n');
+    socket.write('HTTP/1.1 503 Service Unavailable\r\n');
+    if (released) return finish();
+    const timer = setInterval(() => socket.write('X-Held: 1\r\n'), 500);
+    const done = () => {
+      clearInterval(timer);
+      finish();
+    };
+    waiting.add(done);
+    socket.once('close', () => {
+      clearInterval(timer);
+      waiting.delete(done);
+    });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  onTestFinished(() => {
-    server.closeAllConnections();
-    server.close();
+  onTestFinished(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((done) => server.close(done));
   });
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('no port');
-  return `http://127.0.0.1:${address.port}/api/health`;
+  return {
+    url: `http://127.0.0.1:${address.port}/api/health`,
+    requests: () => requests,
+    /** How many polls wait for their reply. */
+    held: () => waiting.size,
+    /** Answers the polls held so far, and every later one at once. */
+    release() {
+      released = true;
+      for (const done of waiting) done();
+      waiting.clear();
+    },
+  };
+}
+
+/** Waits until `condition` holds, polling. */
+async function until(condition: () => boolean | Promise<boolean>) {
+  while (!(await condition())) await new Promise((done) => setTimeout(done, 20));
 }
 
 /**
@@ -146,14 +221,20 @@ function exitedWithin(run: { exited: Promise<number | null> }, ms: number) {
   return Promise.race([run.exited, new Promise((done) => setTimeout(() => done('running'), ms))]);
 }
 
+/**
+ * How long the guard may take to exit once it should. It runs `lsof` and `ps` several
+ * times and gives its server up to 5 s to stop: a few seconds normally, and more on a
+ * loaded CI runner or a machine shared with other test runs (#205).
+ */
+const EXIT_WITHIN_MS = 20_000;
+
 describe(
   'e2e-serve: a local run only tests a server it started (#167)',
-  { timeout: 20_000 },
+  { timeout: EXIT_WITHIN_MS + 20_000 },
   () => {
     /** The guard's refusal: exit 1, the holder named, no ready line. */
     async function expectRefused(run: ReturnType<typeof serve>, port: number) {
-      // Within a few seconds normally; the margin is for a loaded CI runner.
-      expect(await exitedWithin(run, 8000)).toBe(1);
+      expect(await exitedWithin(run, EXIT_WITHIN_MS)).toBe(1);
       expect(run.output.stderr).toContain(`the web port ${port} is already in use`);
       expect(run.output.stderr).toContain(`pid ${process.pid}:`);
       expect(run.output.stderr).toContain(`kill ${process.pid}`);
@@ -183,9 +264,11 @@ describe(
       'refuses a holder (%s) that takes the port after the check, before its own server is up, and stops its own',
       async (holder) => {
         const port = await freePort();
-        const run = serve(port, httpServer(port, { delay: 2 }));
+        const start = gate();
+        const run = serve(port, httpServer(port, { after: start }));
         await run.printed('starting on port');
         await foreign('127.0.0.1', port, holder);
+        start.open();
 
         await expectRefused(run, port);
         // With the holder gone nothing answers: the guard stopped its own as well.
@@ -198,16 +281,24 @@ describe(
       'refuses a holder (%s) when its own server then crashes on bind, naming the holder',
       async (holder) => {
         const port = await freePort();
-        // A health URL that takes 1.5 s to say 503: the guard's first poll is still waiting
-        // on it when its server crashes, so the check after that poll comes after the crash.
-        const health = await slowHealth(1500);
-        const run = serve(port, httpServer(port, { delay: 0.3 }), health);
-        await run.printed('starting on port');
+        // Polls held until the crash: the check after the poll in flight comes after it.
+        const polls = await health({ hold: true });
+        const bind = gate();
+        // Ours boots, says so, and binds once the gate opens.
+        const ours =
+          `exec "${process.execPath}" -e "console.log('booted'); ` +
+          afterFile(bind.file, `require('http').createServer().listen(${port});`) +
+          '"';
+        const run = serve(port, ours, polls.url);
+        await run.printed('booted');
+        await until(() => polls.held() > 0);
         // All interfaces: ours can't bind beside it on any platform (EADDRINUSE).
         await foreign(undefined, port, holder);
+        bind.open();
+        await until(() => run.output.stderr.includes('EADDRINUSE'));
+        polls.release();
 
         await expectRefused(run, port);
-        expect(run.output.stderr).toContain('EADDRINUSE');
       },
     );
 
@@ -215,10 +306,14 @@ describe(
       'refuses a holder found beside its own server once that answers',
       async () => {
         const port = await freePort();
-        // Ours on ::1 and the holder on 127.0.0.1 coexist on every platform.
-        const run = serve(port, httpServer(port, { host: '::1' }));
+        // Ours on ::1 and the holder on 127.0.0.1 coexist on every platform. Ours holds
+        // its replies until the holder is there, so it can't be called ready before.
+        const answer = gate();
+        const run = serve(port, httpServer(port, { host: '::1', answerAfter: answer }));
         await run.printed('starting on port');
+        await until(async () => (await listeningHosts(port, { hosts: ['::1'] })).length > 0);
         await foreign('127.0.0.1', port, 'ok');
+        answer.open();
 
         await expectRefused(run, port);
         await close(servers.pop());
@@ -233,23 +328,31 @@ describe(
       expect(await listeningHosts(port)).not.toEqual([]);
 
       run.guard.kill('SIGTERM');
-      expect(await exitedWithin(run, 8000)).not.toBe('running');
+      expect(await exitedWithin(run, EXIT_WITHIN_MS)).not.toBe('running');
       expect(await listeningHosts(port)).toEqual([]);
     });
 
-    /** A shell command that leaves `node` listening on `port` and exits 3 after `delay`. */
-    const orphaning = (port: number, delay: number) =>
+    /** A shell command that leaves `node` listening on `port` and exits 3 once `exit` opens. */
+    const orphaning = (port: number, exit: ReturnType<typeof gate>) =>
       `"${process.execPath}" -e "require('http').createServer((q, r) => r.end('ours'))` +
-      `.listen(${port})" & sleep ${delay}; exit 3`;
+      `.listen(${port})" & ${exit.shell}; exit 3`;
 
     it('stops what its server left listening on its port when the server exits early, without calling it foreign', async () => {
       const port = await freePort();
-      // The URL is on another, empty port, so the guard is still waiting when the shell
-      // exits and leaves its `node` listening on the guarded port, now with no parent.
-      const run = serve(port, orphaning(port, 1), `http://localhost:${await freePort()}`);
+      // The URL never says ready, so the guard is still waiting when the shell exits and
+      // leaves its `node` listening on the guarded port, now with no parent.
+      const polls = await health();
+      const exit = gate();
+      const run = serve(port, orphaning(port, exit), polls.url);
       await run.printed('starting on port');
+      // Once its `node` listens, two more polls: the check after the first of them has
+      // seen it in the guard's tree. Only then does the shell exit.
+      await until(async () => (await listeningHosts(port)).length > 0);
+      const seen = polls.requests();
+      await until(() => polls.requests() >= seen + 2);
+      exit.open();
 
-      expect(await exitedWithin(run, 8000)).toBe(3);
+      expect(await exitedWithin(run, EXIT_WITHIN_MS)).toBe(3);
       expect(run.output.stderr).not.toContain('already in use');
       expect(run.output.stdout).not.toContain(readyLine('web'));
       expect(await listeningHosts(port)).toEqual([]);
@@ -257,10 +360,12 @@ describe(
 
     it('stops what its server left listening when the server exits after ready', async () => {
       const port = await freePort();
-      const run = serve(port, orphaning(port, 2));
+      const exit = gate();
+      const run = serve(port, orphaning(port, exit));
       await run.printed(readyLine('web'));
+      exit.open();
 
-      expect(await exitedWithin(run, 8000)).toBe(3);
+      expect(await exitedWithin(run, EXIT_WITHIN_MS)).toBe(3);
       expect(await listeningHosts(port)).toEqual([]);
     });
 
