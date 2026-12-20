@@ -20,6 +20,8 @@ import * as Y from 'yjs';
 
 const databaseUrl = testDatabaseUrl();
 const redisUrl = localRedisUrl();
+/** Cross-instance delivery budget at P95 (#141). */
+const P95_BUDGET_MS = 200;
 
 /**
  * The realtime acceptance criteria of #19 against real Postgres and Redis (CI's
@@ -597,11 +599,15 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     expect(noteTexts(again.doc)).toHaveLength(9);
   });
 
-  it('delivers updates to a client on another instance in < 200 ms at P95', async () => {
+  /**
+   * One P95 run: 100 updates, 10 ms apart, from a client on one instance to a client on
+   * another, through real Postgres and Redis. Returns the P95 delivery latency and the
+   * slowest store append, after printing the stage timings and the gateways' events if
+   * the latency is over budget (#141): a slow store, a slow or failed PUBLISH (#128) and
+   * a stalled runner each leave a different trace.
+   */
+  async function p95Run(): Promise<{ p95: number; appendMaxMs: number }> {
     const { slug } = await board();
-    // Stage timings and the gateways' events, printed if the latency is over budget
-    // (#141): a slow store, a slow or failed PUBLISH (#128) and a stalled runner each
-    // leave a different trace.
     const appendMs: number[] = [];
     const publishMs: number[] = [];
     const events: Record<string, unknown>[] = [];
@@ -645,23 +651,38 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await b.until(() => latencies.length === samples);
 
     const p95 = percentile(latencies, 0.95);
+    const appendMaxMs = percentile(appendMs, 1);
     console.log(JSON.stringify({ event: 'sync_latency_p95', p95_ms: round(p95) }));
-    if (p95 >= 200) {
+    if (p95 >= P95_BUDGET_MS) {
       console.log(
         JSON.stringify({
           event: 'sync_latency_detail',
           latencies_ms: latencies.map(round),
           appends: appendMs.length,
           append_p95_ms: round(percentile(appendMs, 0.95)),
-          append_max_ms: round(percentile(appendMs, 1)),
+          append_max_ms: round(appendMaxMs),
           publish_p95_ms: round(percentile(publishMs, 0.95)),
           publish_max_ms: round(percentile(publishMs, 1)),
           events,
         }),
       );
     }
-    expect(p95).toBeLessThan(200);
-  });
+    return { p95, appendMaxMs };
+  }
+
+  // Under ADR-003 an update is relayed only once its append has resolved, so one store
+  // transaction that stalls past the budget delays every update behind it, whatever the
+  // gateway does: on a shared CI runner or a loaded machine, about one run in 20 to 60
+  // (#141 AC6, #205). Such a run, and only such a run, is measured once more, and that
+  // run must make the budget on its own. Over budget with no append stall fails at once.
+  it(`delivers updates to a client on another instance in < ${P95_BUDGET_MS} ms at P95`, async () => {
+    let run = await p95Run();
+    if (run.p95 >= P95_BUDGET_MS && run.appendMaxMs >= P95_BUDGET_MS) {
+      console.log(JSON.stringify({ event: 'sync_latency_retry', reason: 'append stall' }));
+      run = await p95Run();
+    }
+    expect(run.p95).toBeLessThan(P95_BUDGET_MS);
+  }, 30_000);
 });
 
 async function timed<T>(into: number[], run: () => Promise<T>): Promise<T> {
