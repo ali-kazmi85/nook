@@ -220,6 +220,47 @@ export function checkTargetEnvironment(target, environment) {
   );
 }
 
+/** The cookie Vercel sets once a request has passed Deployment Protection with the secret. */
+export const BYPASS_COOKIE = '_vercel_jwt';
+
+/**
+ * The bypass cookie from the reply to a request sent with the secret and
+ * `x-vercel-set-bypass-cookie` (#166), as a Playwright `storageState` cookie, so the
+ * browser contexts carry the cookie and never the secret: Playwright prints a failed
+ * request's headers in its errors and error-context files. A deployment without
+ * protection answers 2xx with no cookie: then there is nothing to carry (null). Anything
+ * else, including a reply that sets the cookie twice or empty, stops the run.
+ * @param {URL} target from `e2eTarget`
+ * @param {number} status the reply's status
+ * @param {string[]} setCookies the reply's `Set-Cookie` headers (`Headers.getSetCookie()`)
+ * @returns {{ name: string, value: string, domain: string, path: string, expires: number,
+ *   httpOnly: boolean, secure: boolean, sameSite: 'Lax' } | null}
+ */
+export function bypassCookie(target, status, setCookies) {
+  const values = setCookies
+    .map((header) => header.split(';', 1)[0]?.trim() ?? '')
+    .filter((pair) => pair.startsWith(`${BYPASS_COOKIE}=`))
+    .map((pair) => pair.slice(BYPASS_COOKIE.length + 1));
+  const reachable = status >= 200 && status < 400;
+  if (reachable && values.length === 1 && values[0]) {
+    return {
+      name: BYPASS_COOKIE,
+      value: values[0],
+      domain: target.hostname,
+      path: '/',
+      expires: -1,
+      httpOnly: true,
+      secure: target.protocol === 'https:',
+      sameSite: 'Lax',
+    };
+  }
+  if (status >= 200 && status < 300 && values.length === 0) return null;
+  throw new Error(
+    `E2E_BASE_URL ${target.origin}: Deployment Protection bypass answered HTTP ${status} ` +
+      `with ${values.length} ${BYPASS_COOKIE} cookie(s); is the bypass secret right?`,
+  );
+}
+
 /**
  * Deployment Protection headers for the browser (Playwright's `extraHTTPHeaders`). The
  * bypass cookie Vercel sets in reply (a 307 to the same URL, which the browser follows

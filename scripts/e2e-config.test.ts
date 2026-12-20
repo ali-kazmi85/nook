@@ -206,6 +206,38 @@ describe("Playwright config: local servers are only ever this run's own (#167)",
   });
 });
 
+describe('Playwright config: a preview run writes no secret to files (#166)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const preview = 'https://nook-git-t-1-a-ali-kazmi-s-projects.vercel.app';
+
+  it('keeps no trace and sends the secret from no browser context', async () => {
+    const config = await loadConfig({
+      E2E_BASE_URL: preview,
+      VERCEL_AUTOMATION_BYPASS_SECRET: 's3cret',
+      E2E_OUT_DIR: '/tmp/nook-e2e-builder-1',
+    });
+    expect(config.use?.trace).toBe('off');
+    expect(config.projects).toHaveLength(1);
+    const [project] = config.projects ?? [];
+    expect(project?.use?.extraHTTPHeaders).toBeUndefined();
+    expect(project?.use?.storageState).toBe('/tmp/nook-e2e-builder-1-results-bypass/state.json');
+    expect(JSON.stringify(config)).not.toContain('s3cret');
+  });
+
+  it('has no cookie file without a secret', async () => {
+    const config = await loadConfig({ E2E_BASE_URL: preview });
+    expect(config.use?.trace).toBe('off');
+    expect(config.projects?.[0]?.use?.storageState).toBeUndefined();
+  });
+
+  it('still keeps a trace of a failed local test', async () => {
+    expect((await loadConfig({})).use?.trace).toBe('retain-on-failure');
+  });
+});
+
 describe('Playwright config: one perf spec at a time on this machine (#163)', () => {
   afterEach(() => {
     vi.unstubAllEnvs();

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BOARD_NAME_MAX_LENGTH, normalizeBoardName } from '../packages/shared/src/index';
 import {
   browserBypassHeaders,
+  bypassCookie,
   checkTargetEnvironment,
   e2eTarget,
   expectedVersion,
@@ -147,6 +148,65 @@ describe('the version a run waits for (E2E_EXPECT_VERSION, #166)', () => {
     '485b673;id',
   ])('refuses anything but a commit sha: %j', (sha) => {
     expect(() => expectedVersion(sha)).toThrow(/must be a commit sha/);
+  });
+});
+
+describe('the bypass cookie a preview run carries instead of the secret (#166)', () => {
+  const target = new URL('https://nook-git-t-1-a-ali-kazmi-s-projects.vercel.app');
+
+  it.each([
+    [307, ['_vercel_jwt=abc; Path=/; HttpOnly; Secure; SameSite=None'], 'abc'],
+    [307, ['_vercel_jwt=a.b.c=='], 'a.b.c=='],
+    [307, ['other=1; Path=/', '_vercel_jwt=abc; Path=/'], 'abc'],
+    [307, [' _vercel_jwt=abc ;Path=/'], 'abc'],
+    [302, ['_vercel_jwt="abc"'], '"abc"'],
+    [200, ['_vercel_jwt=abc'], 'abc'],
+  ])('takes the cookie from HTTP %i %j', (status, cookies, value) => {
+    expect(bypassCookie(target, status, cookies)).toEqual({
+      name: '_vercel_jwt',
+      value,
+      domain: target.hostname,
+      path: '/',
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Lax',
+    });
+  });
+
+  it('marks it secure only on https', () => {
+    const local = new URL('http://localhost:4173');
+    expect(bypassCookie(local, 307, ['_vercel_jwt=abc'])).toMatchObject({
+      domain: 'localhost',
+      secure: false,
+    });
+  });
+
+  it.each([
+    [200, []],
+    [204, ['other=1']],
+    [200, ['x_vercel_jwt=abc', '_vercel_jwt2=abc', 'path=_vercel_jwt=abc']],
+  ])('carries nothing from an unprotected HTTP %i %j', (status, cookies) => {
+    let cookie: unknown;
+    expect(() => {
+      cookie = bypassCookie(target, status, cookies);
+    }).not.toThrow();
+    expect(cookie).toBeNull();
+  });
+
+  it.each([
+    [401, []],
+    [403, ['_vercel_jwt=abc']],
+    [500, ['_vercel_jwt=abc']],
+    [307, []],
+    [307, ['other=1']],
+    [307, ['_vercel_jwt=']],
+    [307, ['_vercel_jwt=; Path=/']],
+    [200, ['_vercel_jwt=']],
+    [307, ['_vercel_jwt=a', '_vercel_jwt=b']],
+    [200, ['_vercel_jwt=a', '_vercel_jwt=a']],
+  ])('stops the run on HTTP %i %j', (status, cookies) => {
+    expect(() => bypassCookie(target, status, cookies)).toThrow(/bypass answered HTTP/);
   });
 });
 

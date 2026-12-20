@@ -18,7 +18,9 @@ import {
  * environment, checked by the global setup (`remoteTarget.ts`) before any board is
  * created. Only the second catches a production deployment's own hash URL. For a
  * preview behind Vercel Deployment Protection, also export
- * `VERCEL_AUTOMATION_BYPASS_SECRET` (as for `pnpm spike:ws`).
+ * `VERCEL_AUTOMATION_BYPASS_SECRET` (as for `pnpm spike:ws`): only the runner's own
+ * requests (Node's `fetch`) send it, and the browser contexts carry the bypass cookie the
+ * global setup gets with it (#166), since Playwright prints a failed request's headers.
  */
 export const remoteBaseUrl = process.env.E2E_BASE_URL
   ? e2eTarget(process.env.E2E_BASE_URL).origin
@@ -45,7 +47,9 @@ if (remoteBaseUrl && smokeBaseUrl) {
 export const deployedBaseUrl = remoteBaseUrl ?? smokeBaseUrl;
 
 const secret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
-/** Deployment Protection headers for the browser contexts. */
+/** Whether a run passes Deployment Protection (a bypass secret is set). */
+export const sendsBypass = Boolean(secret);
+/** Deployment Protection headers for the production smoke's browser contexts. */
 export const browserHeaders = browserBypassHeaders(secret);
 /** Deployment Protection headers for the runner's own requests (Node's `fetch`). */
 export const requestHeaders = requestBypassHeaders(secret);

@@ -1,7 +1,13 @@
 import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test';
 import { e2eLocalRun, localServer, webServerCommand } from '../../scripts/e2e-local.mjs';
 import { localUrl } from './e2e/localUrl';
-import { browserHeaders, deployedBaseUrl, remoteBaseUrl, smokeBaseUrl } from './e2e/remote';
+import {
+  browserHeaders,
+  deployedBaseUrl,
+  remoteBaseUrl,
+  sendsBypass,
+  smokeBaseUrl,
+} from './e2e/remote';
 
 const isCI = Boolean(process.env.CI);
 
@@ -109,14 +115,24 @@ const localProjects: PlaywrightTestConfig['projects'] = [
 ];
 
 /**
+ * Where a preview run keeps the Deployment Protection bypass cookie its global setup gets
+ * (`e2e/remoteTarget.ts`, #166), for every browser context, and removes it at the end.
+ */
+const bypassStatePath = `${local.resultsDir}-bypass/state.json`;
+
+/**
  * A preview deployment (`E2E_BASE_URL`, `e2e/remote.ts`): the realtime suite and the
  * acceptance specs that need no local server, since the others need test hooks a
  * deployed build doesn't have. One test at a time, for the gateway's per-IP limits.
+ * The contexts carry the bypass cookie, never the secret (#166).
  */
 const remoteProjects: PlaywrightTestConfig['projects'] = [
   {
     name: 'chromium',
-    use: { ...devices['Desktop Chrome'], extraHTTPHeaders: browserHeaders },
+    use: {
+      ...devices['Desktop Chrome'],
+      ...(sendsBypass ? { storageState: bypassStatePath } : {}),
+    },
     testMatch: [/(^|\/)realtime\.spec\.ts$/, deployableSpecs],
     workers: 1,
   },
@@ -151,7 +167,9 @@ export default defineConfig({
   ...(deployedBaseUrl ? { expect: { timeout: 15_000 } } : {}),
   use: {
     baseURL: deployedBaseUrl ?? `http://localhost:${webPort}`,
-    trace: 'retain-on-failure',
+    // A trace records every request's headers and cookies, so a run against a preview
+    // keeps none: its bypass cookie stays out of files (#166).
+    trace: remoteBaseUrl ? 'off' : 'retain-on-failure',
   },
   projects: deployedBaseUrl ? deployedProjects : localProjects,
   // A preview must say it is one before any board is created there; production must
