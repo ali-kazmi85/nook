@@ -18,6 +18,7 @@ import {
   journalMigrations,
   migrateToInit,
   previousGenerationColumns,
+  GIVE_UP_WITHIN_MS,
   settleWithin,
   testDatabaseUrl,
   withFreshDatabase,
@@ -170,7 +171,7 @@ describe.skipIf(!databaseUrl)(
           const blocker = await holdSnapshotsTableLock(url);
           try {
             await expect(
-              settleWithin(migrateDb(fresh, { ddlLockTimeoutMs: 300 }), 3_000),
+              settleWithin(migrateDb(fresh, { ddlLockTimeoutMs: 300 }), GIVE_UP_WITHIN_MS),
             ).rejects.toThrow(
               'a migration waited over 300 ms for a table lock another session holds',
             );

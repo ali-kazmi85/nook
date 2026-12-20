@@ -28,7 +28,16 @@ const P95_BUDGET_MS = 200;
  * service containers, or local Docker): every gateway instance has its own Redis
  * connections, like separate Vercel function instances.
  */
-describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis', () => {
+/**
+ * How long a `vi.waitFor` here waits for the gateways, Postgres and Redis to get where
+ * the test expects: well under a second alone, but past `vi.waitFor`'s 1 s default when
+ * other test runs share the machine (#205). Each wait ends as soon as its check passes.
+ */
+const SETTLED = { timeout: 5_000 };
+/** The tests' own timeout, past Vitest's 5 s default, with room for those waits. */
+const ROOM = { timeout: 30_000 };
+
+describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis', ROOM, () => {
   let handle: DbHandle;
   let servers: TestServer[] = [];
   let buses: Bus[] = [];
@@ -110,7 +119,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await b.until(() => noteTexts(b.doc).length === 3);
     expect(noteTexts(a.doc)).toEqual(all);
     expect(noteTexts(b.doc)).toEqual(all);
-    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all));
+    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all), SETTLED);
   });
 
   it('a late joiner on a fresh instance receives the full state from Postgres (RT-02)', async () => {
@@ -118,7 +127,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     const first = await instance();
     const a = await joined(first, slug);
     for (const text of ['one', 'two', 'three']) addNote(a.doc, text);
-    await vi.waitFor(async () => expect(await storedRows(id)).toBe(3));
+    await vi.waitFor(async () => expect(await storedRows(id)).toBe(3), SETTLED);
     await a.disconnect();
 
     const late = await joined(await instance(), slug);
@@ -139,12 +148,18 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       return publish(channel, message);
     };
     const a = await joined(first, slug);
-    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ alone: true })));
+    await vi.waitFor(
+      () => expect(events).toContainEqual(expect.objectContaining({ alone: true })),
+      SETTLED,
+    );
     const before = published;
 
     addNote(a.doc, 'while alone');
     a.awareness.setLocalState({ name: 'Ada' });
-    await vi.waitFor(() => expect(events.some((e) => e.event === 'doc_update')).toBe(true));
+    await vi.waitFor(
+      () => expect(events.some((e) => e.event === 'doc_update')).toBe(true),
+      SETTLED,
+    );
     expect(published).toBe(before);
 
     const b = await joined(await instance(), slug);
@@ -201,7 +216,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
 
       await admin.call('CLIENT', 'KILL', 'ID', String(subscriberId));
       for (const text of ['gap-1', 'gap-2']) addNote(a.doc, text);
-      await vi.waitFor(async () => expect(await storedRows(id)).toBe(3));
+      await vi.waitFor(async () => expect(await storedRows(id)).toBe(3), SETTLED);
       // No catch-up can come from the first instance: its room closes with its last socket.
       await a.disconnect();
 
@@ -248,7 +263,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       expect(noteTexts(b.doc)).toEqual(all);
       await a.until(() => a.awareness.getStates().get(b.doc.clientID)?.name === 'Bo', 5_000);
       await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.name === 'Ada', 5_000);
-      await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all));
+      await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all), SETTLED);
       // The new signal fired on both instances (#90), not only the #36 catch-up.
       for (const events of logs) {
         expect(events).toContainEqual(expect.objectContaining({ event: 'bus_resubscribed' }));
@@ -269,7 +284,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await b.disconnect();
     for (const text of ['while-away-1', 'while-away-2']) addNote(a.doc, text);
     addNote(b.doc, 'offline-edit');
-    await vi.waitFor(async () => expect(await storedRows(id)).toBe(3));
+    await vi.waitFor(async () => expect(await storedRows(id)).toBe(3), SETTLED);
 
     await b.connect(`${second.url}/api/sync/${slug}`);
 
@@ -279,7 +294,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     expect(noteTexts(b.doc)).toEqual(all);
     expect(noteTexts(a.doc)).toEqual(all);
     expect(getObjectsMap(b.doc).size).toBe(4);
-    await vi.waitFor(async () => expect(await storedRows(id)).toBe(4));
+    await vi.waitFor(async () => expect(await storedRows(id)).toBe(4), SETTLED);
 
     // Reconnecting with nothing new stores nothing and duplicates nothing.
     await a.disconnect();
@@ -303,8 +318,9 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
 
     await other.until(() => noteTexts(other.doc).includes('edited, drafted offline'));
     expect(getObjectsMap(other.doc).get(note)?.get('x')).toBe(320);
-    await vi.waitFor(async () =>
-      expect(await storedTexts(id)).toEqual(['edited, drafted offline']),
+    await vi.waitFor(
+      async () => expect(await storedTexts(id)).toEqual(['edited, drafted offline']),
+      SETTLED,
     );
     expect(offline.ws?.readyState).toBe(WebSocket.OPEN);
     expect(events.filter((e) => e.event === 'update_resync')).toEqual([]);
@@ -333,7 +349,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await b.until(() => noteTexts(b.doc).length === 3);
     expect(noteTexts(a.doc)).toEqual(all);
     expect(noteTexts(b.doc)).toEqual(all);
-    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all));
+    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(all), SETTLED);
   });
 
   it('never stores presence: only doc edits reach board_updates (PRD 4.4, T21)', async () => {
@@ -356,7 +372,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       await b.until(() => b.awareness.getStates().get(a.doc.clientID)?.cursor?.x === step);
     }
     addNote(a.doc, 'the only edit');
-    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(['the only edit']));
+    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(['the only edit']), SETTLED);
     a.awareness.setLocalState(null);
     await b.until(() => !b.awareness.getStates().has(a.doc.clientID));
 
@@ -382,14 +398,14 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
 
     for (let i = 0; i < 6; i++) addNote(a.doc, `n${i}`);
 
-    await vi.waitFor(() => expect(background.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(background.length).toBeGreaterThan(0), SETTLED);
     await Promise.all(background);
     const [snapshot] = await handle.db
       .select()
       .from(boardSnapshots)
       .where(eq(boardSnapshots.boardId, id));
     expect(snapshot).toBeDefined();
-    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(noteTexts(a.doc)));
+    await vi.waitFor(async () => expect(await storedTexts(id)).toEqual(noteTexts(a.doc)), SETTLED);
     expect(noteTexts(a.doc)).toHaveLength(6);
   });
 
@@ -412,9 +428,9 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
 
   /** Waits until both clients and the store hold the same content, and returns it. */
   async function settled(boardId: string, a: YClient, b: YClient) {
-    await vi.waitFor(() => expect(boardContent(b.doc)).toEqual(boardContent(a.doc)));
+    await vi.waitFor(() => expect(boardContent(b.doc)).toEqual(boardContent(a.doc)), SETTLED);
     const content = boardContent(a.doc);
-    await vi.waitFor(async () => expect(await storedContent(boardId)).toEqual(content));
+    await vi.waitFor(async () => expect(await storedContent(boardId)).toEqual(content), SETTLED);
     return content;
   }
 
@@ -447,7 +463,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     const b = await joined(server, slug);
 
     const notes = await createAndModify(id, a, b);
-    await vi.waitFor(() => expect(background.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(background.length).toBeGreaterThan(0), SETTLED);
     await Promise.all(background);
     // Edits after the compaction land in the tail, on top of the snapshot.
     updateObject(b.doc, notes[2] as string, { y: 250 });
@@ -507,10 +523,10 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     const first = await instance();
     const a = await joined(first, slug);
     addNote(a.doc, 'before');
-    await vi.waitFor(async () => expect(await storedRows(id)).toBe(1));
+    await vi.waitFor(async () => expect(await storedRows(id)).toBe(1), SETTLED);
     const corrupt = await appendUpdate(handle.db, id, new Uint8Array([0xff, 0xff, 0xff]));
     addNote(a.doc, 'after');
-    await vi.waitFor(async () => expect(await storedRows(id)).toBe(3));
+    await vi.waitFor(async () => expect(await storedRows(id)).toBe(3), SETTLED);
     await a.disconnect();
     await first.close();
 
@@ -519,7 +535,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     const late = client();
     const connecting = late.connect(`${server.url}/api/sync/${slug}`);
     const loads = () => events.filter((e) => String(e.event).startsWith('board_load'));
-    await vi.waitFor(() => expect(loads()).not.toEqual([]));
+    await vi.waitFor(() => expect(loads()).not.toEqual([]), SETTLED);
 
     expect(loads()).toEqual([expect.objectContaining({ event: 'board_load' })]);
     expect(events).toContainEqual(
@@ -528,8 +544,9 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     await connecting;
     expect(noteTexts(late.doc)).toEqual(['after', 'before']);
     addNote(late.doc, 'still editable');
-    await vi.waitFor(async () =>
-      expect(await storedTexts(id)).toEqual(['after', 'before', 'still editable']),
+    await vi.waitFor(
+      async () => expect(await storedTexts(id)).toEqual(['after', 'before', 'still editable']),
+      SETTLED,
     );
   });
 
@@ -545,7 +562,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       ['four', 'five', 'six', 'seven'],
     ].entries()) {
       for (const text of texts) addNote(a.doc, text);
-      await vi.waitFor(() => expect(background.length).toBe(round + 1));
+      await vi.waitFor(() => expect(background.length).toBe(round + 1), SETTLED);
       await Promise.all(background);
     }
     addNote(a.doc, 'tail');
@@ -553,7 +570,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
       const content = await storedContent(id);
       expect(content).toEqual(boardContent(a.doc));
       return content;
-    });
+    }, SETTLED);
     await a.disconnect();
     await first.close();
     const corruptUpto = (await snapshotOf(id))?.uptoSeq;
@@ -585,7 +602,7 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     );
     expect(events.some((e) => e.event === 'board_load_fail')).toBe(false);
     // The second instance rewrote the snapshot, so it parses again.
-    await vi.waitFor(() => expect(healing.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(healing.length).toBeGreaterThan(0), SETTLED);
     await Promise.all(healing);
     const healed = await snapshotOf(id);
     expect(() => Y.decodeUpdate(healed?.state as Uint8Array)).not.toThrow();

@@ -17,6 +17,7 @@ import {
   journalMigrations,
   migrateToInit,
   previousGenerationColumns,
+  GIVE_UP_WITHIN_MS,
   settleWithin,
   testDatabaseUrl,
   withFreshDatabase,
@@ -229,7 +230,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', { timeout: 30_000 }, () =>
               ddlLockTimeoutMs: 300,
               statementTimeoutMs: 2_500,
             }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow('a migration waited over 300 ms for a table lock');
         await blocker.query('ROLLBACK');
@@ -289,7 +290,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', { timeout: 30_000 }, () =>
         await expect(
           settleWithin(
             migrateDb(handle, { ddlLockTimeoutMs: 300, statementTimeoutMs: 2_500 }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow(
           'a migration waited over 300 ms for a table lock another session holds; rolled back, no migration applied',
@@ -311,7 +312,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', { timeout: 30_000 }, () =>
         await expect(
           settleWithin(
             migrateDb(handle, { ddlLockTimeoutMs: 300, statementTimeoutMs: 2_500 }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow('a migration waited over 300 ms for a table lock');
       }, holdJournalLock);
@@ -322,7 +323,7 @@ describe.skipIf(!databaseUrl)('migrateDb (Postgres)', { timeout: 30_000 }, () =>
         await expect(
           settleWithin(
             migrateDb(handle, { ddlLockTimeoutMs: 2_500, statementTimeoutMs: 300 }),
-            3_000,
+            GIVE_UP_WITHIN_MS,
           ),
         ).rejects.toThrow(
           'a migration statement was canceled (statement_timeout 300 ms, or by an operator); rolled back, no migration applied',

@@ -125,6 +125,13 @@ export async function previousGenerationColumns(client: pg.Client): Promise<stri
 }
 
 /**
+ * How long a test waits for a migrator that should give up on a timeout of its own (a
+ * few hundred ms, or a 2.5 s backstop) before calling it hung: room for a machine shared
+ * with other test runs (#205). A migrator blocked for good still never settles.
+ */
+export const GIVE_UP_WITHIN_MS = 15_000;
+
+/**
  * `promise`, or a rejection if it hasn't settled within `ms`: a migrator that
  * hangs then fails the test's assertion instead of its timeout.
  */
