@@ -51,8 +51,12 @@ async function liveSession(repo: string) {
     stdio: 'ignore',
   });
   children.push(child);
-  for (let i = 0; !existsSync(lockOf(repo)); i++) {
-    if (i > 500) throw new Error('the session never took the lock');
+  // Until the lock is there or the session is gone, not for a fixed time: starting node
+  // can take seconds when other test runs share the machine (#205).
+  let gone = false;
+  child.once('exit', () => (gone = true));
+  while (!existsSync(lockOf(repo))) {
+    if (gone) throw new Error('the session exited without taking the lock');
     await new Promise((r) => setTimeout(r, 10));
   }
   return child;
