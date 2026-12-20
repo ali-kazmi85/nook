@@ -22,14 +22,25 @@ export function parses(update: Uint8Array): boolean {
   }
 }
 
+/** A scratch doc with `update` applied, or null if `Y.applyUpdate` throws (#145). */
+function applied(update: Uint8Array): Y.Doc | null {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, update);
+    return doc;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether a parsed update applies: `Y.applyUpdate` on a scratch doc doesn't throw (#145). */
 export function applies(update: Uint8Array): boolean {
-  try {
-    Y.applyUpdate(new Y.Doc(), update);
-    return true;
-  } catch {
-    return false;
-  }
+  return applied(update) !== null;
+}
+
+/** Whether a doc holds content waiting on content it doesn't have (pending structs). */
+function hasPending(doc: Y.Doc): boolean {
+  return doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
 }
 
 /**
@@ -39,9 +50,10 @@ export function applies(update: Uint8Array): boolean {
  * is parsed here; with two or more the merge reads them all (see below).
  *
  * A state whose structs wait on content it doesn't hold (pending structs) still applies:
- * Yjs keeps them, so they integrate once the missing content arrives (#145).
+ * Yjs keeps them, so they integrate once the missing content arrives (#145). `pending`
+ * says whether it holds any.
  */
-function usable(inputs: Uint8Array[]): Uint8Array | null {
+function usable(inputs: Uint8Array[]): { update: Uint8Array; pending: boolean } | null {
   let update: Uint8Array;
   try {
     update = Y.mergeUpdates(inputs);
@@ -49,12 +61,45 @@ function usable(inputs: Uint8Array[]): Uint8Array | null {
     return null;
   }
   if (inputs.length === 1 && !parses(update)) return null;
-  return applies(update) ? update : null;
+  const doc = applied(update);
+  return doc ? { update, pending: hasPending(doc) } : null;
 }
 
 /** Whether a stored snapshot can be a base: it parses and applies (#143, #145). */
 export function usableSnapshot(state: Uint8Array): boolean {
   return usable([state]) !== null;
+}
+
+/**
+ * `merged` (`base` and `rows` merged, and usable) without the pending content `base`
+ * holds that `rows` don't complete (#215, ADR-012): content a snapshot already held
+ * pending that is still pending once the rows after it are merged. So pending content
+ * stays in snapshots for one generation: the compaction that folds it in from tail rows
+ * keeps it, and the next one drops it unless the content it waits on has arrived.
+ *
+ * The result is the content that integrates in `merged` (encoded from a doc with gc off,
+ * so deleted content stays) merged with `rows` as stored, so every row's content stays,
+ * pending or not. It runs only when `base` itself holds pending content, so other states
+ * are returned as merged. If any step throws, `merged` is returned as it is: the policy
+ * drops content only when what is left applies.
+ */
+function dropExpiredPending(
+  base: Uint8Array[],
+  rows: Uint8Array[],
+  merged: { update: Uint8Array; pending: boolean },
+): Uint8Array {
+  if (!merged.pending || !usable(base)?.pending) return merged.update;
+  try {
+    const doc = new Y.Doc({ gc: false });
+    Y.applyUpdate(doc, merged.update);
+    doc.store.pendingStructs = null;
+    doc.store.pendingDs = null;
+    const update = Y.mergeUpdates([Y.encodeStateAsUpdate(doc), ...rows]);
+    Y.applyUpdate(new Y.Doc(), update);
+    return update;
+  } catch {
+    return merged.update;
+  }
 }
 
 /**
@@ -81,14 +126,18 @@ export function usableSnapshot(state: Uint8Array): boolean {
  * The blamed row is the one whose arrival makes the state fail, so when an earlier row
  * fails only once a later valid row is present, the later one is blamed and the earlier
  * one kept. Skipped rows are never deleted, so an operator can still recover it.
+ *
+ * Content `base` held pending that is still pending after the merge is left out
+ * (`dropExpiredPending`, #215).
  */
 export function mergeSkippingCorrupt(
   base: Uint8Array[],
   tail: { seq: number; update: Uint8Array }[],
 ): { update: Uint8Array; corrupt: number[] } | null {
-  const clean = usable([...base, ...tail.map((r) => r.update)]);
-  if (clean) return { update: clean, corrupt: [] };
-  let kept = usable(base);
+  const updates = tail.map((r) => r.update);
+  const clean = usable([...base, ...updates]);
+  if (clean) return { update: dropExpiredPending(base, updates, clean), corrupt: [] };
+  let kept = usable(base)?.update;
   if (!kept) return null;
   const corrupt: number[] = [];
   let rest = tail.filter((row) => {
@@ -101,7 +150,11 @@ export function mergeSkippingCorrupt(
     const withRows = (count: number) =>
       usable([state, ...rest.slice(0, count).map((r) => r.update)]);
     const all = withRows(rest.length);
-    if (all) return { update: all, corrupt: corrupt.sort((a, b) => a - b) };
+    if (all) {
+      corrupt.sort((a, b) => a - b);
+      const rows = tail.filter((r) => !corrupt.includes(r.seq)).map((r) => r.update);
+      return { update: dropExpiredPending(base, rows, all), corrupt };
+    }
     // `kept` with no rows of `rest` applies, and with all of them doesn't: find the
     // shortest failing prefix, keeping the merged state of the longest one that applies.
     let good = 0;
@@ -112,7 +165,7 @@ export function mergeSkippingCorrupt(
       const merged = withRows(mid);
       if (merged) {
         good = mid;
-        goodState = merged;
+        goodState = merged.update;
       } else bad = mid;
     }
     kept = goodState;

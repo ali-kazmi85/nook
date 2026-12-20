@@ -61,3 +61,25 @@ export function addFixedNote(doc: Y.Doc, id: string, text: string): void {
     getObjectsMap(doc).set(id, map);
   });
 }
+
+/** A client id no generated session uses (they take small ids). */
+export const BOGUS_CLIENT = 0x7fff_0001;
+
+/**
+ * A crafted bogus pending struct: a note by a client the board never saw, at clock > 0,
+ * like a bit flip in a row's client id or clock. Its clocks below never arrive.
+ */
+export function bogusStruct(client = BOGUS_CLIENT): Uint8Array {
+  const doc = new Y.Doc();
+  doc.clientID = client;
+  addNote(doc, 'never stored');
+  const before = Y.encodeStateVector(doc);
+  addNote(doc, 'bogus');
+  return Y.encodeStateAsUpdate(doc, before);
+}
+
+/** A crafted bogus pending deletion: client 99's clocks 3 and 4, which no row creates. */
+export function bogusDelete(client = 99): Uint8Array {
+  // A V1 update with no structs and one delete range; every number is one varuint byte.
+  return new Uint8Array([0, 1, client, 1, 3, 2]);
+}
