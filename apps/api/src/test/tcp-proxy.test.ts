@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisProxy, respCommands, type TcpProxy } from './tcp-proxy';
 
@@ -24,6 +26,139 @@ async function client(proxy: TcpProxy) {
     },
   };
 }
+
+/**
+ * The local addresses of this process's TCP sockets, as `host:port`, from the OS socket
+ * table: what the kernel holds, which no listener's events show.
+ */
+async function localAddresses(): Promise<string[]> {
+  const { stdout } = await promisify(execFile)('lsof', [
+    '-nP',
+    '-a',
+    '-p',
+    String(process.pid),
+    '-iTCP',
+    '-Fn',
+  ]);
+  return stdout
+    .split('\n')
+    .filter((line) => line.startsWith('n'))
+    .map((line) => line.slice(1).split('->')[0] ?? '');
+}
+
+/** How a fresh connection to `port` goes: `connect`, or the error code. */
+function connectOutcome(port: number): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve('connect');
+    });
+    socket.once('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
+  });
+}
+
+const listenOnAnyPort = (server: net.Server) =>
+  new Promise<number>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port));
+  });
+
+describe('redisProxy port while stopped (#210)', () => {
+  let echo: net.Server;
+
+  beforeEach(async () => {
+    echo = net.createServer((socket) => socket.pipe(socket));
+    await listenOnAnyPort(echo);
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await new Promise((resolve) => echo.close(resolve));
+  });
+
+  const echoUrl = () => `redis://127.0.0.1:${(echo.address() as net.AddressInfo).port}`;
+
+  it('keeps the port bound while stopped: refused, out of every listen(0), and its own again on start', async () => {
+    const proxy = await redisProxy(echoUrl());
+    const port = Number(new URL(proxy.url).port);
+    const competitors: net.Server[] = [];
+    try {
+      await proxy.stop();
+      // The kernel gives listen(0) only ports no socket is bound to.
+      expect(await localAddresses()).toContain(`127.0.0.1:${port}`);
+      expect(await connectOutcome(port)).toBe('ECONNREFUSED');
+      for (let i = 0; i < 1000; i++) {
+        const competitor = net.createServer((socket) => socket.end('wrong server'));
+        competitors.push(competitor);
+        expect(await listenOnAnyPort(competitor)).not.toBe(port);
+      }
+      expect(await connectOutcome(port)).toBe('ECONNREFUSED');
+
+      await proxy.start();
+      const c = await client(proxy);
+      try {
+        expect(await c.echo('a')).toBe('a');
+      } finally {
+        c.socket.destroy();
+      }
+    } finally {
+      await Promise.all(competitors.map((s) => new Promise((resolve) => s.close(resolve))));
+      await proxy.close();
+    }
+  }, 30_000);
+
+  it('releases the port on close()', async () => {
+    const proxy = await redisProxy(echoUrl());
+    const port = Number(new URL(proxy.url).port);
+    await proxy.close();
+    expect(await localAddresses()).not.toContain(`127.0.0.1:${port}`);
+    expect(await connectOutcome(port)).toBe('ECONNREFUSED');
+  });
+
+  /** Records every server and connection the proxy opens, failing what `fail` names. */
+  function recordSockets(fail: { holder?: boolean; proxyListen?: boolean }) {
+    const createServer = net.createServer;
+    const connect = net.connect;
+    const servers: net.Server[] = [];
+    const holders: net.Socket[] = [];
+    vi.spyOn(net, 'createServer').mockImplementation(((
+      ...args: Parameters<typeof createServer>
+    ) => {
+      const server = createServer(...args);
+      servers.push(server);
+      // The first server is the reservation's anchor, the second the proxy's own.
+      if (fail.proxyListen && servers.length === 2) {
+        server.listen = (() => {
+          process.nextTick(() => server.emit('error', new Error('port taken')));
+          return server;
+        }) as typeof server.listen;
+      }
+      return server;
+    }) as typeof net.createServer);
+    vi.spyOn(net, 'connect').mockImplementation(((options: net.TcpNetConnectOpts) => {
+      // Port 1 has no listener: the holder's connection is refused.
+      const holder = connect(fail.holder ? { ...options, port: 1 } : options);
+      holders.push(holder);
+      return holder;
+    }) as typeof net.connect);
+    return { servers, holders };
+  }
+
+  it('rejects, and closes what it opened, when the port cannot be reserved', async () => {
+    const { servers, holders } = recordSockets({ holder: true });
+    await expect(redisProxy(echoUrl())).rejects.toThrow('could not reserve a port');
+    expect(servers.map((s) => s.listening)).toEqual([false]);
+    expect(holders.map((h) => h.destroyed)).toEqual([true]);
+  });
+
+  it('rejects, and releases the port, when the first start fails', async () => {
+    const { servers, holders } = recordSockets({ proxyListen: true });
+    await expect(redisProxy(echoUrl())).rejects.toThrow('port taken');
+    expect(servers[0]?.listening).toBe(false);
+    expect(holders.map((h) => h.destroyed)).toEqual([true]);
+  });
+});
 
 describe('redisProxy freeze (#128)', () => {
   let echo: net.Server;
