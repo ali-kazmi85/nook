@@ -98,6 +98,13 @@ async function waitForLockWaiter(): Promise<void> {
 
 const uniqueSlug = (prefix: string) => `${prefix}-${randomUUID()}`;
 
+/**
+ * The start of the one statement an append is (#218): the board row lock, as a CTE the
+ * rest of the statement reads.
+ */
+const APPEND_LOCKS_FIRST =
+  /^\s*with locked as materialized \(\s*select id from boards where id = \$1::uuid for update\s*\)/i;
+
 describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
   let handle: DbHandle;
 
@@ -227,23 +234,42 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     );
   });
 
+  /**
+   * Each writer's updates are stored in the order it made them, as the gateway stores them
+   * (one append at a time per board and instance, and stored before relayed, ADR-003), while
+   * the writers' appends and two compactions race. Appending one writer's updates all at
+   * once could store an update before the one it builds on, and a compaction between the
+   * two then leaves the first one's content out of loads as expired pending content (#215,
+   * which keeps its rows): not a lost update, and nothing the gateway does.
+   */
   it('loses no update when appends race with compaction', async () => {
     const { board } = await createBoardIfAbsent(handle.db, uniqueSlug('concurrent'), 'Busy');
-    const { doc, updates } = recordingDoc();
-    editBoard(doc);
-    const text = doc.getText('scratch');
-    for (let i = 0; i < 30; i++) text.insert(text.length, String(i % 10));
+    const expected = new Y.Doc();
+    const writers = Array.from({ length: 4 }, (_, w) => {
+      const { doc, updates } = recordingDoc();
+      editBoard(doc);
+      const text = doc.getText('scratch');
+      for (let i = 0; i < 30; i++) text.insert(text.length, String((w + i) % 10));
+      for (const u of updates) Y.applyUpdate(expected, u);
+      return updates;
+    });
 
     await Promise.all([
-      ...updates.map((u) => appendUpdate(handle.db, board.id, u)),
+      // Two writers append one update at a time, two in batches of three (#141).
+      ...writers.map(async (updates, w) => {
+        for (let i = 0; i < updates.length; i += w < 2 ? 1 : 3) {
+          if (w < 2) await appendUpdate(handle.db, board.id, updates[i] as Uint8Array);
+          else await appendUpdates(handle.db, board.id, updates.slice(i, i + 3));
+        }
+      }),
       compact(handle.db, board.id),
       compact(handle.db, board.id),
     ]);
     await compact(handle.db, board.id);
 
     const loaded = docFrom((await loadBoardState(handle.db, board.id)).update);
-    expect(contentOf(loaded)).toEqual(contentOf(doc));
-    expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(doc));
+    expect(contentOf(loaded)).toEqual(contentOf(expected));
+    expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(expected));
   });
 
   it('loads complete state when a compaction commits between its reads', async () => {
@@ -422,7 +448,10 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
    * Holds the board row lock from another session while `run` starts, and returns the
    * statement that ends up waiting on it. Inserts and updates that reference the board
    * would wait too (foreign keys take a share lock on it), so the test checks that the
-   * statement waiting is the `SELECT … FOR UPDATE` itself.
+   * statement waiting is the `SELECT … FOR UPDATE` itself. Once it waits, the holder takes
+   * a seq (`heldSeq`): a statement that took its seqs before waiting has seqs below it,
+   * the race ADR-004 prevents. An append is one statement (#218), so its text only shows
+   * which statement waits, and `heldSeq` shows where in it.
    */
   async function waiterOnRowLock<T>(boardId: string, run: () => Promise<T>) {
     const holder = new pg.Client({ connectionString: databaseUrl });
@@ -447,8 +476,11 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
         waiting = blocked.rows[0]?.query ?? '';
         if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10));
       }
+      const held = await holder.query<{ seq: string }>(
+        `SELECT nextval(pg_get_serial_sequence('board_updates', 'seq')) AS seq`,
+      );
       await holder.query('COMMIT');
-      return { waiting, result: await pending };
+      return { waiting, heldSeq: Number(held.rows[0]?.seq), result: await pending };
     } finally {
       await Promise.all([holder.end(), observer.end()]);
     }
@@ -459,12 +491,12 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     const { doc, updates } = recordingDoc();
     editBoard(doc);
 
-    const { waiting, result } = await waiterOnRowLock(board.id, () =>
+    const { waiting, heldSeq, result } = await waiterOnRowLock(board.id, () =>
       appendUpdate(handle.db, board.id, updates[0] as Uint8Array),
     );
 
-    expect(waiting).toMatch(/^select .* for update$/i);
-    expect(result).toBeGreaterThan(0);
+    expect(waiting).toMatch(APPEND_LOCKS_FIRST);
+    expect(result).toBeGreaterThan(heldSeq);
   });
 
   it('appendUpdates waits for the board row lock (ADR-004, #141)', async () => {
@@ -472,12 +504,13 @@ describe.skipIf(!databaseUrl)('board repository (Postgres)', () => {
     const { doc, updates } = recordingDoc();
     editBoard(doc);
 
-    const { waiting, result } = await waiterOnRowLock(board.id, () =>
+    const { waiting, heldSeq, result } = await waiterOnRowLock(board.id, () =>
       appendUpdates(handle.db, board.id, updates),
     );
 
-    expect(waiting).toMatch(/^select .* for update$/i);
+    expect(waiting).toMatch(APPEND_LOCKS_FIRST);
     expect(result).toHaveLength(updates.length);
+    expect(Math.min(...result)).toBeGreaterThan(heldSeq);
   });
 
   it('appendUpdates stores one row per update in one go, and moves last_seq to the last (#141)', async () => {
