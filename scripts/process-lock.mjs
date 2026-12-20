@@ -3,20 +3,33 @@
 // time, so a PID the OS has reused never counts as the holder, and a holder that died
 // without giving the lock back leaves a lock the next taker takes over.
 import { spawnSync } from 'node:child_process';
-import { linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { linkSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 
 /** @typedef {{ pid: number, started: string, cwd: string }} Holder */
 
+/** @typedef {{ status: number | null, stdout: string, error?: Error }} PsResult */
+
+/** @param {string[]} args @returns {PsResult} */
+const runPs = (args) => spawnSync('ps', args, { encoding: 'utf8' });
+
 /**
  * When process `pid` started, as `ps` prints it, or undefined if there is no such process.
+ * Throws when `ps` can't tell (it didn't start, was killed, or printed nothing yet exited
+ * 0): a holder is never judged gone on a failed probe (#330).
  * @param {number} pid
+ * @param {(args: string[]) => PsResult} [run]
  * @returns {string | undefined}
  */
-export function processStart(pid) {
+export function processStart(pid, run = runPs) {
   if (!Number.isInteger(pid) || pid < 1) return undefined;
-  const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
-  const started = ps.status === 0 ? ps.stdout.trim() : '';
-  return started === '' ? undefined : started;
+  const ps = run(['-o', 'lstart=', '-p', String(pid)]);
+  const out = typeof ps.stdout === 'string' ? ps.stdout.trim() : '';
+  if (ps.error === undefined && ps.status === 0 && out !== '') return out;
+  // ps exits 1, printing no process, when none has that PID (macOS also says why on stderr).
+  if (ps.error === undefined && ps.status === 1 && out === '') return undefined;
+  const why = ps.error?.message ?? `exit status ${ps.status}`;
+  throw new Error(`lock: ps can't tell whether process ${pid} runs (${why})`);
 }
 
 /**
@@ -32,11 +45,16 @@ export function holderFor(pid) {
 
 /**
  * Whether the process a holder names still runs: the same PID, started at the same time.
+ * A probe that fails counts as alive, so the lock is waited for, never taken (#330).
  * @param {Holder} holder
  * @param {(pid: number) => string | undefined} [start]
  */
 export function alive(holder, start = processStart) {
-  return start(holder.pid) === holder.started;
+  try {
+    return start(holder.pid) === holder.started;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -69,29 +87,57 @@ export function readLock(path) {
 const is = (error, code) => /** @type {NodeJS.ErrnoException} */ (error).code === code;
 
 /**
- * Removes a lock left by a holder that is gone, whose content was `raw`. It is moved aside
- * first (rename is atomic), so a fresh lock another run took meanwhile is put back, not
- * deleted.
+ * Puts a file holding `content` at `path` unless one is there, never half-written: it is
+ * written aside, then hard-linked into place. Returns whether it did.
+ * @param {string} path
+ * @param {string} content
+ * @param {number} pid ours, naming the file written aside
+ */
+function place(path, content, pid) {
+  const temp = `${path}.${pid}`;
+  writeFileSync(temp, content);
+  try {
+    linkSync(temp, path);
+    return true;
+  } catch (error) {
+    if (!is(error, 'EEXIST')) throw error;
+    return false;
+  } finally {
+    unlinkSync(temp);
+  }
+}
+
+/**
+ * Removes the lock at `path` if it still holds `raw`, content left by a holder that is gone
+ * (#330). Only the run holding this content's breaker, `<path>.break-<hash of raw>` (taken
+ * like a lock), may remove it, and it reads the lock again under the breaker first. A gone
+ * holder can't take the lock again, so content still equal to `raw` is the stale lock
+ * itself, and a fresh lock (another PID or start time) is never removed. A breaker left by
+ * a run that died is broken the same way, one level down. Returns the breaker's holder
+ * while a live one has it (the caller waits), or undefined once it has done its part.
  * @param {string} path
  * @param {string} raw
- * @param {number} pid ours, naming the aside file
+ * @param {Holder} holder
+ * @param {(h: Holder) => boolean} isAlive
+ * @returns {{ raw: string, holder: Holder } | undefined}
  */
-function takeOver(path, raw, pid) {
-  const aside = `${path}.stale-${pid}`;
-  try {
-    renameSync(path, aside);
-  } catch (error) {
-    if (is(error, 'ENOENT')) return;
-    throw error;
+function breakStale(path, raw, holder, isAlive) {
+  const hash = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  const breaker = `${path}.break-${hash}`;
+  if (place(breaker, JSON.stringify(holder), holder.pid)) {
+    try {
+      if (readLock(path)?.raw === raw) unlinkSync(path);
+    } finally {
+      unlinkSync(breaker);
+    }
+    return undefined;
   }
-  try {
-    if (readFileSync(aside, 'utf8') !== raw) linkSync(aside, path);
-  } catch (error) {
-    // EEXIST: a third run took the lock in the instant between the rename and the link.
-    if (!is(error, 'EEXIST')) throw error;
-  } finally {
-    unlinkSync(aside);
+  const current = readLock(breaker);
+  if (current === undefined) return undefined;
+  if (current.holder === null || !isAlive(current.holder)) {
+    return breakStale(breaker, current.raw, holder, isAlive);
   }
+  return { raw: current.raw, holder: current.holder };
 }
 
 /**
@@ -115,33 +161,26 @@ export async function acquire(path, holder, options = {}) {
   } = options;
   const deadline = now() + timeoutMs;
   const mine = JSON.stringify(holder);
-  const temp = `${path}.${holder.pid}`;
   let waitingFor;
   for (;;) {
-    writeFileSync(temp, mine);
-    try {
-      linkSync(temp, path);
-      return;
-    } catch (error) {
-      if (!is(error, 'EEXIST')) throw error;
-    } finally {
-      unlinkSync(temp);
-    }
+    if (place(path, mine, holder.pid)) return;
     const current = readLock(path);
     if (current === undefined) continue;
-    if (current.holder === null || !isAlive(current.holder)) {
-      takeOver(path, current.raw, holder.pid);
-      continue;
-    }
-    const { pid, cwd } = current.holder;
+    const live = current.holder !== null && isAlive(current.holder) ? current.holder : null;
+    const blocker = live
+      ? { raw: current.raw, holder: live }
+      : breakStale(path, current.raw, holder, isAlive);
+    if (blocker === undefined) continue;
+    const { pid, cwd } = blocker.holder;
     if (now() >= deadline) {
+      const state = live ? 'held' : 'being taken over';
       throw new Error(
-        `${name}: ${path} is held by PID ${pid} (running in ${cwd}), still after ` +
+        `${name}: ${path} is ${state} by PID ${pid} (running in ${cwd}), still after ` +
           `${Math.round(timeoutMs / 1000)} s`,
       );
     }
-    if (waitingFor !== current.raw) onWait(current.holder);
-    waitingFor = current.raw;
+    if (waitingFor !== blocker.raw) onWait(blocker.holder);
+    waitingFor = blocker.raw;
     await sleep(pollMs);
   }
 }

@@ -99,7 +99,9 @@ async function run(args) {
     await acquire(path, holder, { name: 'run lock', timeoutMs: 0 });
   } catch (error) {
     const holding = readLock(path)?.holder;
-    if (!holding || !alive(holding)) throw error;
+    // Another take is clearing a stale lock (#330): refused like a live holder.
+    const breaking = /is being taken over by PID/.test(/** @type {Error} */ (error).message);
+    if (!breaking && (!holding || !alive(holding))) throw error;
     return {
       code: 1,
       out:
