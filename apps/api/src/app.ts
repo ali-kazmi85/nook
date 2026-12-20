@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { secureHeaders } from 'hono/secure-headers';
 import type { HealthResponse } from '@nook/shared';
-import { boardsRoutes, type BoardsDeps } from './boards/routes';
+import { boardsRoutes, type BoardsDeps, type OriginCheck } from './boards/routes';
 import { cronRoutes, type CronDeps } from './cron/routes';
 import { nodeClientIp } from './http/client-ip';
 import { apiError } from './http/errors';
 import { errorSummary } from './log';
 import { METRICS_BEACONS_PER_IP, metricsRoutes, type MetricsDeps } from './metrics/routes';
 import { createMemoryRateLimiter } from './rate-limit';
+import { SAME_ORIGIN_ONLY } from './sync/origin';
 
 export interface AppOptions {
   version: string;
@@ -15,6 +16,8 @@ export interface AppOptions {
   environment?: string;
   /** The boards API's dependencies, or null when there's no database (boards then answer 503). */
   boards?: () => BoardsDeps | null;
+  /** Which pages may call the boards API (ADR-013, #227); by default only the API's own host. */
+  origins?: OriginCheck;
   /** The Vercel Schedule jobs' dependencies; by default they refuse to run (503). */
   cron?: () => CronDeps;
   /** The client metrics beacon's limit and client address (#27); by default, the socket's peer. */
@@ -27,6 +30,7 @@ export function createApp({
   version,
   environment = 'local',
   boards = () => null,
+  origins = { policy: SAME_ORIGIN_ONLY, trustProxy: false },
   cron = NO_CRON,
   metrics = {
     limiter: createMemoryRateLimiter(METRICS_BEACONS_PER_IP),
@@ -46,7 +50,7 @@ export function createApp({
   );
 
   app.get('/health', (c) => c.json({ ok: true, version, environment } satisfies HealthResponse));
-  app.route('/boards', boardsRoutes(boards));
+  app.route('/boards', boardsRoutes(boards, origins));
   app.route('/cron', cronRoutes(cron));
   app.route('/metrics', metricsRoutes(metrics));
 

@@ -7,8 +7,9 @@ import { RestartableApi } from './acceptance/restartableApi';
 import { createBoard, hasLocalDb, NO_DB_REASON } from './database';
 
 /**
- * The gateway refuses sockets opened by other sites (ADR-013, #149), through the real
- * stack: the page's WebSocket goes through the Vite preview proxy to the local API.
+ * The gateway refuses sockets opened by other sites (ADR-013, #149), and the boards API
+ * their requests (#227), through the real stack: the page's WebSocket and fetches go
+ * through the Vite preview proxy to the local API.
  * The foreign page is served by the test itself. Chromium's Local Network Access
  * checks would block that page's socket to localhost before it reached the gateway, so
  * they're off here: a deployed gateway isn't on the visitor's local network, so only
@@ -122,6 +123,88 @@ test("the API logs the foreign page's refused socket as ws_origin_refused", asyn
           host: 'foreign-site.test',
         },
       ]);
+  } finally {
+    await api.stop();
+  }
+});
+
+/** Serves the foreign page from the test itself and opens it. */
+async function openForeignPage(page: Page): Promise<void> {
+  await page.route(`${FOREIGN}/**`, (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>other site</title>' }),
+  );
+  await page.goto(`${FOREIGN}/`);
+  expect(await page.evaluate(() => location.origin)).toBe(FOREIGN);
+}
+
+/** `POST /api/boards` from the page, as the app sends it: the status, or `failed`. */
+function postBoard(page: Page, url: string, name: string): Promise<number | 'failed'> {
+  return page.evaluate(
+    ({ url, name }) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name }),
+      }).then(
+        (res) => res.status,
+        () => 'failed' as const,
+      ),
+    { url, name },
+  );
+}
+
+test('a page on another site cannot create boards; the app on its own origin can', async ({
+  page,
+  baseURL,
+}) => {
+  const name = `origin-${Date.now().toString(36)}`;
+  const url = new URL('/api/boards', baseURL).href;
+
+  await openForeignPage(page);
+  // Refused (403), so the page sees a failed fetch and no board is created.
+  expect(await postBoard(page, url, name)).toBe('failed');
+
+  await page.goto('/');
+  expect((await page.request.get(`/api/boards/${name}`)).status()).toBe(404);
+  expect(await postBoard(page, url, name)).toBe(201);
+  expect(
+    await page.evaluate((path) => fetch(path).then((res) => res.status), `/api/boards/${name}`),
+  ).toBe(200);
+});
+
+test("another site's requests are refused before the REST limit and logged as rest_origin_refused", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const api = await RestartableApi.start();
+  try {
+    const slug = await createBoard();
+    const base = `http://127.0.0.1:${api.port}/api/boards`;
+    await openForeignPage(page);
+    expect(await postBoard(page, base, slug)).toBe('failed');
+    // More than the 120 a minute REST limit (ADR-007), as images or no-cors fetches,
+    // which carry no Origin, only `Sec-Fetch-Site: cross-site`.
+    // The responses fail the page either way (the API's Cross-Origin-Resource-Policy);
+    // the log below shows each request reached the API.
+    await page.evaluate(async (url) => {
+      await Promise.allSettled(Array.from({ length: 130 }, () => fetch(url, { mode: 'no-cors' })));
+    }, `${base}/${slug}`);
+
+    await expect
+      .poll(() => api.events().filter((event) => event.event === 'rest_origin_refused').length)
+      .toBe(131);
+    const refusals = api.events().filter((event) => event.event === 'rest_origin_refused');
+    expect(refusals[0]).toEqual({
+      event: 'rest_origin_refused',
+      reason: 'not_allowed',
+      scheme: 'http',
+      host: 'foreign-site.test',
+    });
+    expect(refusals.slice(1)).toEqual(
+      Array.from({ length: 130 }, () => ({ event: 'rest_origin_refused', reason: 'cross_site' })),
+    );
+    // None of them spent this address's REST budget.
+    expect((await fetch(`${base}/${slug}`)).status).toBe(200);
   } finally {
     await api.stop();
   }
