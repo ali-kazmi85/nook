@@ -12,7 +12,12 @@ import { createSyncServer } from './http';
 
 const databaseUrl = testDatabaseUrl();
 
-describe('WebSocket gateway function server', () => {
+/**
+ * The rate-limit tests open 61 sockets one after another, each looked up in Postgres:
+ * well under a second alone, but past Vitest's 5 s default on a machine shared with
+ * other test runs (#205).
+ */
+describe('WebSocket gateway function server', { timeout: 30_000 }, () => {
   let server: Server | undefined;
 
   afterEach(async () => {

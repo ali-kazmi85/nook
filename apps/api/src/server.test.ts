@@ -8,6 +8,7 @@ import { createDb } from './db/client';
 import { createBoardIfAbsent } from './db/repository';
 import { testDatabaseUrl } from './db/test-database';
 import { localRedisUrl } from './test/redis';
+import { CHILD_TEST_TIMEOUT_MS } from './test/run-node';
 import { connect, type TestClient } from './test/ws';
 
 const apiDir = fileURLToPath(new URL('..', import.meta.url));
@@ -55,7 +56,14 @@ async function listeningPort(server: ReturnType<typeof startServer>): Promise<nu
   }
 }
 
-describe('local API server: test gateway limits (#96)', () => {
+/**
+ * Each test boots the API in a child (`node --import tsx`, which compiles the server on
+ * the way), which can take many seconds on a loaded machine (#205): the same budget as
+ * the other CLI tests. The raised-limits tests also open 82 sockets on top.
+ */
+const RAISED_LIMITS_TIMEOUT_MS = CHILD_TEST_TIMEOUT_MS + 30_000;
+
+describe('local API server: test gateway limits (#96)', { timeout: CHILD_TEST_TIMEOUT_MS }, () => {
   let server: ReturnType<typeof startServer> | undefined;
   const clients: TestClient[] = [];
 
@@ -131,12 +139,12 @@ describe('local API server: test gateway limits (#96)', () => {
   it.skipIf(!databaseUrl)(
     'lets one IP past the production limits when they are raised (in-process limits)',
     () => raisedLimits(databaseUrl ?? ''),
-    30_000,
+    RAISED_LIMITS_TIMEOUT_MS,
   );
 
   it.skipIf(!databaseUrl || !redisUrl)(
     'lets one IP past the production limits when they are raised (Redis limits and slots)',
     async () => raisedLimits(databaseUrl ?? '', await ownRedisDatabase(redisUrl ?? '')),
-    30_000,
+    RAISED_LIMITS_TIMEOUT_MS,
   );
 });

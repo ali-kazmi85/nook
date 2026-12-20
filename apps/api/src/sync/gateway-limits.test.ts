@@ -27,7 +27,12 @@ import { updateFrame } from './protocol';
  * sides of a refusal: the sender is closed with a specific code and reason, other
  * clients never receive the change, and the store never holds it.
  */
-describe('sync gateway limits', () => {
+/**
+ * Boards at their limits take seconds of Yjs work alone (5,000 notes sent one at a time,
+ * 1 MiB frames); several times that when other test runs share the CPU (#205), so every
+ * test gets more than Vitest's 5 s default. The 20 MB ones set their own.
+ */
+describe('sync gateway limits', { timeout: 30_000 }, () => {
   let servers: TestServer[] = [];
   let clients: YClient[] = [];
 

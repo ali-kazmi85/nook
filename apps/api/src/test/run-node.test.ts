@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CHILD_EXIT_TIMEOUT_MS, CHILD_TEST_TIMEOUT_MS, runNode } from './run-node';
 
-const SHORT_MS = 3_000;
+// Children that exit on their own get runNode's default timeout: a spawn on a loaded
+// machine can take seconds (#205), and the timeout only bounds a hang. The tests of the
+// kill itself pass a short one.
 
 describe(
   'runNode (child-process runner for CLI tests, #203)',
@@ -36,7 +38,7 @@ describe(
         { code: null, signal: 'SIGKILL' },
       ],
     ])('resolves with the outcome when the child %s', async (_name, code, expected) => {
-      const result = await runNode(['-e', code], {}, { timeoutMs: SHORT_MS });
+      const result = await runNode(['-e', code], {});
       expect(result).toMatchObject(expected);
     });
 
@@ -49,7 +51,8 @@ describe(
           { timeoutMs: 500 },
         ),
       ).rejects.toThrow(/did not exit within 500 ms[\s\S]*still here/);
-      expect(Date.now() - started).toBeLessThan(SHORT_MS);
+      // Killed on the given timeout, well before the default one.
+      expect(Date.now() - started).toBeLessThan(CHILD_EXIT_TIMEOUT_MS);
     });
 
     it('kills a child that ignores SIGTERM', async () => {
@@ -64,12 +67,12 @@ describe(
 
     it('rejects when the child floods its output past the buffer', async () => {
       await expect(
-        runNode(['-e', 'process.stdout.write("x".repeat(2_000_000))'], {}, { timeoutMs: SHORT_MS }),
+        runNode(['-e', 'process.stdout.write("x".repeat(2_000_000))'], {}),
       ).rejects.toMatchObject({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
     });
 
     it('reports exit 1 for a script that does not exist', async () => {
-      const result = await runNode(['src/test/no-such-file.mjs'], {}, { timeoutMs: SHORT_MS });
+      const result = await runNode(['src/test/no-such-file.mjs'], {});
       expect(result.code).toBe(1);
       expect(result.stderr).toContain('Cannot find module');
     });
@@ -83,7 +86,6 @@ describe(
             'console.log(JSON.stringify(Object.keys(process.env).filter((k) => k !== "__CF_USER_TEXT_ENCODING").sort()))',
           ],
           { GIVEN: 'yes' },
-          { timeoutMs: SHORT_MS },
         );
         expect(JSON.parse(result.stdout)).toEqual(['GIVEN', 'PATH']);
       } finally {
@@ -95,7 +97,6 @@ describe(
       const result = await runNode(
         ['--import', 'tsx', '-e', 'const n: number = process.ppid; console.log(n)'],
         {},
-        { timeoutMs: SHORT_MS * 3 },
       );
       expect(result).toMatchObject({ code: 0 });
       expect(Number(result.stdout)).toBe(process.pid);
