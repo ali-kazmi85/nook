@@ -701,14 +701,15 @@ describe.skipIf(!databaseUrl || !redisUrl)('realtime gateway on Postgres + Redis
     return { p95, appendMaxMs };
   }
 
-  // Under ADR-003 an update is relayed only once its append has resolved, so one store
-  // transaction that stalls past the budget delays every update behind it, whatever the
+  // Under ADR-003 an update is relayed only once its append has resolved, and with group
+  // commit it waits for at most two appends: the one in flight and its own (#141). So one
+  // store transaction of half the budget or more can push updates past it, whatever the
   // gateway does: on a shared CI runner or a loaded machine, about one run in 20 to 60
   // (#141 AC6, #205). Such a run, and only such a run, is measured once more, and that
   // run must make the budget on its own. Over budget with no append stall fails at once.
   it(`delivers updates to a client on another instance in < ${P95_BUDGET_MS} ms at P95`, async () => {
     let run = await p95Run();
-    if (run.p95 >= P95_BUDGET_MS && run.appendMaxMs >= P95_BUDGET_MS) {
+    if (run.p95 >= P95_BUDGET_MS && run.appendMaxMs >= P95_BUDGET_MS / 2) {
       console.log(JSON.stringify({ event: 'sync_latency_retry', reason: 'append stall' }));
       run = await p95Run();
     }
