@@ -452,10 +452,10 @@ describe('gateway storing queued updates together (#141)', ROOM, () => {
 
   /**
    * A batch of a valid update from `a2` and a bad one from a raw socket, behind an
-   * append in flight, while the log sink throws on `failing`, the bad update's report.
-   * After `a2` reconnects, its update must be stored.
+   * append in flight, while the log sink throws on `failing`. With `failAppend`, the
+   * append of `a2`'s update fails too. After `a2` reconnects, its update must be stored.
    */
-  async function acceptedThenThrow(bad: Uint8Array, failing: string) {
+  async function acceptedThenThrow(bad: Uint8Array, failing: string, { failAppend = false } = {}) {
     const store = new HeldStore();
     const board = store.addBoard('room');
     let throwing = false;
@@ -475,11 +475,14 @@ describe('gateway storing queued updates together (#141)', ROOM, () => {
     raw.ws.send(updateFrame(bad));
     await settle();
     throwing = true;
+    // The append in flight goes through; the next one, of `a2`'s update, fails.
+    if (failAppend) store.failAfter = store.started;
 
     store.release();
     await a2.until(() => a2.closes.length > 0, SETTLED_MS);
     expect(a2.closes[0]?.code).toBe(SyncCloseCode.persistFailed);
     throwing = false;
+    store.failAfter = Infinity;
     await a2.connect(url);
     await vi.waitFor(() => expect(noteTexts(store.docOf(board.id))).toContain('accepted'), {
       timeout: SETTLED_MS,
@@ -499,6 +502,12 @@ describe('gateway storing queued updates together (#141)', ROOM, () => {
     addNote(writer, 'skipped');
     addNote(writer, 'after a gap');
     await acceptedThenThrow(updates[1] as Uint8Array, 'update_resync');
+  });
+
+  it('closes the sender of an unstored flush when a log sink throws on persist_fail (#222)', async () => {
+    const rogue = new Y.Doc();
+    rogue.getMap('evil').set('x', 1);
+    await acceptedThenThrow(Y.encodeStateAsUpdate(rogue), 'persist_fail', { failAppend: true });
   });
 
   it('keeps storing when a log sink fails both reports of a flush before a reload', async () => {
