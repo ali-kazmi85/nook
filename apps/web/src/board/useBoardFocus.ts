@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, type RefObject } from 'react';
 import { escapesToBoard, isBackNavigation, isTypingTarget } from '@/canvas/gestures';
 
 type Listening = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
@@ -97,13 +97,16 @@ export function attachBoardFocus({ board, shell, window, document }: BoardFocusP
   };
 }
 
-/** `attachBoardFocus` on the board, its shell, the window and the document while `enabled`. */
+/**
+ * `attachBoardFocus` on the board, its shell, the window and the document while
+ * `enabled`, from the commit that enables it (a layout effect; issue 261).
+ */
 export function useBoardFocus(
   board: RefObject<HTMLElement | null>,
   shell: RefObject<HTMLElement | null>,
   enabled: boolean,
 ): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled || !board.current || !shell.current) return;
     return attachBoardFocus({ board: board.current, shell: shell.current, window, document });
   }, [board, shell, enabled]);

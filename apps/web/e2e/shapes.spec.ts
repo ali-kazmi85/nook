@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardObject, NewBoardObject } from '@nook/shared';
-import { holdReactWorkWhenRailShows } from './lateEffects';
+import { expectPressedWhileHeld, holdReactWorkWhenRailShows } from './lateEffects';
 import { objectPixel } from './objectLayers';
 import { click, drag, objects, onBoard, openBoard, seed, selection } from './selectionBoard';
 
@@ -174,6 +174,7 @@ test('a shortcut the moment the rail shows reaches the tools, even when effects 
   await holdReactWorkWhenRailShows(page);
   await openBoard(page, 'shapes');
   await page.keyboard.press('r');
+  await expectPressedWhileHeld(page, 'r');
   await drag(page, [300, 200], [510, 276]);
   await expect.poll(() => objects(page)).toMatchObject([{ type: 'rect', w: 210, h: 76 }]);
   const at = await onBoard(page, 405, 238);

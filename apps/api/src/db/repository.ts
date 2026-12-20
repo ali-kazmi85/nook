@@ -2,6 +2,7 @@ import { and, asc, eq, gt, lt, lte, notInArray, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import type { Db } from './client';
 import { CorruptSnapshotError, covers, mergeSkippingCorrupt, usableSnapshot } from './merge';
+import { clientsOf, contentOf, isEmpty, minus, union, type Content } from './ranges';
 import { boardSnapshots, boardUpdates, boards, type Board } from './schema';
 
 export type { Board };
@@ -130,7 +131,12 @@ interface SnapshotRow {
   previousForSeq: number | null;
 }
 
-/** Rows in (`after`, `upto`] a compaction deletes, except `keep` (corrupt rows). */
+type Row = { seq: number; update: Uint8Array };
+
+/**
+ * Rows in (`after`, `upto`] a compaction deletes, except `keep`: corrupt rows, and rows
+ * whose content the new snapshot leaves out (#215).
+ */
 interface DeleteRange {
   after: number;
   upto: number;
@@ -150,6 +156,12 @@ interface ReadResult {
    * checks them against it and deletes them.
    */
   keptAfter: number | null;
+  /** Whether `state` left out expired pending content of the snapshot (#215). */
+  expired: boolean;
+  /** The rows after the stored snapshot. */
+  tail: Row[];
+  /** For a compaction with a `deleteRange`: its rows. */
+  between: Row[];
 }
 
 /**
@@ -199,21 +211,31 @@ async function usablePreviousState(db: Db, boardId: string): Promise<Uint8Array 
   return row?.state && usableSnapshot(row.state) ? row.state : null;
 }
 
-/** `base` (if any) and `tail` merged, or null if `base` doesn't parse or apply. */
+/**
+ * `base` (if any) and `tail` merged, or null if `base` doesn't parse or apply. With
+ * `expire`, expired pending content of `base` is left out (#215), and `expired` says
+ * whether any was.
+ */
 function merged(
   base: Uint8Array | undefined,
-  tail: { seq: number; update: Uint8Array }[],
+  tail: Row[],
   uptoSeq: number,
   corruptSnapshot: number | null,
-): BoardState | null {
-  const result = mergeSkippingCorrupt(base ? [base] : [], tail);
+  expire = true,
+): { state: BoardState; expired: boolean } | null {
+  const result = mergeSkippingCorrupt(base ? [base] : [], tail, { expire });
   if (!result) return null;
+  const { update, corrupt, expired } = result;
   return {
-    ...result,
-    seq: Math.max(uptoSeq, tail.at(-1)?.seq ?? 0),
-    tail: tail.length,
-    tailBytes: tail.reduce((sum, r) => sum + r.update.byteLength, 0),
-    corruptSnapshot,
+    state: {
+      update,
+      corrupt,
+      seq: Math.max(uptoSeq, tail.at(-1)?.seq ?? 0),
+      tail: tail.length,
+      tailBytes: tail.reduce((sum, r) => sum + r.update.byteLength, 0),
+      corruptSnapshot,
+    },
+    expired,
   };
 }
 
@@ -246,14 +268,24 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
   const tail = await rowsAfter(db, boardId, since);
   const read = merged(snapshot?.state, tail, since, null);
   const result = (
-    state: BoardState,
+    { state, expired }: { state: BoardState; expired: boolean },
     {
       deleteRange = null,
       keptAfter = null,
-    }: Pick<Partial<ReadResult>, 'deleteRange' | 'keptAfter'> = {},
-  ) => ({ state, snapshot, rowsAfterSnapshot: tail.length, deleteRange, keptAfter });
+      between = [],
+    }: Pick<Partial<ReadResult>, 'deleteRange' | 'keptAfter' | 'between'> = {},
+  ): ReadResult => ({
+    state,
+    expired,
+    snapshot,
+    rowsAfterSnapshot: tail.length,
+    deleteRange,
+    keptAfter,
+    tail,
+    between,
+  });
   // Without a snapshot there is no base input, so the merge can't fail.
-  if (!snapshot) return result(read as BoardState);
+  if (!snapshot) return result(read as { state: BoardState; expired: boolean });
   // A compaction with no tail deletes nothing, so it needs no check.
   if (read && (!compacting || tail.length === 0)) return result(read);
   const upto = previousUpto(snapshot);
@@ -272,21 +304,35 @@ async function readState(db: Db, boardId: string, compacting: boolean): Promise<
   if (previous === null) throw new CorruptSnapshotError(snapshot.uptoSeq);
   const between = await rowsAfter(db, boardId, range.after, range.upto);
   if (read) {
-    // `previous` is usable, so this merge can't fail.
-    const expected = mergeSkippingCorrupt([previous], between) as {
-      update: Uint8Array;
-      corrupt: number[];
-    };
-    if (covers(snapshot.state, expected.update)) {
-      return result(read, { deleteRange: { ...range, keep: expected.corrupt } });
+    // `previous` is usable, so these merges can't fail. A snapshot is merged with expiry,
+    // or without it where `keepDropped` left nothing out (#215); either one will do. The
+    // second merge runs only when the first doesn't match: expiry rebuilds the state from
+    // a doc, whose delete set also lists the children of deleted objects.
+    const expected = (expire: boolean) =>
+      mergeSkippingCorrupt([previous], between, { expire }) as {
+        update: Uint8Array;
+        corrupt: number[];
+      };
+    const coveredBy = (merge: { update: Uint8Array; corrupt: number[] }) =>
+      covers(snapshot.state, merge.update) ? merge : null;
+    const match = coveredBy(expected(true)) ?? coveredBy(expected(false));
+    if (match) {
+      return result(read, { deleteRange: { ...range, keep: match.corrupt }, between });
     }
     // After an old-code compaction the rows after `previous_for_seq` are gone, so the
     // snapshot can't be rebuilt: keep the rows.
     if (upto === null) return result(read, { keptAfter: range.after });
   }
-  // `previous` is usable, so this merge can't fail.
-  const rebuilt = merged(previous, [...between, ...tail], snapshot.uptoSeq, snapshot.uptoSeq);
-  return result(rebuilt as BoardState);
+  // `previous` is usable, so this merge can't fail. Nothing expires here: the rebuilt
+  // snapshot holds all its previous generation held, which the rule in `compact` needs.
+  const rebuilt = merged(
+    previous,
+    [...between, ...tail],
+    snapshot.uptoSeq,
+    snapshot.uptoSeq,
+    false,
+  );
+  return result(rebuilt as { state: BoardState; expired: boolean });
 }
 
 /**
@@ -317,12 +363,57 @@ async function deleteRows(db: Db, boardId: string, { after, upto, keep }: Delete
 }
 
 /**
+ * What a compaction writes and deletes when its snapshot left out expired pending
+ * content of the one it replaces (#215). No compaction may remove the last server copy of
+ * content a client sent, and the next compaction overwrites the replaced snapshot. So:
+ * - Content is left out only when this compaction read its delete range.
+ * - Every row in the delete range with a struct or deletion of a client whose content
+ *   was left out stays, as corrupt rows do, with no judgement of what it covers.
+ * - The content left out (what the replaced snapshot holds that the new one doesn't) and
+ *   every row deleted must lie inside the new snapshot and those rows, by exact struct
+ *   ids and deletions (`contentOf`).
+ * Otherwise nothing is left out: the snapshot is merged again with `expire` off, and the
+ * delete range is the one `readState` checked. That's the case when the content came
+ * from rows that are gone or that no delete range reads (a snapshot from before #215,
+ * one rebuilt by healing, no usable previous generation).
+ */
+function keepDropped(
+  replaced: Uint8Array,
+  { state, tail, deleteRange, between }: ReadResult,
+): { update: Uint8Array; deleteRange: DeleteRange | null } {
+  const whole = () => {
+    // The replaced snapshot is usable (it was merged), so this merge can't fail.
+    const merged = mergeSkippingCorrupt([replaced], tail, { expire: false }) as {
+      update: Uint8Array;
+    };
+    return { update: merged.update, deleteRange };
+  };
+  if (!deleteRange) return whole();
+  const next = contentOf(state.update);
+  const dropped = minus(contentOf(replaced), next);
+  const clients = clientsOf(dropped);
+  const rows = between
+    .filter((r) => !deleteRange.keep.includes(r.seq))
+    .map((r) => ({ seq: r.seq, content: contentOf(r.update) }));
+  const keeps = (r: { content: Content }) =>
+    [...clientsOf(r.content)].some((client) => clients.has(client));
+  const kept = rows.filter(keeps);
+  // Exactly: what leaves the snapshots or is deleted is in the new snapshot or a kept row.
+  const removed = union([dropped, ...rows.filter((r) => !keeps(r)).map((r) => r.content)]);
+  const held = union([next, ...kept.map((r) => r.content)]);
+  if (!isEmpty(minus(removed, held))) return whole();
+  const keep = [...deleteRange.keep, ...kept.map((r) => r.seq)];
+  return { update: state.update, deleteRange: { ...deleteRange, keep } };
+}
+
+/**
  * Folds all updates since the last snapshot into a new snapshot, in one transaction
  * (ADR-004). The replaced snapshot becomes the previous generation, and the rows after
  * it stay until the next compaction, so a corrupt snapshot can be rebuilt (#143); the
  * rows the old previous generation needed are deleted, once the snapshot is checked to
  * cover them. A corrupt snapshot is rebuilt from its previous generation, which stays,
- * and nothing is deleted.
+ * and nothing is deleted. Rows whose content the new snapshot leaves out as expired
+ * pending content stay (`keepDropped`, #215).
  *
  * The replaced snapshot is copied to `previous_state` by Postgres, not sent back, so no
  * statement carries more than one snapshot (`MAX_SNAPSHOT_BYTES`).
@@ -336,20 +427,21 @@ async function deleteRows(db: Db, boardId: string, { after, upto, keep }: Delete
 export async function compact(db: Db, boardId: string): Promise<CompactResult> {
   return db.transaction(async (tx) => {
     await tx.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId)).for('update');
-    const { state, snapshot, rowsAfterSnapshot, deleteRange, keptAfter } = await readState(
-      tx,
-      boardId,
-      true,
-    );
-    const { update, seq, corrupt, corruptSnapshot } = state;
+    const read = await readState(tx, boardId, true);
+    const { state, snapshot, rowsAfterSnapshot, keptAfter } = read;
+    const { seq, corrupt, corruptSnapshot } = state;
     if (snapshot && corruptSnapshot !== null) {
       await tx
         .update(boardSnapshots)
-        .set({ state: update, uptoSeq: seq, previousForSeq: seq, updatedAt: sql`now()` })
+        .set({ state: state.update, uptoSeq: seq, previousForSeq: seq, updatedAt: sql`now()` })
         .where(eq(boardSnapshots.boardId, boardId));
       return { rows: rowsAfterSnapshot, corrupt, corruptSnapshot };
     }
     if (state.tail === 0) return { rows: 0, corrupt, corruptSnapshot };
+    const { update, deleteRange } =
+      snapshot && read.expired
+        ? keepDropped(snapshot.state, read)
+        : { update: state.update, deleteRange: read.deleteRange };
     if (deleteRange) await deleteRows(tx, boardId, deleteRange);
     await tx
       .insert(boardSnapshots)
