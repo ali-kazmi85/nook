@@ -81,23 +81,19 @@ After 3 rounds without both passing, go to **Blocked** with the outstanding find
 ## 4. Ship
 - If QA listed screenshots, have the builder copy the ones worth keeping into `docs/screenshots/` and commit them (`docs(qa): … (#<n>)`). Give it the source path and target name for each.
 - `git push -u origin HEAD`.
-- **File the decisions** once, from the builder's final report. For each `DECISIONS` item, run `factory/decision-issue.mjs` from the repo root, with `--area <area>` if the issue has an `area:<area>` label, giving the title and body in a quoted heredoc (#201). The quoted `<<'END_DECISION'` passes quotes, backslashes, `$` and backticks through as written, so copy the title as is: never escape it, nor put it inside a shell or jq string.
-  ```
-  node factory/decision-issue.mjs --area <area> <<'END_DECISION'
-  Decision: <title>
-  <the options, the trade-off, the default #<n> ships, and the cost to change it>
-  From #<n>.
-  END_DECISION
-  ```
-  It first looks for an issue with that title, open or closed, so a resumed run doesn't file it twice, and prints `{"action":"existing"|"filed","number":<k>,…}`. An existing title, or one differing only in case, spacing, quote or dash style or unicode form (`"matched"` then names it), is used, never filed again. Exit 2 means it couldn't be sure and filed nothing (gh failed, its output was unreadable, or the body doesn't end with `From #<n>.`, which a line equal to `END_DECISION` would cut off): fix what its message names and run it again; if it exits 2 again, write `unfiled: <its message>` in place of the issue number in the PR and the report. Never fall back to `gh issue create` by hand. Keep the numbers for the PR and the report (step 5). If a CI fix report later adds `DECISIONS` items, first check them against **Open decisions** as step 2 does for the builder's report (one with no safe default or that can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`, and if it still ships it, go to **Blocked**), then file the rest the same way and add them to the PR body.
-- `gh pr create --title "<conventional title> (#<n>)" --body` with:
+- **File the decisions** once, from the builder's final report (#201). The decision text never goes through a shell, so nothing in it is quoted, expanded or run. For each `DECISIONS` item:
+  1. With the **Write** tool (not Bash), write a file at a plain absolute path (letters, digits, `.`, `_`, `-` and `/` only), e.g. `<your scratchpad>/decision-<n>-<k>.md`: `Decision: <title>` on the first line, copied as is (never escaped), then the options, the trade-off, the default #<n> ships and the cost to change it, ending with the line `From #<n>.`
+  2. Run `node factory/decision-issue.mjs --file <that path>` from the repo root, adding `--area <area>` if the issue has an `area:<area>` label.
+
+  It first looks for an issue with that title, open or closed, so a resumed run doesn't file it twice, and prints `{"action":"existing"|"filed","number":<k>,…}`. An existing title, or one differing only in case, spacing, quote or dash style, width, invisible characters or accent encoding (`"matched"` then names it), is used, never filed again. Exit 2 means it couldn't be sure and filed nothing (a bad or symlinked `--file`, gh failing, output it couldn't read, or a body not ending with `From #<n>.`): fix what its message names and run it again; if it exits 2 again, the item is `unfiled: <its message>`. Never fall back to `gh issue create` by hand. Keep each `#<k>` (with `"matched"` if printed) or `unfiled:` for the PR and the report (step 5). If a CI fix report later adds `DECISIONS` items, first check them against **Open decisions** as step 2 does for the builder's report (one with no safe default or that can't be undone isn't shipped: send it back once to remove it or report `BLOCKED`, and if it still ships it, go to **Blocked**), then file the rest the same way and add them to the PR body.
+- `gh pr create --title "<conventional title> (#<n>)" --body-file <path>`, the body written with the Write tool (it quotes decision titles, which must not pass through a shell), with:
   - `Closes #<n>`
   - a summary
   - the builder report's full `CRITERIA` table (criterion → test → code path checked), in the wording of its `CRITERIA_SOURCE`, so the `n/a` rows can be audited. If the criteria came from a proposed-criteria comment, link it (`CRITERIA_SOURCE`)
   - the gate results
   - QA evidence, with every screenshot **embedded as an inline image** so it renders in the PR: `![<what it shows>](https://github.com/<owner>/<repo>/blob/<head-sha>/docs/screenshots/<file>.png?raw=true)`. Use the pushed commit SHA (`git rev-parse HEAD`), not the branch name, which is deleted on merge. Don't just list paths.
   - the reviewer verdict
-  - **Decisions:** one line per `DECISIONS` item: the default shipped and its "Decision:" issue (`#<k>`). Omit the section if there were none
+  - **Decisions:** one line per `DECISIONS` item: the default shipped and its "Decision:" issue: `#<k>`, or `#<k> (matched existing title "<matched>")` when the helper printed `"matched"`, or `unfiled: <message>`. Omit the section if there were none
 - `gh pr checks --watch --fail-fast`. CI runs the full e2e suite, the only full run after the builder's first report (QA runs affected specs only), so it stays the gate: no merge until CI passes. If CI fails, get the failing logs (`gh run view --log-failed`).
   - **Perf test only** (`[perf]` FPS assertion): CI runners vary a lot. All-on-screen FPS is usually 38 to 59 for the same code, and occasionally as low as 29 on a slow runner. Playwright already retries once on CI (`retries: 1`), so a failure means two slow samples on the same runner. First re-run the failed job once on a fresh runner (`gh run rerun <run-id> --failed`), and compare against the same metric in main's last few CI runs (`gh run view <id> --log | grep -oE "(all on screen|at 50%)[^\"]*FPS[^\"]*ms"`). Send it to the builder only if it fails again, or lands clearly below main's range.
   - **Anything else:** send the logs to the builder, push its fix, and watch again.
@@ -122,7 +118,7 @@ Merging to `main` deploys to production (https://nook-dun-five.vercel.app).
 ## 5. Report
 First, remove this run's verifier worktrees. Claude Code creates each one at `.claude/worktrees/agent-<agent id>` and keeps it locked while the session lives. Remove **only the ones for agent ids you launched in this run**, using `git worktree remove -f -f .claude/worktrees/agent-<id>` (the double `-f` overrides the lock), then delete each one's branch (`git branch -D worktree-agent-<id>`, if it exists). Skip any id that has no worktree, since unchanged worktrees are removed automatically. Never remove other worktrees: they may belong to live agents in other sessions.
 
-Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed (follow-ups and "Decision:" issues, each with the default shipped).
+Print a short summary: the task, PR link, review rounds, QA result, CI attempts, production check, and triage issues filed (follow-ups and "Decision:" issues, each with the default shipped, written as in the PR's **Decisions** lines, `matched` and `unfiled:` included).
 
 **Triage digest:** if 5 or more issues are labelled `factory:triage` (`gh issue list --label factory:triage --state open`), add a digest to the report. Give one line per issue: what it is in plain words, and your recommendation (promote with a priority, keep, or close). The user promotes them in batches. Don't change triage labels yourself.
 
@@ -159,7 +155,7 @@ Then stop. Under `/loop`, the next iteration picks up the next task with a fresh
 
 ## Blocked
 1. If the branch has commits, push it (`git push -u origin HEAD`). Don't open a PR.
-2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far. If the builder's last report had `DECISIONS` and step 4 hasn't filed them yet, list them in this comment instead of filing them. If step 4 already filed them, link the filed "Decision:" issues.
+2. `gh issue comment <n>` stating exactly what's needed (a decision with no safe default, with its options; a secret name, an account action, or unresolved findings) and what's done so far. If the builder's last report had `DECISIONS` and step 4 hasn't filed them yet, list them in this comment instead of filing them. If step 4 already filed them, link the filed "Decision:" issues, and list any left `unfiled:` with their message. When the comment quotes decision text, write it with the Write tool and pass `--body-file <path>`.
 3. `gh issue edit <n> --add-label factory:blocked --remove-label factory:in-progress`.
 4. `git checkout main`, report it, run **5b. Reflect** (a blocked run always counts as friction), and stop. The next run will pick another task.
 
