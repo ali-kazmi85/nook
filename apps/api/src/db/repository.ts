@@ -86,10 +86,21 @@ export async function appendUpdate(
 }
 
 /**
- * Appends one or more Yjs updates in one transaction, one row each, and returns their
- * seqs in ascending order. Under the board row lock, like {@link appendUpdate}. The gateway
- * stores the updates that queued up behind an append this way (#141), so a board's
+ * Appends one or more Yjs updates, one row each, and returns their seqs in ascending order,
+ * which is the order of `updates`. Under the board row lock, like {@link appendUpdate}. The
+ * gateway stores the updates that queued up behind an append this way (#141), so a board's
  * throughput isn't one update per transaction.
+ *
+ * One statement, so one round trip (#218): append latency bounds realtime latency (ADR-003,
+ * stored before relayed), and on Neon each statement of a transaction is a round trip. A
+ * statement is atomic on its own. In order:
+ * - `locked` takes the board row lock. It's `MATERIALIZED`, and the INSERT reads it only
+ *   through an uncorrelated `EXISTS`, which Postgres runs once before the INSERT's first row,
+ *   so no seq is taken before the lock is held (ADR-004).
+ * - The INSERT takes seqs in the order of `ord`, the index in `updates`. Nothing is inserted
+ *   when the board doesn't exist.
+ * - The UPDATE moves `last_seq` to the highest seq taken. It finds the row by the lock, and
+ *   re-reads its newest version if an appender that held the lock before changed it.
  */
 export async function appendUpdates(
   db: Db,
@@ -97,28 +108,34 @@ export async function appendUpdates(
   updates: readonly Uint8Array[],
   origin: string | null = null,
 ): Promise<number[]> {
-  return db.transaction(async (tx) => {
-    const locked = await tx
-      .select({ id: boards.id })
-      .from(boards)
-      .where(eq(boards.id, boardId))
-      .for('update');
-    if (locked.length === 0) throw new Error(`board ${boardId} not found`);
-    const rows = await tx
-      .insert(boardUpdates)
-      .values(updates.map((update) => ({ boardId, update, origin })))
-      .returning({ seq: boardUpdates.seq });
-    const seqs = rows.map((row) => row.seq).sort((x, y) => x - y);
-    const last = seqs.at(-1);
-    if (last === undefined || seqs.length !== updates.length) {
-      throw new Error('insert into board_updates returned too few rows');
-    }
-    await tx
-      .update(boards)
-      .set({ lastSeq: last, updatedAt: sql`now()` })
-      .where(eq(boards.id, boardId));
-    return seqs;
-  });
+  if (updates.length === 0) throw new Error('appendUpdates needs at least one update');
+  const values = sql.join(
+    updates.map(
+      (update, ord) =>
+        sql`(${sql.param(update, boardUpdates.update)}::bytea, ${sql.raw(`${ord}`)})`,
+    ),
+    sql`, `,
+  );
+  const result = (await db.execute(sql`
+    WITH locked AS MATERIALIZED (
+      SELECT id FROM boards WHERE id = ${boardId}::uuid FOR UPDATE
+    ),
+    input (update, ord) AS (VALUES ${values}),
+    inserted AS (
+      INSERT INTO board_updates (board_id, update, origin)
+      SELECT ${boardId}::uuid, input.update, ${origin}::text FROM input
+      WHERE EXISTS (SELECT 1 FROM locked)
+      ORDER BY input.ord
+      RETURNING seq
+    ),
+    moved AS (
+      UPDATE boards SET last_seq = (SELECT max(seq) FROM inserted), updated_at = now()
+      WHERE id = (SELECT id FROM locked)
+    )
+    SELECT seq FROM inserted ORDER BY seq
+  `)) as unknown as { rows: { seq: string | number }[] };
+  if (result.rows.length === 0) throw new Error(`board ${boardId} not found`);
+  return result.rows.map((row) => Number(row.seq));
 }
 
 /** The empty Yjs update: the previous generation of a board's first snapshot. */
