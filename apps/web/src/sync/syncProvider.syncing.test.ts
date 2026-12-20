@@ -259,9 +259,12 @@ describe('SyncProvider: Syncing while a first download is under way (issue 242)'
     socket.open();
     socket.receive(step1(server));
     socket.receive(step2(server, doc));
+    const timers = vi.getTimerCount();
     socket.receive(piece(0));
     socket.receive(step1(server));
     expect(statuses).toEqual(['live']);
+    // No Syncing timer for a synced socket.
+    expect(vi.getTimerCount()).toBe(timers);
     socket.fireClose(SyncCloseCode.rotate);
     const next = latest();
     next.open();

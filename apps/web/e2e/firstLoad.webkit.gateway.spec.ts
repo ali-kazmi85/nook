@@ -32,8 +32,13 @@ test('12 MB over a 3 Mbit/s link says Syncing, then goes Live on the first socke
   test.setTimeout(120_000);
   const board = await seededBoard(mb(12));
 
-  const { page, sockets } = await joinSlowly(browser, board.slug, 'Slow', (_page, context) =>
-    pacedLink(context, 3),
+  const { page, sockets } = await joinSlowly(
+    browser,
+    board.slug,
+    'Slow',
+    async (_page, context) => {
+      await pacedLink(context, 3);
+    },
   );
 
   await expect(pill(page)).toHaveText('Syncing', { timeout: 20_000 });
