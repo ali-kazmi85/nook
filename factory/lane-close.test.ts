@@ -403,77 +403,114 @@ describe('generated logs', () => {
 });
 
 describe('clean-start marker', () => {
+  const NO = 'Needs clean start: no';
   it.each([
+    // The exact line, and only it, says no.
+    [NO, 'no'],
+    ['Closes #1\n\nA summary.\n\nNeeds clean start: no\n', 'no'],
+    ['  Needs clean start: no  ', 'no'],
+    ['\t Needs clean start: no \t', 'no'],
+    ['Closes #1\r\n\r\nNeeds clean start: no\r\n', 'no'],
+    ['Needs clean start: no\nNeeds clean start: no', 'no'],
+    // No mention at all: the factory-path fallback decides.
+    ['', null],
+    ['Closes #1\n\nA summary.', null],
+    ['A clean start is not needed.', null],
+    // An exact no line plus any other mention: yes wins, in either order.
+    ['Needs clean start: no\nNeeds clean start: yes', 'yes'],
+    ['Needs clean start: yes\nNeeds clean start: no', 'yes'],
+    ['Needs clean start: no\r\nNeeds clean start: yes\r\n', 'yes'],
+    ['Needs clean start: no\n\nThis PR needs clean start handling.', 'yes'],
+    // Yes in any form.
     ['Needs clean start: yes', 'yes'],
     ['needs clean start: YES', 'yes'],
     ['Needs clean start:yes', 'yes'],
     ['Needs clean start : yes  ', 'yes'],
     ['**Needs clean start:** yes', 'yes'],
     ['- Needs clean start: yes', 'yes'],
-    ['* Needs clean start: yes', 'yes'],
-    ['+ Needs clean start: yes', 'yes'],
     ['## Needs clean start: yes', 'yes'],
     ['> Needs clean start: yes', 'yes'],
-    ['Closes #1\r\n\r\nNeeds clean start: yes\r\n', 'yes'],
-    // Review probes (#305 round 1): explicit yeses that must not read as no.
     ['`Needs clean start: yes`', 'yes'],
-    ['- `Needs clean start: yes`', 'yes'],
-    ['1. Needs clean start: yes', 'yes'],
-    ['1) Needs clean start: yes', 'yes'],
-    ['_Needs clean start:_ yes', 'yes'],
-    ['__Needs clean start:__ yes', 'yes'],
-    ['<b>Needs clean start:</b> yes', 'yes'],
-    ['Needs clean start: **yes**', 'yes'],
-    ['Needs clean start: yse', 'yes'],
-    ['Needs clean start:', 'yes'],
-    ['Needs clean start: maybe', 'yes'],
-    ['Needs clean start: not sure', 'yes'],
+    ['A PR says Needs clean start: yes in its body.', 'yes'],
+    ['Needs a clean start: yes', 'yes'],
+    ['<!-- Needs clean start: yes -->', 'yes'],
+    ['```\nNeeds clean start: yes\n```', 'yes'],
+    ['~~~md\nNeeds clean start: yes\n~~~', 'yes'],
+    // Every other form of no is yes: case, punctuation, formatting, typos, extra words.
+    ['Needs clean start: No', 'yes'],
+    ['Needs clean start: NO', 'yes'],
+    ['needs clean start: no', 'yes'],
+    ['Needs clean start: No.', 'yes'],
+    ['Needs clean start: no.', 'yes'],
+    ['Needs clean start:no', 'yes'],
+    ['Needs clean start:  no', 'yes'],
+    ['Needs clean start : no', 'yes'],
+    ['Needs clean start: no (wording only)', 'yes'],
     ['Needs clean start: nope', 'yes'],
-    ['Needs clean start: no\nNeeds clean start: yes', 'yes'],
-    ['```\ncode\n```\nNeeds clean start: yes', 'yes'],
-    ['Needs clean start: no', 'no'],
-    ['Needs clean start: NO ', 'no'],
-    ['**Needs clean start:** no', 'no'],
-    ['Needs clean start: no (wording only)', 'no'],
-    ['Needs clean start: `no`', 'no'],
-    ['Needs clean start: No.', 'no'],
-    ['Needs clean start: _no_', 'no'],
-    ['2. `Needs clean start: no`', 'no'],
-    // Review probes (#305 round 2): struck text, comments and indented code.
+    ['Needs clean start: n0', 'yes'],
+    ['Needs clean start:', 'yes'],
+    ['Needs clean start: no​', 'yes'],
+    ['Needs clean start: no', 'yes'],
+    ['**Needs clean start:** no', 'yes'],
+    ['Needs clean start: **no**', 'yes'],
+    ['Needs clean start: _no_', 'yes'],
+    ['Needs clean start: `no`', 'yes'],
+    ['`Needs clean start: no`', 'yes'],
+    ['2. `Needs clean start: no`', 'yes'],
+    ['- Needs clean start: no', 'yes'],
+    ['> Needs clean start: no', 'yes'],
+    ['## Needs clean start: no', 'yes'],
+    ['~~Needs clean start: no~~', 'yes'],
+    ['Needs clean start: ~~no~~', 'yes'],
     ['Needs clean start: ~~no~~ yes', 'yes'],
-    ['Needs clean start: ~~yes~~ no', 'no'],
-    ['Needs clean start: ~no~ yes', 'yes'],
+    ['Needs clean start: ~~yes~~ no', 'yes'],
     ['Needs clean start: <del>no</del> yes', 'yes'],
-    ['Needs clean start: <s>no</s> yes', 'yes'],
-    ['Needs clean start: <strike>no</strike> yes', 'yes'],
-    ['~~Needs clean start: no~~', null],
-    ['~~Needs clean start: no\nstill struck~~', null],
-    ['~~struck\nNeeds clean start: no', null],
-    ['~~struck\n\nNeeds clean start: no', 'no'],
-    ['<del>\nNeeds clean start: no\n</del>', null],
-    ['<del>\nNeeds clean start: no\n</del>\nNeeds clean start: no', 'no'],
-    ['<!--\nNeeds clean start: no\n-->', null],
-    ['<!--\nNeeds clean start: no\n-->\nNeeds clean start: yes', 'yes'],
-    ['<!-- a --> Needs clean start: no', 'no'],
-    ['<!-- a\nb --> Needs clean start: yes', 'yes'],
-    ['\n    Needs clean start: no', null],
-    ['    Needs clean start: no', null],
-    ['\tNeeds clean start: no', null],
-    ['text\n\n    code\n    Needs clean start: no', null],
-    ['para\n    Needs clean start: no', 'no'],
-    ['```js\n```py\nNeeds clean start: no\n```', null],
-    ['', null],
-    ['Closes #1\n\nA summary.', null],
-    ['A PR says Needs clean start: yes in its body.', null],
-    ['A PR says `Needs clean start: yes` in its body.', null],
-    ['Needs a clean start: yes', null],
-    ['<!-- Needs clean start: yes -->', null],
-    ['```\nNeeds clean start: yes\n```', null],
-    ['~~~md\nNeeds clean start: yes\n~~~', null],
-    ['````\n```\nNeeds clean start: yes\n```\n````', null],
-    ['```\nunclosed fence\nNeeds clean start: yes', null],
+    ['<s>Needs clean start: no</s>', 'yes'],
+    ['<!-- Needs clean start: no -->', 'yes'],
+    ['<!-- a --> Needs clean start: no', 'yes'],
+    ['Needs clean start: no <!-- yes -->', 'yes'],
+    ['```Needs clean start: no```', 'yes'],
+    // Round 3's code-span probes: an exact no line, then visible yes, reads yes.
+    ['Needs clean start: no\nStrip `<s>` tags here.\n\nNeeds clean start: yes', 'yes'],
+    ['- `Needs clean start: no` reads no\n- `<!--` opens a comment\n\nNeeds clean start: yes', 'yes'],
+    ['Needs clean start: no\nuse `~~` for strike\nNeeds clean start: yes', 'yes'],
+    ['Needs clean start: no (wording only)\n\nRemoves the `<s>` and `<del>` handling.\n\nNeeds clean start: yes', 'yes'],
+    ['Needs clean start: no\n\nNote: `<!--` handling\n\nNeeds clean start: yes', 'yes'],
+    // A bare carriage return doesn't end a line here, so the no line isn't exact.
+    ['Needs clean start: no\rNeeds clean start: yes', 'yes'],
+    ['x\rNeeds clean start: no', 'yes'],
   ])('%j → %s', (body, want) => {
     expect(cleanStartMarker(body)).toBe(want);
+  });
+
+  // Seeded: an exact no line among filler lines reads no; add any mention line (yes, or an
+  // odd no) anywhere and it reads yes.
+  it('reads yes once any line besides the exact no line mentions the marker (seeded)', () => {
+    let seed = 305;
+    const rand = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % n;
+    };
+    const pick = <T,>(xs: T[]) => xs[rand(xs.length)] as T;
+    const filler = ['', 'Closes #1', '## What changed', '- a bullet', '```', '<!--', '-->', '~~', '`code`', 'needs a restart?'];
+    const pad = () => pick(['', ' ', '\t', '  ']);
+    const others = [
+      'Needs clean start: yes',
+      'Needs clean start: No',
+      '`Needs clean start: no`',
+      '~~Needs clean start: no~~',
+      'Needs clean start: no.',
+      'needs clean start',
+      '- Needs clean start: no',
+    ];
+    for (let i = 0; i < 300; i++) {
+      const lines = Array.from({ length: rand(6) }, () => pick(filler));
+      lines.splice(rand(lines.length + 1), 0, pad() + NO + pad());
+      const eol = pick(['\n', '\r\n']);
+      expect(cleanStartMarker(lines.join(eol))).toBe('no');
+      lines.splice(rand(lines.length + 1), 0, pick(others));
+      expect(cleanStartMarker(lines.join(eol))).toBe('yes');
+    }
   });
 });
 
@@ -619,8 +656,8 @@ describe('cli', () => {
       );
     });
 
-  // A real git repo for `main`; its tests start several processes each, so they get time
-  // to spare under the full `pnpm check` load., and a `gh` on PATH that serves `pr view` from files.
+  // A real git repo for `main`, and a `gh` on PATH that serves `pr view` from files. Its
+  // tests start several processes each, so they get time to spare under the full `pnpm check` load.
   const repo = join(dir, 'main checkout');
   const fake = join(dir, 'gh prs');
   const bin = join(dir, 'bin');

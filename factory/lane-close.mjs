@@ -156,89 +156,26 @@ export function laneClose(log, { triage, now }) {
 const FACTORY_PATH = /^(\.claude\/|factory\/|\.github\/|CLAUDE\.md$|docs\/factory\.md$|scripts\/run-lock\.mjs$)/i;
 const SHA = /^[0-9a-f]{7,40}$/;
 
-/**
- * Spans whose text a reader doesn't see as written: HTML comments, struck-through text. Each
- * may run across lines; a `~~` span ends with its paragraph at the latest.
- * @type {{ open: RegExp, close: (m: RegExpExecArray) => RegExp, paragraph?: boolean }[]}
- */
-const HIDDEN = [
-  { open: /<!--/, close: () => /-->/ },
-  { open: /<(s|del|strike)\b[^>]*>/i, close: (m) => new RegExp(`</${m[1]}\\s*>`, 'i') },
-  { open: /~~/, close: () => /~~/, paragraph: true },
-];
+/** The exact line that says a PR needs no clean start (owner's rule, #305). */
+const NO_LINE = 'Needs clean start: no';
+/** Any mention of the marker, however written: a looser match only errs towards draining. */
+const MENTION = /needs[\W_]+(?:a[\W_]+)?clean[\W_]*start/i;
 
 /**
- * What a PR body says about a clean start: `yes`, `no`, or `null` with no marker line. A
- * marker line reads `Needs clean start: <value>` (any case) once HTML comments, struck-through
- * text (`~~…~~`, `~…~`, `<s>`, `<del>`, `<strike>`), then HTML tags, backticks, `*`, `_` and
- * `~` are dropped, and list (`-`, `+`, `1.`, `1)`), heading and quote markers before it are
- * stripped. Lines in fenced or indented code blocks don't count. Only a value whose first
- * word is `no` means no, so a typo or an empty value errs towards draining, and a `yes` line
- * anywhere wins.
+ * What a PR body says about a clean start: `no` only if a line, trimmed of leading and
+ * trailing whitespace, is exactly `Needs clean start: no` (case-sensitive) and no other line
+ * mentions the marker; `null` if no line mentions it; `yes` for anything else (another value
+ * or format, a typo, backticks, struck text, an extra `yes` line).
  * @param {string} body
  * @returns {'yes' | 'no' | null}
  */
 export function cleanStartMarker(body) {
   /** @type {'yes' | 'no' | null} */
   let said = null;
-  let fence = '';
-  let blank = true;
-  let indented = false;
-  /** @type {{ close: RegExp, paragraph: boolean } | null} */
-  let hidden = null;
-  for (const line of body.split(/\r?\n/)) {
-    if (fence !== '') {
-      const closer = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-      if (closer !== undefined && closer[0] === fence[0] && closer.length >= fence.length) {
-        fence = '';
-      }
-      continue;
-    }
-    if (hidden?.paragraph && line.trim() === '') hidden = null;
-    if (hidden === null) {
-      const opener = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-      if (opener !== undefined) {
-        fence = opener;
-        continue;
-      }
-      // An indented code block starts after a blank line and runs while lines stay indented.
-      indented = /^( {4}|\t)/.test(line) && line.trim() !== '' ? indented || blank : false;
-      blank = line.trim() === '';
-      if (indented) continue;
-    }
-    let rest = line;
-    let shown = '';
-    for (;;) {
-      if (hidden !== null) {
-        const end = hidden.close.exec(rest);
-        if (end === null) break;
-        rest = rest.slice(end.index + end[0].length);
-        hidden = null;
-      }
-      /** @type {{ span: (typeof HIDDEN)[number], m: RegExpExecArray } | undefined} */
-      let first;
-      for (const span of HIDDEN) {
-        const m = span.open.exec(rest);
-        if (m && (first === undefined || m.index < first.m.index)) first = { span, m };
-      }
-      if (first === undefined) {
-        shown += rest;
-        break;
-      }
-      shown += rest.slice(0, first.m.index);
-      rest = rest.slice(first.m.index + first.m[0].length);
-      hidden = { close: first.span.close(first.m), paragraph: first.span.paragraph === true };
-    }
-    const text = shown
-      .replace(/~[^~]*~/g, '')
-      .replace(/<[^>]*>/g, '')
-      .replace(/[`*_~]/g, '')
-      .replace(/^(?:[\s>#+-]|\d+[.)](?=\s))+/, '');
-    const m = /^needs clean start\s*:\s*(.*)$/i.exec(text);
-    if (!m) continue;
-    const word = ((m[1] ?? '').trim().split(/\s+/)[0] ?? '').replace(/^\W+|\W+$/g, '');
-    if (word.toLowerCase() !== 'no') return 'yes';
-    said = 'no';
+  for (const line of body.split('\n')) {
+    const text = line.trim();
+    if (text === NO_LINE) said = 'no';
+    else if (MENTION.test(text)) return 'yes';
   }
   return said;
 }
@@ -252,7 +189,7 @@ function prOf(subject) {
 /**
  * The commits on `main` since this run started (`main=<sha>` on its `run` line), each with
  * its PR and whether that PR needs a clean start: its body says so, or it touches a factory
- * path and its body has no marker line. Throws on anything it can't vouch for, so the run
+ * path and no line of its body mentions the marker. Throws on anything it can't vouch for, so the run
  * drains: no `main=` on the run line, a git or gh failure, a commit that names no PR, or a PR
  * that isn't the merged PR of that commit.
  * @param {string} log the whole of lanes.log
