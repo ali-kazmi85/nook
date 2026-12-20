@@ -1,8 +1,8 @@
 import type { IncomingHttpHeaders } from 'node:http';
 
 /**
- * Which browser origins may open a socket (ADR-013, #149), besides the host the
- * request was sent to, which is always allowed.
+ * Which browser origins may open a socket or call the boards API (ADR-013, #149,
+ * #227), besides the host the request was sent to, which is always allowed.
  */
 export interface OriginPolicy {
   /** Exact origins (`scheme://host[:port]`, canonical form) also allowed. */
@@ -18,7 +18,7 @@ export const SAME_ORIGIN_ONLY: OriginPolicy = { allowed: new Set(), allowLoopbac
 export const MAX_LOGGED_HOST = 253;
 
 export type OriginRefusal =
-  | { reason: 'null' | 'malformed' }
+  | { reason: 'null' | 'malformed' | 'cross_site' }
   | { reason: 'not_allowed'; scheme: 'http' | 'https'; host: string }
   | { reason: 'not_allowed'; scheme: 'other' };
 
@@ -68,14 +68,32 @@ function originOfHost(protocol: string, host: string | undefined): string | null
   return url.href === `${url.origin}/` ? url.origin : null;
 }
 
+/**
+ * The scheme the request arrived over: behind a trusted proxy, its first
+ * `X-Forwarded-Proto` (null when that's missing or not http(s), so only the allow-list
+ * can admit); otherwise plain http, all the Node server speaks.
+ */
+function requestProtocol(headers: IncomingHttpHeaders, trustProxy: boolean): string | null {
+  if (!trustProxy) return 'http:';
+  const proto = `${firstValue(headers['x-forwarded-proto'])?.toLowerCase()}:`;
+  return isHttp(proto) ? proto : null;
+}
+
+/** `Sec-Fetch-Site` values a browser sends for a request that no other site started. */
+const OWN_FETCH_SITES = new Set(['same-origin', 'none']);
+
 function firstValue(header: string | string[] | undefined): string | undefined {
   return (Array.isArray(header) ? header[0] : header)?.split(',')[0]?.trim();
 }
 
 /**
- * Checks an upgrade's `Origin` (ADR-013): null when it may connect, otherwise why not.
- * No `Origin` at all passes: browsers always send one on a WebSocket handshake, so only
- * non-browser clients omit it, and they could send any value anyway. A present header
+ * Checks a request's `Origin` (ADR-013): null when it may go ahead, otherwise why not.
+ * The gateway checks upgrades with it, the boards API every request (#227).
+ * No `Origin` passes unless `Sec-Fetch-Site` is present and says another site started
+ * the request: browsers send `Origin` on every WebSocket handshake and every request
+ * but a GET or HEAD, so without one it's a non-browser client, which could send any
+ * value anyway, a same-origin GET, or another site's link, image or script, which only
+ * `Sec-Fetch-Site` gives away (`same-site`, `cross-site`). A present header
  * must be one canonical http(s) origin, as browsers send it, naming the request's own
  * host (`Host`, or `X-Forwarded-Host` behind a trusted proxy), an allowed origin, or a
  * loopback host when the policy allows those.
@@ -86,7 +104,10 @@ export function refuseOrigin(
   trustProxy: boolean,
 ): OriginRefusal | null {
   const origin = headers.origin;
-  if (origin === undefined) return null;
+  if (origin === undefined) {
+    const site = headers['sec-fetch-site'];
+    return site === undefined || OWN_FETCH_SITES.has(site) ? null : { reason: 'cross_site' };
+  }
   if (origin === 'null') return { reason: 'null' };
   let url: URL;
   try {
@@ -98,8 +119,10 @@ export function refuseOrigin(
   if (url.origin !== origin) return { reason: 'malformed' };
   if (policy.allowed.has(origin)) return null;
   if (policy.allowLoopback && isLoopback(url.hostname)) return null;
-  const hosts = [headers.host, trustProxy ? firstValue(headers['x-forwarded-host']) : undefined];
-  if (hosts.some((host) => originOfHost(url.protocol, host) === origin)) return null;
+  if (url.protocol === requestProtocol(headers, trustProxy)) {
+    const hosts = [headers.host, trustProxy ? firstValue(headers['x-forwarded-host']) : undefined];
+    if (hosts.some((host) => originOfHost(url.protocol, host) === origin)) return null;
+  }
   return {
     reason: 'not_allowed',
     scheme: url.protocol === 'https:' ? 'https' : 'http',

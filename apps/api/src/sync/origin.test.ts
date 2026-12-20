@@ -18,23 +18,51 @@ describe('refuseOrigin', () => {
 
   it.each<[string, IncomingHttpHeaders, string | null]>([
     ['no Origin', { host }, null],
-    ['the same host', { host, origin: 'https://nook.example' }, null],
+    ['the same host', { host, origin: 'http://nook.example' }, null],
     [
       'the same host, default port on Host',
-      { host: 'nook.example:443', origin: 'https://nook.example' },
+      { host: 'nook.example:80', origin: 'http://nook.example' },
       null,
     ],
-    ['the same host over http', { host, origin: 'http://nook.example' }, null],
+    [
+      'the same host over https, without a trusted proxy',
+      { host, origin: 'https://nook.example' },
+      'not_allowed',
+    ],
     [
       'the same host and port',
       { host: 'nook.example:8080', origin: 'http://nook.example:8080' },
       null,
     ],
-    ['an uppercase Host', { host: 'NOOK.example', origin: 'https://nook.example' }, null],
+    ['an uppercase Host', { host: 'NOOK.example', origin: 'http://nook.example' }, null],
     ['an IPv6 host', { host: '[::2]:8080', origin: 'http://[::2]:8080' }, null],
     [
       'a punycode host',
-      { host: 'xn--bcher-kva.example', origin: 'https://xn--bcher-kva.example' },
+      { host: 'xn--bcher-kva.example', origin: 'http://xn--bcher-kva.example' },
+      null,
+    ],
+    ['no Origin, Sec-Fetch-Site: same-origin', { host, 'sec-fetch-site': 'same-origin' }, null],
+    ['no Origin, Sec-Fetch-Site: none', { host, 'sec-fetch-site': 'none' }, null],
+    [
+      'no Origin, Sec-Fetch-Site: cross-site',
+      { host, 'sec-fetch-site': 'cross-site' },
+      'cross_site',
+    ],
+    ['no Origin, Sec-Fetch-Site: same-site', { host, 'sec-fetch-site': 'same-site' }, 'cross_site'],
+    ['no Origin, an empty Sec-Fetch-Site', { host, 'sec-fetch-site': '' }, 'cross_site'],
+    [
+      'no Origin, uppercase Sec-Fetch-Site',
+      { host, 'sec-fetch-site': 'SAME-ORIGIN' },
+      'cross_site',
+    ],
+    [
+      'no Origin, two Sec-Fetch-Site values',
+      { host, 'sec-fetch-site': 'same-origin, cross-site' },
+      'cross_site',
+    ],
+    [
+      'an Origin naming the host wins over Sec-Fetch-Site',
+      { host, origin: 'http://nook.example', 'sec-fetch-site': 'cross-site' },
       null,
     ],
     ['another site', { host, origin: 'https://evil.example' }, 'not_allowed'],
@@ -85,6 +113,7 @@ describe('refuseOrigin', () => {
     const headers = (forwarded: string) => ({
       host: 'internal',
       'x-forwarded-host': forwarded,
+      'x-forwarded-proto': 'https',
       origin: 'https://nook.example',
     });
     expect(refuseOrigin(headers('nook.example'), SAME_ORIGIN_ONLY, true)).toBeNull();
@@ -138,7 +167,7 @@ describe('refuseOrigin', () => {
     };
   }
 
-  it('agrees with a model over generated Origin and Host headers (400 seeds)', () => {
+  it('agrees with a model over generated Origin, Host, proxy and Sec-Fetch-Site headers (600 seeds)', () => {
     const schemes = ['http', 'https', 'HTTP', 'ws', 'ftp', 'chrome-extension'];
     const hosts = [
       'nook.example',
@@ -150,12 +179,33 @@ describe('refuseOrigin', () => {
     ];
     const ports = ['', ':80', ':443', ':8080', ':'];
     const suffixes = ['', '/', '/x', '?q', '#h', ' '];
+    const protos = [undefined, 'http', 'https', 'HTTPS', 'ws', 'https, http', ''];
+    const fetchSites = [undefined, 'same-origin', 'none', 'same-site', 'cross-site', 'x', ''];
     const defaultPort: Record<string, string> = { http: '80', https: '443' };
     const outcomes = new Map<string | null, number>();
-    for (let seed = 0; seed < 400; seed += 1) {
+    for (let seed = 0; seed < 600; seed += 1) {
       const pick = <T>(list: readonly T[], r: () => number) =>
         list[Math.floor(r() * list.length)] as T;
       const r = rng(seed);
+      const trustProxy = r() < 0.5;
+      const proto = pick(protos, r);
+      const fetchSite = pick(fetchSites, r);
+      const optional = {
+        ...(proto === undefined ? {} : { 'x-forwarded-proto': proto }),
+        ...(fetchSite === undefined ? {} : { 'sec-fetch-site': fetchSite }),
+      };
+      // One seed in six sends no Origin at all.
+      if (r() < 1 / 6) {
+        const headers = { host: 'nook.example', ...optional };
+        const actual = refuseOrigin(headers, SAME_ORIGIN_ONLY, trustProxy);
+        const expected =
+          fetchSite === undefined || fetchSite === 'same-origin' || fetchSite === 'none'
+            ? null
+            : 'cross_site';
+        expect(actual?.reason ?? null, `seed ${seed}: ${JSON.stringify(headers)}`).toBe(expected);
+        outcomes.set(expected, (outcomes.get(expected) ?? 0) + 1);
+        continue;
+      }
       // Half the seeds draw a browser-shaped Origin for a Host of the same name, so
       // admissions turn up as often as refusals.
       const aligned = r() < 0.5;
@@ -167,10 +217,11 @@ describe('refuseOrigin', () => {
       const hPort = pick(ports, r);
       const loopback = r() < 0.5;
       const origin = `${scheme}://${oHost}${oPort}${suffix}`;
-      const headers = { host: `${hHost}${hPort}`, origin };
-      const actual = refuseOrigin(headers, loopback ? LOOPBACK : SAME_ORIGIN_ONLY, false);
+      const headers = { host: `${hHost}${hPort}`, origin, ...optional };
+      const actual = refuseOrigin(headers, loopback ? LOOPBACK : SAME_ORIGIN_ONLY, trustProxy);
 
-      // The model: what a browser could have sent, and whether it names the host.
+      // The model: what a browser could have sent, and whether it names the host and
+      // the scheme the request arrived over.
       const lower = scheme.toLowerCase();
       const http = lower === 'http' || lower === 'https';
       const canonical =
@@ -180,9 +231,18 @@ describe('refuseOrigin', () => {
         oPort !== ':' &&
         oPort !== `:${defaultPort[lower]}` &&
         suffix === '';
+      const forwarded = proto?.split(',')[0]?.trim().toLowerCase();
+      const arrivedOver = !trustProxy
+        ? 'http'
+        : forwarded === 'http' || forwarded === 'https'
+          ? forwarded
+          : null;
       const effective = (port: string) =>
         port === '' || port === ':' ? defaultPort[lower] : port.slice(1);
-      const sameHost = oHost === hHost.toLowerCase() && effective(oPort) === effective(hPort);
+      const sameHost =
+        lower === arrivedOver &&
+        oHost === hHost.toLowerCase() &&
+        effective(oPort) === effective(hPort);
       const isLoop = ['localhost', '127.0.0.1', '[::1]'].includes(oHost);
       const expected = !http
         ? 'not_allowed'
@@ -195,7 +255,7 @@ describe('refuseOrigin', () => {
       outcomes.set(expected, (outcomes.get(expected) ?? 0) + 1);
     }
     // Every outcome turns up often enough for the model to mean something.
-    for (const outcome of [null, 'malformed', 'not_allowed']) {
+    for (const outcome of [null, 'malformed', 'not_allowed', 'cross_site']) {
       expect(outcomes.get(outcome) ?? 0, String(outcome)).toBeGreaterThan(20);
     }
   });
