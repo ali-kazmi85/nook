@@ -1,3 +1,4 @@
+import { SyncCloseCode } from '@nook/shared';
 import { docOfClient } from '@nook/shared/test-fixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type WebSocket from 'ws';
@@ -104,7 +105,9 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     const channel = boardChannel(board.id);
     /** What the peer instance received from this one. */
     const peerGot: BusMessage[] = [];
-    if (peer) await inner.subscribe(channel, (message) => peerGot.push(message));
+    /** A peer instance starts listening on the board. */
+    const joinPeer = () => inner.subscribe(channel, (message) => peerGot.push(message));
+    if (peer) await joinPeer();
     const events: Record<string, unknown>[] = [];
     const throwsOn = new Set<string>();
     const room = new Room({
@@ -135,7 +138,7 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     await room.subscription;
     /** A frame from the peer instance, as the bus delivers it to this room. */
     const fromPeer = (data: Uint8Array) => inner.publish(channel, { origin: PEER, data });
-    return { store, board, room, events, throwsOn, control, peerGot, fromPeer };
+    return { store, board, room, events, throwsOn, control, peerGot, fromPeer, joinPeer };
   }
 
   /** A socket that joined and was sent the board. */
@@ -170,6 +173,19 @@ describe('Room: background work never rejects unhandled (#221)', () => {
   const count = (events: Record<string, unknown>[], name: string) =>
     events.filter((e) => e.event === name).length;
 
+  /** The note texts of the doc updates a peer instance was published. */
+  const peerTexts = (peerGot: BusMessage[]) => textsOf(peerGot.map(({ data }) => data));
+
+  /**
+   * Updates noted as missed still reach a peer that shows up later: the room catches it
+   * up from them.
+   */
+  async function peerCaughtUp({ joinPeer, fromPeer, peerGot }: Setup, text: string) {
+    await joinPeer();
+    await fromPeer(HELLO_FRAME);
+    await vi.waitFor(() => expect(peerTexts(peerGot)).toContain(text));
+  }
+
   describe('publishNow', () => {
     it('catches a log sink that throws in the failure handler, logs update_fail, and keeps relaying', async () => {
       const setupResult = await setup();
@@ -194,6 +210,8 @@ describe('Room: background work never rejects unhandled (#221)', () => {
       control.failPublish = false;
       throwsOn.clear();
       await stillRelays(setupResult, receiver, 'after');
+      // The update whose PUBLISH failed was noted as missed before the sink threw.
+      await peerCaughtUp(setupResult, 'during');
       await settle();
       expect(unhandled).toEqual([]);
     });
@@ -224,6 +242,7 @@ describe('Room: background work never rejects unhandled (#221)', () => {
 
       catchUp.mockRestore();
       await stillRelays(setupResult, receiver, 'after');
+      await peerCaughtUp(setupResult, 'during');
       await settle();
       expect(unhandled).toEqual([]);
     });
@@ -245,10 +264,11 @@ describe('Room: background work never rejects unhandled (#221)', () => {
       control.failPublish = false;
       throwsOn.clear();
       await stillRelays(setupResult, receiver, 'after');
+      await peerCaughtUp(setupResult, 'during');
     });
   });
 
-  it('reloadAfter: a failing broadcast and a log sink that throws on update_fail', async () => {
+  it('reloadAfter: a failing broadcast and a log sink that throws on update_fail close the sockets, which re-sync', async () => {
     const setupResult = await setup();
     const { room, store, board, throwsOn } = setupResult;
     const receiver = await synced(room);
@@ -266,35 +286,86 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     await settle();
 
     expect(unhandled).toEqual([]);
+    // It may have missed 'elsewhere': closed, so its client re-syncs.
+    expect(receiver.closes).toEqual([SyncCloseCode.persistFailed]);
 
     store.failAppends = null;
-    receiver.socket.failing = false;
     throwsOn.clear();
-    await stillRelays(setupResult, receiver, 'after');
+    const fresh = await synced(room);
+    expect(textsOf(fresh.received)).toEqual(['elsewhere']);
+    await stillRelays(setupResult, fresh, 'after');
   });
 
-  it('recoverFromStore: a log sink that throws on bus_resync and bus_resync_fail', async () => {
-    const setupResult = await setup({}, { peer: true });
-    const { room, store, events, throwsOn, fromPeer } = setupResult;
-    const receiver = await synced(room);
-    throwsOn.add('bus_resync').add('bus_resync_fail');
+  describe('recoverFromStore', () => {
+    it('a log sink that throws on bus_resync: the sockets still get what the reload brought', async () => {
+      const setupResult = await setup({}, { peer: true });
+      const { room, store, board, events, throwsOn, fromPeer } = setupResult;
+      const receiver = await synced(room);
+      await store.append(board.id, [noteUpdate(docOfClient(55), 'elsewhere')], PEER);
+      throwsOn.add('bus_resync').add('bus_resync_fail');
 
-    await fromPeer(RELOAD_FRAME);
-    await vi.waitFor(() => expect(count(events, 'bus_resync_fail')).toBe(1));
-    await settle();
+      await fromPeer(RELOAD_FRAME);
+      await vi.waitFor(() => expect(count(events, 'bus_resync')).toBe(1));
+      await settle();
 
-    expect(store.loads).toBe(2);
-    expect(unhandled).toEqual([]);
-    await expect(room.drained()).resolves.toBeUndefined();
+      expect(unhandled).toEqual([]);
+      expect(textsOf(receiver.received)).toEqual(['elsewhere']);
+      expect(receiver.closes).toEqual([]);
+      await expect(room.drained()).resolves.toBeUndefined();
 
-    throwsOn.clear();
-    expect(await stillRelays(setupResult, receiver, 'after')).toBe(1);
+      throwsOn.clear();
+      expect(await stillRelays(setupResult, receiver, 'after')).toBe(1);
+    });
+
+    it('a failing broadcast and a log sink that throws on bus_resync_fail close the sockets, which re-sync', async () => {
+      const setupResult = await setup({}, { peer: true });
+      const { room, store, board, events, throwsOn, fromPeer } = setupResult;
+      const receiver = await synced(room);
+      await store.append(board.id, [noteUpdate(docOfClient(55), 'elsewhere')], PEER);
+      receiver.socket.failing = true;
+      throwsOn.add('bus_resync_fail');
+
+      await fromPeer(RELOAD_FRAME);
+      await vi.waitFor(() => expect(count(events, 'bus_resync_fail')).toBe(1));
+      await settle();
+
+      expect(unhandled).toEqual([]);
+      expect(receiver.closes).toEqual([SyncCloseCode.persistFailed]);
+      await expect(room.drained()).resolves.toBeUndefined();
+
+      throwsOn.clear();
+      const fresh = await synced(room);
+      expect(textsOf(fresh.received)).toEqual(['elsewhere']);
+      expect(await stillRelays(setupResult, fresh, 'after')).toBe(1);
+    });
+
+    it('a failed load and a log sink that throws on bus_resync_fail still schedule the retry', async () => {
+      const setupResult = await setup({ recoverRetryMs: 30 }, { peer: true });
+      const { room, store, board, events, throwsOn, fromPeer } = setupResult;
+      const receiver = await synced(room);
+      await store.append(board.id, [noteUpdate(docOfClient(55), 'elsewhere')], PEER);
+      const load = vi.spyOn(store, 'load').mockRejectedValueOnce(new Error('load failed'));
+      throwsOn.add('bus_resync_fail');
+
+      await fromPeer(RELOAD_FRAME);
+      await vi.waitFor(() => expect(count(events, 'bus_resync_fail')).toBeGreaterThan(0));
+      await settle();
+      expect(unhandled).toEqual([]);
+
+      // The retry loads again and brings the sockets what they missed.
+      await vi.waitFor(() => expect(count(events, 'bus_resync')).toBe(1));
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(textsOf(receiver.received)).toEqual(['elsewhere']);
+
+      throwsOn.clear();
+      await stillRelays(setupResult, receiver, 'after');
+    });
   });
 
-  it('catchUpPeers: a log sink that throws on catch_up_reload and catch_up_fail', async () => {
+  it('catchUpPeers: a log sink that throws on catch_up_reload and catch_up_fail; the updates wait for the next catch-up', async () => {
     // Every catch-up is oversized, so it goes out as a reload frame, which is logged.
     const setupResult = await setup({ maxCatchUpBytes: 0 });
-    const { room, events, throwsOn, fromPeer } = setupResult;
+    const { room, events, throwsOn, fromPeer, joinPeer, peerGot } = setupResult;
     const receiver = await synced(room);
     const writer = fakeSocket();
     await room.join(writer.ws);
@@ -303,16 +374,23 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     await room.drained();
     throwsOn.add('catch_up_reload').add('catch_up_fail');
 
-    // A peer shows up: the room catches it up.
+    // A peer shows up: the room catches it up, and the sink throws before it publishes.
+    await joinPeer();
     await fromPeer(HELLO_FRAME);
-    await vi.waitFor(() => expect(count(events, 'catch_up_fail')).toBe(1));
+    // The welcome's PUBLISH tries the catch-up again, and the sink throws again.
+    await vi.waitFor(() => expect(count(events, 'catch_up_fail')).toBeGreaterThan(0));
     await settle();
 
     expect(unhandled).toEqual([]);
     await expect(room.drained()).resolves.toBeUndefined();
+    const reloads = () =>
+      peerGot.filter(({ data }) => data.length === 1 && data[0] === RELOAD_FRAME[0]);
+    expect(reloads()).toEqual([]);
 
+    // The next PUBLISH that reaches the peer finds the update still missed and catches it up.
     throwsOn.clear();
     await stillRelays(setupResult, receiver, 'after');
+    await vi.waitFor(() => expect(reloads().length).toBe(1));
   });
 
   it('compact: a failing compaction and a log sink that throws on compact_fail', async () => {
@@ -338,7 +416,7 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     await vi.waitFor(() => expect(count(events, 'compact')).toBe(1));
   });
 
-  it('answerSyncStep1: a log sink that throws on ws_rate_limited', async () => {
+  it('answerSyncStep1: a log sink that throws on ws_rate_limited closes the socket, which re-syncs', async () => {
     const setupResult = await setup();
     const { room, events, throwsOn } = setupResult;
     const receiver = await synced(room);
@@ -355,12 +433,13 @@ describe('Room: background work never rejects unhandled (#221)', () => {
 
     expect(unhandled).toEqual([]);
     expect(count(events, 'update_fail')).toBe(1);
+    expect(asker.closes).toEqual([SyncCloseCode.persistFailed]);
 
     throwsOn.clear();
     await stillRelays(setupResult, receiver, 'after');
   });
 
-  it('catchUp: a log sink that throws on ws_caught_up', async () => {
+  it('catchUp: a log sink that throws on ws_caught_up closes the socket, which re-syncs', async () => {
     const setupResult = await setup({ maxBufferedBytes: 16 * KB });
     const { room, events, throwsOn } = setupResult;
     const receiver = await synced(room);
@@ -382,12 +461,13 @@ describe('Room: background work never rejects unhandled (#221)', () => {
 
     expect(unhandled).toEqual([]);
     expect(count(events, 'update_fail')).toBe(1);
+    expect(receiver.closes).toEqual([SyncCloseCode.persistFailed]);
 
     throwsOn.clear();
-    await stillRelays(setupResult, receiver, 'after');
+    await stillRelays(setupResult, await synced(room), 'after');
   });
 
-  it('join: a socket whose first send throws', async () => {
+  it('join: a socket whose first send throws is closed, and re-syncs', async () => {
     const setupResult = await setup();
     const { room, events } = setupResult;
     const receiver = await synced(room);
@@ -402,7 +482,7 @@ describe('Room: background work never rejects unhandled (#221)', () => {
     expect(events.find((e) => e.event === 'update_fail')).toMatchObject({
       error: 'socket send broke',
     });
-    room.leave(broken.ws);
+    expect(broken.closes).toEqual([SyncCloseCode.persistFailed]);
     await stillRelays(setupResult, receiver, 'after');
   });
 
