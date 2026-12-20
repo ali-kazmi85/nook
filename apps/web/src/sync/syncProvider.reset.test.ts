@@ -355,25 +355,21 @@ describe('SyncProvider after a refused change', () => {
     warn.mockRestore();
   });
 
-  it('hands over a doc whose truncated step 2 Yjs skipped, and the next handshake fills it', () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  it('hands over no doc from a truncated step 2: fetches again, then hands over the whole state (issue 224)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     start();
     refuse(() => doc.getMap('board').set('refused', 3));
     const fetch = latest();
     fetch.open();
     fetch.receive(Uint8Array.of(SyncMessage.sync, syncProtocol.messageYjsSyncStep2, 40, 1));
-    const [reset] = resets;
-    if (!reset) throw new Error('no reset');
-    expect(board(reset.doc)).toEqual({});
-    provider.destroy();
-
-    doc = reset.doc;
-    awareness.destroy();
-    awareness = new Awareness(doc);
-    start({ receiveOnly: reset.receiveOnly, status: reset.status });
+    expect(resets).toEqual([]);
+    expect(fetch.closedWith).toBe(SyncCloseCode.invalidMessage);
+    vi.advanceTimersByTime(4_000);
+    expect(sockets).toHaveLength(3);
     connect();
-    expect(board(doc)).toEqual({ theirs: 1 });
-    error.mockRestore();
+    expect(resets).toHaveLength(1);
+    expect(board(resets[0]?.doc ?? new Y.Doc())).toEqual({ theirs: 1 });
+    warn.mockRestore();
   });
 
   it('ignores heartbeat replies and unknown frame types while fetching', () => {
