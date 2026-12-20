@@ -189,7 +189,7 @@ describe('SyncProvider: a cache load after the handshake', () => {
     first.open();
     // The first socket's gateway holds the first notes, then rotates the socket.
     stepOne(first, server);
-    stepTwo(first, new Y.Doc());
+    stepTwo(first, server);
     first.fireClose(SyncCloseCode.rotate);
 
     const second = latest();
