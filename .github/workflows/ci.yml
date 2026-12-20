@@ -9,6 +9,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Checkout reads the code; the same-tree check (push to main) lists the commit's PR
+# (pull-requests) and reads that PR's CI runs and their `tested-tree` artifact (actions).
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
 jobs:
   check-and-e2e:
     runs-on: ubuntu-latest
@@ -39,6 +46,21 @@ jobs:
       REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v4
+      # Main's push run skips the checks below when the PR's CI already passed on this
+      # exact tree (#297): see scripts/ci-same-tree.mjs. Any doubt, including this step
+      # failing or timing out, leaves `skip` unset or false, and the full job runs.
+      - name: Check whether the PR's CI already tested this tree
+        id: same-tree
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: node scripts/ci-same-tree.mjs "$REPO" "$SHA"
+      # Setup and installs still run when skipping, so main keeps saving the pnpm and
+      # Playwright caches every PR run restores; only the checks themselves are gated.
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -46,7 +68,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+        if: steps.same-tree.outcome != 'success' || steps.same-tree.outputs.skip != 'true'
       - run: ./factory/next.test.sh
+        if: steps.same-tree.outcome != 'success' || steps.same-tree.outputs.skip != 'true'
       - name: Read Playwright version
         id: playwright
         run: echo "version=$(pnpm --filter @nook/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
@@ -60,8 +84,10 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm --filter @nook/web exec playwright install chromium webkit
       - name: Install Playwright system dependencies
+        if: steps.same-tree.outcome != 'success' || steps.same-tree.outputs.skip != 'true'
         run: pnpm --filter @nook/web exec playwright install-deps chromium webkit
       - run: pnpm test:e2e
+        if: steps.same-tree.outcome != 'success' || steps.same-tree.outputs.skip != 'true'
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@v4
@@ -69,3 +95,19 @@ jobs:
           name: playwright-report
           path: apps/web/playwright-report
           retention-days: 7
+      # The record main's same-tree check reads. Last, so it exists only when every check
+      # above passed; a failed upload never fails the PR run, it only means a full run on main.
+      - name: Record the tree this run tested
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/tested-tree.txt"
+      - name: Upload the tested-tree record
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-tree
+          path: ${{ runner.temp }}/tested-tree.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
